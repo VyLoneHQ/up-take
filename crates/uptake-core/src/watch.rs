@@ -5290,35 +5290,50 @@ mod real_bars {
     /// new page, held still or not.
     #[test]
     fn a_snip_held_open_past_the_relearn_wait_is_only_a_cover() {
+        let fill = |detector: &mut Detector, from: u32, at: &mut Duration| {
+            let mut events = Vec::new();
+            for filled in (from..=ROUND.length).step_by(4).chain([ROUND.length]) {
+                events.extend(feed(detector, &ROUND, filled, false, 66, at));
+            }
+            events
+        };
         let mut detector = detector(ROUND.direction, [50, 0, 0, 0]);
         let mut at = Duration::ZERO;
         detector.observe_at(render(&ROUND, 0, None, 0, false), at);
-        let mut events = Vec::new();
-        for filled in (0..=ROUND.length).step_by(4).chain([ROUND.length]) {
-            events.extend(feed(&mut detector, &ROUND, filled, false, 66, &mut at));
-        }
         assert_eq!(
-            events,
+            fill(&mut detector, 0, &mut at),
             vec![Event::Reached(50), Event::Filled],
             "first fill"
         );
-        events = feed(&mut detector, &ROUND, 0, false, 660, &mut at);
+        let mut events = feed(&mut detector, &ROUND, 0, false, 660, &mut at);
         let third = ROUND.length / 3;
         for filled in (0..=third).step_by(4) {
             events.extend(feed(&mut detector, &ROUND, filled, false, 66, &mut at));
         }
+        assert_eq!(events, vec![], "the reset and the start of the refill");
         // The snipping overlay: one frozen, darkened picture, ten seconds.
-        events.extend(feed(&mut detector, &ROUND, third, true, 10_000, &mut at));
-        for _ in 0..3 {
-            for filled in (0..=ROUND.length).step_by(4).chain([ROUND.length]) {
-                events.extend(feed(&mut detector, &ROUND, filled, false, 66, &mut at));
-            }
-            events.extend(feed(&mut detector, &ROUND, 0, false, 660, &mut at));
-        }
-        assert!(
-            events.iter().filter(|e| **e == Event::Filled).count() >= 3,
-            "the fills after the snip are read: {events:?}"
+        assert_eq!(
+            feed(&mut detector, &ROUND, third, true, 10_000, &mut at),
+            vec![],
+            "nothing under the overlay"
         );
+        assert_eq!(
+            fill(&mut detector, third, &mut at),
+            vec![Event::Reached(50), Event::Filled],
+            "the refill, once the overlay is closed"
+        );
+        for round in 0..2 {
+            assert_eq!(
+                feed(&mut detector, &ROUND, 0, false, 660, &mut at),
+                vec![],
+                "reset {round}"
+            );
+            assert_eq!(
+                fill(&mut detector, 0, &mut at),
+                vec![Event::Reached(50), Event::Filled],
+                "fill {round} after the overlay"
+            );
+        }
     }
 
     /// A page that changed while the host could not read ([`Detector::hold`])
@@ -6041,9 +6056,10 @@ mod real_bars {
                 for from_left in [true, false] {
                     // Pixels the selection moves per reading, and per reading
                     // of the bar's fill: slower than the fill, as fast, faster.
-                    // Not a bar standing still under the dark screen that
-                    // long: that is [`RELEARN_AFTER`]'s known risk, the
-                    // founder's trade of 2026-11-20.
+                    // Not the dark screen held wholly still that long: since
+                    // the founder's rig pass of `#186` (2026-11-30) that is
+                    // judged darkened and never learned (the test
+                    // `a_snip_held_open_past_the_relearn_wait_is_only_a_cover`).
                     for (drag, fill, dark) in [(1, 2, 30), (2, 2, 30), (4, 1, 30), (2, 1, 200)] {
                         let mut detector = detector(look.direction, [25, 50, 75, 0]);
                         let mut at = Duration::ZERO;
