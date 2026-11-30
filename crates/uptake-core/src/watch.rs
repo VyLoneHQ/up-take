@@ -1073,7 +1073,9 @@ impl Detector {
 /// bar dark, which read as a fill. **Or until the area has held wholly still
 /// for [`RELEARN_AFTER`]** (five seconds), when the bar is learned again from
 /// it: a page changed for good (a theme switch) otherwise left the area deaf
-/// (`I-493`).
+/// (`I-493`). Never from Win+Shift+S's frozen, darkened picture, however long
+/// it stays open: learned from it, the area never read again (the founder's
+/// rig pass of `#186`, 2026-11-30).
 ///
 /// # What notifies, once per fill
 ///
@@ -2005,9 +2007,15 @@ impl Bar {
     /// than an eighth of the bar's track to judge by, or no first reading of
     /// the cover, it is taken as darkened: unknown is not a new page.
     fn darkened(&self, clear: &Fingerprint, reading: &Fingerprint) -> bool {
-        let Some(from) = self.cover_from.as_ref() else {
-            return true;
-        };
+        self.darkened_judged(clear, reading).unwrap_or(true)
+    }
+
+    /// [`Self::darkened`] with its unknown kept apart: `None` where it takes
+    /// too little to judge by as darkened. A wholly still area is learned
+    /// again only when it is judged NOT darkened or cannot be judged
+    /// (`I-493`'s wait); Win+Shift+S's frozen picture is judged darkened.
+    fn darkened_judged(&self, clear: &Fingerprint, reading: &Fingerprint) -> Option<bool> {
+        let from = self.cover_from.as_ref()?;
         let delta = u64::from(CELL_DELTA);
         let still = |at: usize| {
             let known = |print: &Fingerprint| !print.hidden.get(at).copied().unwrap_or(true);
@@ -2041,7 +2049,7 @@ impl Bar {
             weight += w;
         }
         if weight > 0 && now > was + weight * delta {
-            return false;
+            return Some(false);
         }
         let mut ratios: Vec<(u64, u64)> = page
             .iter()
@@ -2051,14 +2059,12 @@ impl Bar {
         ratios.sort_unstable();
         let half = ratios.iter().map(|&(_, w)| w).sum::<u64>() / 2;
         let mut seen = 0;
-        let Some(factor) = ratios.iter().find_map(|&(ratio, w)| {
+        let factor = ratios.iter().find_map(|&(ratio, w)| {
             seen += w;
             (seen > half).then_some(ratio)
-        }) else {
-            return true;
-        };
+        })?;
         if factor >= 900 {
-            return false;
+            return Some(false);
         }
         // Within [`CELL_DELTA`] and a twentieth of the darkened level: a
         // cell that mixes two colours darkens a few levels off one factor.
@@ -2074,7 +2080,7 @@ impl Bar {
             }
         }
         if off * 16 > known {
-            return false;
+            return Some(false);
         }
         // The evidence: the bar's track where it held still since the cover
         // began (the old fill and the track the fill has not reached), bright
@@ -2116,7 +2122,10 @@ impl Bar {
         }
         // Too little to judge by (a bar nearly full, its old fill and the
         // track beyond both a sliver): unknown, so not a new page.
-        (darker + other) * 8 < track || darker > other
+        if (darker + other) * 8 < track {
+            return None;
+        }
+        Some(darker > other)
     }
 
     /// Whether the fill reached the bar's end under the cover (review of
@@ -2540,7 +2549,14 @@ impl Bar {
                     at
                 }
             };
-            if whole && at.saturating_sub(since) >= RELEARN_AFTER {
+            // Win+Shift+S's frozen picture is wholly still too, and is not a
+            // new page however long it stays open (the founder's rig pass of
+            // `#186`, 2026-11-30: learned from it, the area never read again).
+            let darkened = self
+                .clear
+                .clone()
+                .is_some_and(|clear| self.darkened_judged(&clear, &reading) == Some(true));
+            if whole && !darkened && at.saturating_sub(since) >= RELEARN_AFTER {
                 if self.finished_under_cover(&reading) {
                     return self.report_full();
                 }
@@ -5265,6 +5281,44 @@ mod real_bars {
             events.extend(feed(&mut detector, &ROUND, filled, false, 66, &mut at));
         }
         assert_eq!(events, vec![Event::Reached(50), Event::Filled]);
+    }
+
+    /// The founder's rig pass of `#186`, 2026-11-30: a fill to the end, the
+    /// bar reset and filled again, Win+Shift+S held open (its frozen, darkened
+    /// picture is wholly still) for longer than [`RELEARN_AFTER`], then
+    /// closed: the area never reported again. The darkened screen is not a
+    /// new page, held still or not.
+    #[test]
+    fn a_snip_held_open_past_the_relearn_wait_is_only_a_cover() {
+        let mut detector = detector(ROUND.direction, [50, 0, 0, 0]);
+        let mut at = Duration::ZERO;
+        detector.observe_at(render(&ROUND, 0, None, 0, false), at);
+        let mut events = Vec::new();
+        for filled in (0..=ROUND.length).step_by(4).chain([ROUND.length]) {
+            events.extend(feed(&mut detector, &ROUND, filled, false, 66, &mut at));
+        }
+        assert_eq!(
+            events,
+            vec![Event::Reached(50), Event::Filled],
+            "first fill"
+        );
+        events = feed(&mut detector, &ROUND, 0, false, 660, &mut at);
+        let third = ROUND.length / 3;
+        for filled in (0..=third).step_by(4) {
+            events.extend(feed(&mut detector, &ROUND, filled, false, 66, &mut at));
+        }
+        // The snipping overlay: one frozen, darkened picture, ten seconds.
+        events.extend(feed(&mut detector, &ROUND, third, true, 10_000, &mut at));
+        for _ in 0..3 {
+            for filled in (0..=ROUND.length).step_by(4).chain([ROUND.length]) {
+                events.extend(feed(&mut detector, &ROUND, filled, false, 66, &mut at));
+            }
+            events.extend(feed(&mut detector, &ROUND, 0, false, 660, &mut at));
+        }
+        assert!(
+            events.iter().filter(|e| **e == Event::Filled).count() >= 3,
+            "the fills after the snip are read: {events:?}"
+        );
     }
 
     /// A page that changed while the host could not read ([`Detector::hold`])
