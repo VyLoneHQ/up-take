@@ -1073,7 +1073,9 @@ impl Detector {
 /// bar dark, which read as a fill. **Or until the area has held wholly still
 /// for [`RELEARN_AFTER`]** (five seconds), when the bar is learned again from
 /// it: a page changed for good (a theme switch) otherwise left the area deaf
-/// (`I-493`).
+/// (`I-493`). Never from Win+Shift+S's frozen, darkened picture, however long
+/// it stays open: learned from it, the area never read again (the founder's
+/// rig pass of `#186`, 2026-11-30).
 ///
 /// # What notifies, once per fill
 ///
@@ -1268,9 +1270,10 @@ struct Moving {
 /// is learned again from it: five seconds, the founder's choice of
 /// 2026-11-20 (UP-TAKE backlog `I-493`). A theme switch, a scrolled page or
 /// another tab under the area changed the page for good, and the area never
-/// read again. Known risk, his trade: a Win+Shift+S selection held still this
-/// long is learned as the bar, and dragging it on can report one false full
-/// bar.
+/// read again. Never Win+Shift+S's darkened picture, held still however long
+/// (the founder's rig pass of `#186`, 2026-11-30); a selection dragged in it,
+/// which shows what it covers as it was, is judged the same way
+/// ([`Bar::darkened_judged`]), and one too small to judge by is still learned.
 pub const RELEARN_AFTER: Duration = Duration::from_secs(5);
 
 /// How far, in percent, one end's fill must grow past what it showed at the
@@ -2031,9 +2034,23 @@ impl Bar {
     /// than an eighth of the bar's track to judge by, or no first reading of
     /// the cover, it is taken as darkened: unknown is not a new page.
     fn darkened(&self, clear: &Fingerprint, reading: &Fingerprint) -> bool {
-        let Some(from) = self.cover_from.as_ref() else {
-            return true;
-        };
+        self.darkened_judged(clear, reading, false).unwrap_or(true)
+    }
+
+    /// [`Self::darkened`] with its unknown kept apart: `None` where it takes
+    /// too little to judge by as darkened. With `track_factor`, a page too
+    /// dark to give the factor takes it from the bar's track and fill (the
+    /// still relearn only: [`Self::moving_relearn`] keeps the page's factor,
+    /// whose unknown it already takes as darkened). A wholly still area is learned
+    /// again only when it is judged NOT darkened or cannot be judged
+    /// (`I-493`'s wait); Win+Shift+S's frozen picture is judged darkened.
+    fn darkened_judged(
+        &self,
+        clear: &Fingerprint,
+        reading: &Fingerprint,
+        track_factor: bool,
+    ) -> Option<bool> {
+        let from = self.cover_from.as_ref()?;
         let delta = u64::from(CELL_DELTA);
         let still = |at: usize| {
             let known = |print: &Fingerprint| !print.hidden.get(at).copied().unwrap_or(true);
@@ -2067,24 +2084,35 @@ impl Bar {
             weight += w;
         }
         if weight > 0 && now > was + weight * delta {
-            return false;
+            return Some(false);
         }
         let mut ratios: Vec<(u64, u64)> = page
             .iter()
             .filter(|&&(c, _, _)| c >= 32)
             .map(|&(c, r, w)| (r * 1000 / c, w))
             .collect();
+        // A page too dark to tell a factor by (a dark theme's page sits near
+        // level 23): the bar's track and fill, where they held still and
+        // changed, give it instead (review of `#186`, round 4: a frozen overlay on a dark page
+        // was otherwise unknown, and learned).
+        if track_factor && ratios.is_empty() {
+            ratios = (0..reading.cells.len())
+                .filter(|&at| self.on_track(at) && !self.page.get(at).copied().unwrap_or(false))
+                .filter_map(still)
+                // Shown as it was (inside a selection) tells no factor.
+                .filter(|&(c, r, _)| c >= 32 && c.abs_diff(r) > delta)
+                .map(|(c, r, w)| (r * 1000 / c, w))
+                .collect();
+        }
         ratios.sort_unstable();
         let half = ratios.iter().map(|&(_, w)| w).sum::<u64>() / 2;
         let mut seen = 0;
-        let Some(factor) = ratios.iter().find_map(|&(ratio, w)| {
+        let factor = ratios.iter().find_map(|&(ratio, w)| {
             seen += w;
             (seen > half).then_some(ratio)
-        }) else {
-            return true;
-        };
+        })?;
         if factor >= 900 {
-            return false;
+            return Some(false);
         }
         // Within [`CELL_DELTA`] and a twentieth of the darkened level: a
         // cell that mixes two colours darkens a few levels off one factor.
@@ -2100,7 +2128,7 @@ impl Bar {
             }
         }
         if off * 16 > known {
-            return false;
+            return Some(false);
         }
         // The evidence: the bar's track where it held still since the cover
         // began (the old fill and the track the fill has not reached), bright
@@ -2142,7 +2170,10 @@ impl Bar {
         }
         // Too little to judge by (a bar nearly full, its old fill and the
         // track beyond both a sliver): unknown, so not a new page.
-        (darker + other) * 8 < track || darker > other
+        if (darker + other) * 8 < track {
+            return None;
+        }
+        Some(darker > other)
     }
 
     /// Whether the fill reached the bar's end under the cover (review of
@@ -2649,7 +2680,20 @@ impl Bar {
                     at
                 }
             };
-            if whole && at.saturating_sub(since) >= RELEARN_AFTER {
+            // Win+Shift+S's frozen picture is wholly still too, and is not a
+            // new page however long it stays open (the founder's rig pass of
+            // `#186`, 2026-11-30: learned from it, the area never read again).
+            let darkened = self
+                .clear
+                .clone()
+                .is_some_and(|clear| self.darkened_judged(&clear, &reading, true) == Some(true));
+            if whole && darkened {
+                // Under the overlay the wait starts again, so the host wakes
+                // after another RELEARN_AFTER rather than every 50 ms while
+                // the overlay stays open (review of `#186`, round 4).
+                self.still = Some((at, reading.clone()));
+            }
+            if whole && !darkened && at.saturating_sub(since) >= RELEARN_AFTER {
                 if self.finished_under_cover(&reading) {
                     return self.report_full();
                 }
@@ -5504,6 +5548,80 @@ mod real_bars {
         assert_eq!(events, vec![Event::Reached(50), Event::Filled]);
     }
 
+    /// The founder's rig pass of `#186`, 2026-11-30: a fill to the end, the
+    /// bar reset and filled again, Win+Shift+S held open (its frozen, darkened
+    /// picture is wholly still) for longer than [`RELEARN_AFTER`], then
+    /// closed: the area never reported again. The darkened screen is not a
+    /// new page, held still or not.
+    #[test]
+    fn a_snip_held_open_past_the_relearn_wait_is_only_a_cover() {
+        // A light page, and a dark one too dark to tell a factor by (review
+        // of `#186`, round 4).
+        let dark = Look {
+            theme: DARK,
+            ..ROUND
+        };
+        for look in [&ROUND, &dark] {
+            let page = look.theme.page;
+            let fill = |detector: &mut Detector, from: u32, at: &mut Duration| {
+                let mut events = Vec::new();
+                for filled in (from..=look.length).step_by(4).chain([look.length]) {
+                    events.extend(feed(detector, look, filled, false, 66, at));
+                }
+                events
+            };
+            let mut detector = detector(look.direction, [50, 0, 0, 0]);
+            let mut at = Duration::ZERO;
+            detector.observe_at(render(look, 0, None, 0, false), at);
+            assert_eq!(
+                fill(&mut detector, 0, &mut at),
+                vec![Event::Reached(50), Event::Filled],
+                "first fill, page {page}"
+            );
+            let mut events = feed(&mut detector, look, 0, false, 660, &mut at);
+            let third = look.length / 3;
+            for filled in (0..=third).step_by(4) {
+                events.extend(feed(&mut detector, look, filled, false, 66, &mut at));
+            }
+            assert_eq!(
+                events,
+                vec![],
+                "the reset and the refill's start, page {page}"
+            );
+            // The snipping overlay: one frozen, darkened picture, ten seconds.
+            assert_eq!(
+                feed(&mut detector, look, third, true, 10_000, &mut at),
+                vec![],
+                "nothing under the overlay, page {page}"
+            );
+            // The host is not asked to wake at once and again while the
+            // overlay stays open (review of `#186`, round 4).
+            assert!(
+                detector
+                    .relearn_due_in(at)
+                    .is_none_or(|due| due >= Duration::from_secs(4)),
+                "no overdue relearn under the overlay, page {page}"
+            );
+            assert_eq!(
+                fill(&mut detector, third, &mut at),
+                vec![Event::Reached(50), Event::Filled],
+                "the refill, once the overlay is closed, page {page}"
+            );
+            for round in 0..2 {
+                assert_eq!(
+                    feed(&mut detector, look, 0, false, 660, &mut at),
+                    vec![],
+                    "reset {round}, page {page}"
+                );
+                assert_eq!(
+                    fill(&mut detector, 0, &mut at),
+                    vec![Event::Reached(50), Event::Filled],
+                    "fill {round} after the overlay, page {page}"
+                );
+            }
+        }
+    }
+
     /// A page that changed while the host could not read ([`Detector::hold`])
     /// is a new page too, once it has stayed so for [`RELEARN_AFTER`].
     #[test]
@@ -6224,9 +6342,10 @@ mod real_bars {
                 for from_left in [true, false] {
                     // Pixels the selection moves per reading, and per reading
                     // of the bar's fill: slower than the fill, as fast, faster.
-                    // Not a bar standing still under the dark screen that
-                    // long: that is [`RELEARN_AFTER`]'s known risk, the
-                    // founder's trade of 2026-11-20.
+                    // Not the dark screen held wholly still that long: since
+                    // the founder's rig pass of `#186` (2026-11-30) that is
+                    // judged darkened and never learned (the test
+                    // `a_snip_held_open_past_the_relearn_wait_is_only_a_cover`).
                     for (drag, fill, dark) in [(1, 2, 30), (2, 2, 30), (4, 1, 30), (2, 1, 200)] {
                         let mut detector = detector(look.direction, [25, 50, 75, 0]);
                         let mut at = Duration::ZERO;
