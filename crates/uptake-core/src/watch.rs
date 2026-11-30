@@ -2097,9 +2097,12 @@ impl Bar {
         // was otherwise unknown, and learned).
         // With no page to see at all (an area drawn tight over the bar), a
         // theme whose fill turns darker by one factor (dark to light) looks
-        // like the overlay on the track alone: unknown, not darkened (the
-        // `I-497` tight-area switch, review of `#189` after `#186`).
-        if track_factor && page.is_empty() {
+        // like the overlay on the track alone, once the fill has moved on
+        // over the rest. Win+Shift+S's picture is frozen: nothing in it has
+        // changed since the cover began. Only that is judged on the track
+        // alone; a tight area whose reading moved since is unknown (the
+        // `I-497` tight-area switch, and review of `#189` round 5).
+        if track_factor && page.is_empty() && from.differs_by(reading, CELL_DELTA, 0) {
             return None;
         }
         if track_factor && ratios.is_empty() {
@@ -5568,8 +5571,18 @@ mod real_bars {
             theme: DARK,
             ..ROUND
         };
-        for look in [&ROUND, &dark] {
-            let page = look.theme.page;
+        // And both drawn tight over the bar, with no page at all (review of
+        // `#189`, round 5).
+        let tight = Look {
+            margin: (0, 0),
+            ..ROUND
+        };
+        let tight_dark = Look {
+            margin: (0, 0),
+            ..dark
+        };
+        for look in [&ROUND, &dark, &tight, &tight_dark] {
+            let page = format!("{} margin {:?}", look.theme.page, look.margin);
             let fill = |detector: &mut Detector, from: u32, at: &mut Duration| {
                 let mut events = Vec::new();
                 for filled in (from..=look.length).step_by(4).chain([look.length]) {
@@ -5609,11 +5622,38 @@ mod real_bars {
                     .is_none_or(|due| due >= Duration::from_secs(4)),
                 "no overdue relearn under the overlay, page {page}"
             );
-            assert_eq!(
-                fill(&mut detector, third, &mut at),
-                vec![Event::Reached(50), Event::Filled],
-                "the refill, once the overlay is closed, page {page}"
-            );
+            if look.margin == (0, 0) {
+                // No page to see the overlay go: a tight area reads again once
+                // the bar holds still, and the fill that ended under the wait
+                // gives its full bar then, late (the Known limits, `I-497`).
+                let mut refill = fill(&mut detector, third, &mut at);
+                refill.extend(feed(
+                    &mut detector,
+                    look,
+                    look.length,
+                    false,
+                    6_000,
+                    &mut at,
+                ));
+                assert_eq!(
+                    refill.iter().filter(|&&e| e == Event::Filled).count(),
+                    1,
+                    "the refill's full bar, late, page {page}: {refill:?}"
+                );
+            } else {
+                assert_eq!(
+                    fill(&mut detector, third, &mut at),
+                    vec![Event::Reached(50), Event::Filled],
+                    "the refill, once the overlay is closed, page {page}"
+                );
+            }
+            // A tight area that ended a fill under the wait is learned again
+            // from its full bar and stays deaf to the fills after it, overlay
+            // or not (a theme switch does the same, measured on `main` at
+            // `8be5698` before the overlay rule): UP-TAKE backlog `I-500`.
+            if look.margin == (0, 0) {
+                continue;
+            }
             for round in 0..2 {
                 assert_eq!(
                     feed(&mut detector, look, 0, false, 660, &mut at),
