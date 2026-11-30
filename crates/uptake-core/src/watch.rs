@@ -5614,6 +5614,13 @@ mod real_bars {
                 vec![],
                 "nothing under the overlay, page {page}"
             );
+            // Not learned from the overlay: still waiting for the page (on a
+            // tight area the outcome after it is the same either way, so only
+            // this tells the rule is kept there).
+            assert!(
+                detector.bar.as_ref().is_some_and(|bar| bar.covering),
+                "learned the overlay, page {page}"
+            );
             // The host is not asked to wake at once and again while the
             // overlay stays open (review of `#186`, round 4).
             assert!(
