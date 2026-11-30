@@ -919,11 +919,13 @@ impl Detector {
             // Nothing was seen during the wait: a relearn's stillness starts
             // again from the next reading (review of `#179`, round 8).
             bar.still = None;
+            bar.moving = None;
             for rival in &mut bar.rivals {
                 rival.covering = true;
                 rival.held = [None; MARKS];
                 rival.attached = None;
                 rival.still = None;
+                rival.moving = None;
                 rival.drop_pending();
             }
             bar.drop_pending();
@@ -1071,7 +1073,9 @@ impl Detector {
 /// bar dark, which read as a fill. **Or until the area has held wholly still
 /// for [`RELEARN_AFTER`]** (five seconds), when the bar is learned again from
 /// it: a page changed for good (a theme switch) otherwise left the area deaf
-/// (`I-493`).
+/// (`I-493`). Never from Win+Shift+S's frozen, darkened picture, however long
+/// it stays open: learned from it, the area never read again (the founder's
+/// rig pass of `#186`, 2026-11-30).
 ///
 /// # What notifies, once per fill
 ///
@@ -1094,7 +1098,19 @@ impl Detector {
 /// or with page above and below it and none before and after, so that no
 /// page lies beyond the bar's ends: reviews of `#178`, rounds 16 and 17),
 /// a window moved over the bar or a darkened screen changes every line,
-/// which reads as a full bar; and with *Show UP-TAKE in screen recordings*
+/// which reads as a full bar. **An area needs at least 4 pixels (one cell)
+/// of page round the bar to tell a cover from a fill** (`I-497`): with less,
+/// no cell of page is learned, so a page changed in one reading (a theme
+/// switch) is told from a fill only by [`Bar::joins_the_fill`], and only
+/// once some of the bar is filled. Measured on the real renders of
+/// `tests/bar_fixtures.rs` (switch at 30 %, margins 0 and 3 pixels): of 246
+/// runs that read the switch as a full bar, 210 now report the full bar once,
+/// at its end, without the percentages; 36, segmented bars and a shimmering
+/// one with no margin, still read it as a full bar. The other side of that
+/// rule, the trade the founder accepted: on such an area, a light bar with
+/// text inside that jumps from 60 % to its end in one reading is refused,
+/// and its full bar is lost (`a_fill_that_jumps_to_the_end_on_a_tight_area_is_full`);
+/// and with *Show UP-TAKE in screen recordings*
 /// on, the area's own border covers the bar's last 4 pixels, so the bar is
 /// full once the last line UP-TAKE can see is filled (review of `#170`,
 /// round 3). A label beside the bar is left out only when at least
@@ -1154,6 +1170,11 @@ struct Bar {
     reported: u8,
     /// The progress the last reading showed.
     seen: u8,
+    /// The line the fill's run reached at the last reading that was read and
+    /// not full: the old front a jump to a full bar is judged from
+    /// ([`Self::joins_the_fill`], `I-497`). `None` before the first such
+    /// reading, or when nothing was filled.
+    front_line: Option<u32>,
     /// Which end the bar fills from.
     direction: Direction,
     /// The area's percentages ([`Tuning::marks`]).
@@ -1173,6 +1194,19 @@ struct Bar {
     /// for [`RELEARN_AFTER`], shows a new page, and the bar is learned again
     /// from it.
     still: Option<(Duration, Fingerprint)>,
+    /// While [`Self::covering`]: a page changed for good while the bar
+    /// fills (`I-496`). The page has held still in its new look since the
+    /// wait began, and the bar has only grown from where it was then; held
+    /// for [`RELEARN_AFTER`], the bar is learned again mid-fill.
+    moving: Option<Moving>,
+    /// While [`Self::covering`]: the first reading of the cover, against
+    /// which Win+Shift+S is told from a new page ([`Self::darkened`]): what
+    /// the bar filled under the cover has changed since, and drops out.
+    cover_from: Option<Fingerprint>,
+    /// How many times the bar was learned again mid-fill (`I-496`): the
+    /// tests tell a relearn that reported nothing false from none at all.
+    #[cfg(test)]
+    relearned_mid_fill: u32,
     /// Whether the area's direction is [`Direction::Auto`]: [`Self::direction`]
     /// is then the end taken, or the first of those tried while undecided.
     auto: bool,
@@ -1218,13 +1252,28 @@ pub const MARK_CALM: Duration = Duration::from_millis(500);
 /// founder's rig pass of `#178`, 2026-11-20: a 50% mark came at about 54%).
 pub const STEADY_FILL: Duration = Duration::from_secs(3);
 
+/// A wait for a bar to be learned again while it fills ([`Bar::moving`],
+/// `I-496`).
+#[derive(Debug, Clone)]
+struct Moving {
+    /// When the wait began.
+    since: Duration,
+    /// The reading it began at: the page must hold still against it, and
+    /// only the bar's lines from where it then stood may change.
+    from: Fingerprint,
+    /// The furthest line, in fill order, that has changed since `from`: a
+    /// fill never goes back.
+    front: Option<u32>,
+}
+
 /// How long the page around a bar must stay changed and still before the bar
 /// is learned again from it: five seconds, the founder's choice of
 /// 2026-11-20 (UP-TAKE backlog `I-493`). A theme switch, a scrolled page or
 /// another tab under the area changed the page for good, and the area never
-/// read again. Known risk, his trade: a Win+Shift+S selection held still this
-/// long is learned as the bar, and dragging it on can report one false full
-/// bar.
+/// read again. Never Win+Shift+S's darkened picture, held still however long
+/// (the founder's rig pass of `#186`, 2026-11-30); a selection dragged in it,
+/// which shows what it covers as it was, is judged the same way
+/// ([`Bar::darkened_judged`]), and one too small to judge by is still learned.
 pub const RELEARN_AFTER: Duration = Duration::from_secs(5);
 
 /// How far, in percent, one end's fill must grow past what it showed at the
@@ -1283,6 +1332,12 @@ const TRACK_DELTA: u8 = 2 * CELL_DELTA;
 /// track's difference from the page off it, and a fill is further than that
 /// from the track (the maintainer's two themes: 89 and 114).
 const EMPTY_DELTA: u32 = 3 * CELL_DELTA as u32;
+
+/// How many whole lines on each side of a fill's old front
+/// [`Bar::joins_the_fill`] compares (`I-497`): four, enough that the break
+/// between a segmented bar's blocks (one line or two) is outvoted, few
+/// enough that a gradient changes little across them.
+const JOIN_LINES: usize = 4;
 
 /// How far from the middle cell of a line, in levels, a cell may be for it to
 /// count as the same flat colour, as a border's are.
@@ -1453,6 +1508,8 @@ impl Bar {
         self.pending = None;
         self.leading = (None, 0, 0, Duration::ZERO);
         self.still = None;
+        self.moving = None;
+        self.cover_from = None;
         let direction = self.direction;
         let lines = reading.lines(direction);
         let across = reading.across(direction);
@@ -1611,7 +1668,10 @@ impl Bar {
         self.finish = finish;
         self.empty_level = empty_level;
         self.start = start;
-        let (percent, _) = self.progress(&reading, &reading).unwrap_or((0, false));
+        let (percent, _, front_line) = self
+            .progress(&reading, &reading)
+            .unwrap_or((0, false, None));
+        self.front_line = front_line;
         self.reported = percent;
         self.first = percent;
         self.seen = percent;
@@ -1902,6 +1962,340 @@ impl Bar {
         known > 0 && moved * 16 <= known
     }
 
+    /// Whether a covered bar is due to be learned again while it fills
+    /// (`I-496`), and the wait for it kept up: the page around the bar has
+    /// held still in its new look for [`RELEARN_AFTER`], in that time the
+    /// bar changed with a front that never went back, and the new look is not the old one under
+    /// Win+Shift+S ([`Self::darkened`]). A theme switched in the middle of a
+    /// fill does all three.
+    fn moving_relearn(&mut self, reading: &Fingerprint, at: Duration) -> bool {
+        let Some(moving) = self.moving.take() else {
+            self.moving = Some(Moving {
+                since: at,
+                from: reading.clone(),
+                front: None,
+            });
+            return false;
+        };
+        let restart = || Moving {
+            since: at,
+            from: reading.clone(),
+            front: None,
+        };
+        // The page holds still in its new look: all but a sixteenth of it,
+        // by pixels, within [`CELL_DELTA`] of the wait's first reading. A
+        // selection dragged over the page around the bar changes it.
+        if !self.page_still(&moving.from, reading) {
+            self.moving = Some(restart());
+            return false;
+        }
+        let Some(clear) = self.clear.clone() else {
+            self.moving = Some(restart());
+            return false;
+        };
+        let (low, high) = self.ends;
+        // The furthest of the bar's lines (in fill order) that changed since
+        // the wait began: a fill's front never goes back, and an
+        // indeterminate bar's block returns to the start end at every sweep.
+        let last = (low..=high)
+            .rev()
+            .find(|&line| self.changed(&moving.from, line, reading) == Some(true));
+        if last.is_some_and(|line| moving.front.is_some_and(|front| line < front)) {
+            self.moving = Some(restart());
+            return false;
+        }
+        let front = last.or(moving.front);
+        let due = front.is_some()
+            && at.saturating_sub(moving.since) >= RELEARN_AFTER
+            // Win+Shift+S darkens everything by one factor (the rig trace of
+            // 2026-11-20: page, track, fill and border all to about 0.4); a
+            // theme turns the track another colour. Under the overlay, a bar
+            // filling on would be learned dark, and a selection dragged over
+            // it afterwards read as a fill.
+            && !self.darkened(&clear, reading);
+        self.moving = Some(Moving { front, ..moving });
+        due
+    }
+
+    /// Whether `reading` is `clear` under Win+Shift+S rather than a new page,
+    /// judged on the cells that held still since the cover began
+    /// ([`Self::cover_from`]): what the bar filled under the cover has
+    /// changed since, and drops out. The page around the bar is darkened by
+    /// one factor below nine tenths (its median, by pixels, over the cells
+    /// bright enough to tell one), each of its cells either so darkened
+    /// (within [`CELL_DELTA`] and a twentieth) or
+    /// shown as it was (inside a selection), all but a sixteenth of it; and
+    /// the bar's track is darkened by that same factor more than it is
+    /// turned any other colour. The rig trace of 2026-11-20 darkened page,
+    /// track, fill and border alike to about 0.4. A theme turns the track
+    /// another colour, and leaves the fill as it was or turns it another
+    /// colour too; a selection shows what it covers as it was, which counts
+    /// for neither. A page that got brighter is never darkened. With less
+    /// than an eighth of the bar's track to judge by, or no first reading of
+    /// the cover, it is taken as darkened: unknown is not a new page.
+    fn darkened(&self, clear: &Fingerprint, reading: &Fingerprint) -> bool {
+        self.darkened_judged(clear, reading, false).unwrap_or(true)
+    }
+
+    /// [`Self::darkened`] with its unknown kept apart: `None` where it takes
+    /// too little to judge by as darkened. With `track_factor`, a page too
+    /// dark to give the factor takes it from the bar's track and fill (the
+    /// still relearn only: [`Self::moving_relearn`] keeps the page's factor,
+    /// whose unknown it already takes as darkened). A wholly still area is learned
+    /// again only when it is judged NOT darkened or cannot be judged
+    /// (`I-493`'s wait); Win+Shift+S's frozen picture is judged darkened.
+    fn darkened_judged(
+        &self,
+        clear: &Fingerprint,
+        reading: &Fingerprint,
+        track_factor: bool,
+    ) -> Option<bool> {
+        let from = self.cover_from.as_ref()?;
+        let delta = u64::from(CELL_DELTA);
+        let still = |at: usize| {
+            let known = |print: &Fingerprint| !print.hidden.get(at).copied().unwrap_or(true);
+            match (
+                clear.cells.get(at),
+                from.cells.get(at),
+                reading.cells.get(at),
+            ) {
+                (Some(&c), Some(&f), Some(&r))
+                    if known(clear)
+                        && known(from)
+                        && known(reading)
+                        && f.abs_diff(r) <= CELL_DELTA =>
+                {
+                    Some((u64::from(c), u64::from(r), reading.weight(at)))
+                }
+                _ => None,
+            }
+        };
+        let page: Vec<(u64, u64, u64)> = (0..reading.cells.len())
+            .filter(|&at| self.page.get(at).copied().unwrap_or(false))
+            .filter_map(still)
+            .collect();
+        // An overlay only darkens: a page that is brighter now is a new one
+        // (a dark page switched to light, whose page is too dark below to
+        // tell a factor by).
+        let (mut was, mut now, mut weight) = (0_u64, 0_u64, 0_u64);
+        for &(c, r, w) in &page {
+            was += w * c;
+            now += w * r;
+            weight += w;
+        }
+        if weight > 0 && now > was + weight * delta {
+            return Some(false);
+        }
+        let mut ratios: Vec<(u64, u64)> = page
+            .iter()
+            .filter(|&&(c, _, _)| c >= 32)
+            .map(|&(c, r, w)| (r * 1000 / c, w))
+            .collect();
+        // A page too dark to tell a factor by (a dark theme's page sits near
+        // level 23): the bar's track and fill, where they held still and
+        // changed, give it instead (review of `#186`, round 4: a frozen overlay on a dark page
+        // was otherwise unknown, and learned).
+        // With no page to see at all (an area drawn tight over the bar), a
+        // theme whose fill turns darker by one factor (dark to light) looks
+        // like the overlay on the track alone, once the fill has moved on
+        // over the rest. Win+Shift+S's picture is frozen: nothing in it has
+        // changed since the cover began. Only that is judged on the track
+        // alone; a tight area whose reading moved since is unknown (the
+        // `I-497` tight-area switch, and review of `#189` round 5).
+        if track_factor && page.is_empty() && from.differs_by(reading, CELL_DELTA, 0) {
+            return None;
+        }
+        if track_factor && ratios.is_empty() {
+            ratios = (0..reading.cells.len())
+                .filter(|&at| self.on_track(at) && !self.page.get(at).copied().unwrap_or(false))
+                .filter_map(still)
+                // Shown as it was (inside a selection) tells no factor.
+                .filter(|&(c, r, _)| c >= 32 && c.abs_diff(r) > delta)
+                .map(|(c, r, w)| (r * 1000 / c, w))
+                .collect();
+        }
+        ratios.sort_unstable();
+        let half = ratios.iter().map(|&(_, w)| w).sum::<u64>() / 2;
+        let mut seen = 0;
+        let factor = ratios.iter().find_map(|&(ratio, w)| {
+            seen += w;
+            (seen > half).then_some(ratio)
+        })?;
+        if factor >= 900 {
+            return Some(false);
+        }
+        // Within [`CELL_DELTA`] and a twentieth of the darkened level: a
+        // cell that mixes two colours darkens a few levels off one factor.
+        let dim = |c: u64, r: u64| {
+            let darkened = c * factor / 1000;
+            darkened.abs_diff(r) <= delta + darkened / 20
+        };
+        let (mut off, mut known) = (0_u64, 0_u64);
+        for &(c, r, w) in &page {
+            known += w;
+            if !dim(c, r) && c.abs_diff(r) > delta {
+                off += w;
+            }
+        }
+        if off * 16 > known {
+            return Some(false);
+        }
+        // The evidence: the bar's track where it held still since the cover
+        // began (the old fill and the track the fill has not reached), bright
+        // enough that darkening shows. Darkened by the page's factor counts
+        // for the overlay; any other colour, for a new page; as it was, for
+        // neither (a selection shows it so, and a theme may keep its fill's
+        // colour).
+        let (low, high) = self.ends;
+        let direction = self.direction;
+        let (mut darker, mut other, mut track) = (0_u64, 0_u64, 0_u64);
+        for line in low..=high {
+            for k in 0..reading.across(direction) {
+                let (column, row) = reading.line_cell(line, k, direction);
+                let at = (row * reading.columns + column) as usize;
+                if self.on_track(at)
+                    && !self.page.get(at).copied().unwrap_or(false)
+                    && !reading.hidden.get(at).copied().unwrap_or(true)
+                {
+                    track += reading.weight(at);
+                }
+            }
+            for k in 0..reading.across(direction) {
+                let (column, row) = reading.line_cell(line, k, direction);
+                let at = (row * reading.columns + column) as usize;
+                if !self.on_track(at) || self.page.get(at).copied().unwrap_or(false) {
+                    continue;
+                }
+                if let Some((c, r, w)) = still(at)
+                    && c >= 32
+                    && c.abs_diff(r) > delta
+                {
+                    if dim(c, r) {
+                        darker += w;
+                    } else {
+                        other += w;
+                    }
+                }
+            }
+        }
+        // Too little to judge by (a bar nearly full, its old fill and the
+        // track beyond both a sliver): unknown, so not a new page.
+        if (darker + other) * 8 < track {
+            return None;
+        }
+        Some(darker > other)
+    }
+
+    /// Whether the fill reached the bar's end under the cover (review of
+    /// `#186`, rounds 1 and 2): its last line that is not a cap or a border
+    /// has changed since the cover began ([`Self::cover_from`]) and looks
+    /// unlike it did before the cover ([`Self::clear`]), when it was still
+    /// empty track. A Win+Shift+S selection held over the bar's end shows it
+    /// as it was before the cover, so it is not finished; a fill that reached
+    /// the end, in a new theme or under the overlay, is, and either way the
+    /// bar is full. Such a bar is not learned again, by either wait: learned
+    /// full, it reads as empty and its end never comes (the founder's checks
+    /// of 2026-11-25, a bar left full after a theme switch). It is learned
+    /// once it empties again and holds still.
+    fn finished_under_cover(&self, reading: &Fingerprint) -> bool {
+        self.finish.last().is_some_and(|&line| {
+            let since = |print: &Option<Fingerprint>| {
+                print
+                    .as_ref()
+                    .is_some_and(|print| self.changed(print, line, reading) == Some(true))
+            };
+            since(&self.cover_from) && since(&self.clear)
+        })
+    }
+
+    /// Whether `reading`, which reads as a full bar, shows the fill going on
+    /// from where it stood at the last reading (`I-497`, the founder's option
+    /// (c) of 2026-11-26): the first line past the old front
+    /// ([`Self::front_line`]) look like the fill behind it: at least a quarter
+    /// of up to [`JOIN_LINES`] whole lines past the front are within
+    /// [`EMPTY_DELTA`] by level of the median of as many lines behind it,
+    /// and more than [`GAP_LINES`] lines past it are there to judge by, so
+    /// that the break between a segmented bar's blocks does not count. A real fill, gradients included, is
+    /// continuous there; a theme switch shows the new empty track past the
+    /// old front, unlike the new fill behind it. A line's level is its
+    /// average over the track, so a striped fill's stripes do not count.
+    /// True whenever it cannot be judged: no old front (a bar placed empty),
+    /// the old front at the bar's finish already, or a line with nothing
+    /// known. Known limit, the trade the founder accepted with option (a):
+    /// a fill whose text changes at the old front in the same reading can be
+    /// refused and is then read as a cover; measured, a light bar with text
+    /// inside jumping from 60 % to its end in one reading on a tight area,
+    /// whose full bar is then lost, since the picture it settles on cannot be
+    /// told from a theme switch on a paused bar.
+    fn joins_the_fill(&self, reading: &Fingerprint) -> bool {
+        let Some(old) = self.front_line else {
+            return true;
+        };
+        let (low, high) = self.ends;
+        // Past the old front only up to the bar's finish: its last lines may
+        // be caps or a border, unlike the lines inside.
+        let end = self
+            .finish
+            .first()
+            .map_or(high, |&first| first.saturating_sub(1));
+        let whole = |line: &u32| self.is_live(*line) && !self.is_odd(*line);
+        let levels = |lines: Vec<u32>| -> Vec<i32> {
+            lines
+                .into_iter()
+                .filter_map(|line| self.level(reading, line))
+                .collect()
+        };
+        let mut behind = levels((low..old).rev().filter(whole).take(JOIN_LINES).collect());
+        let ahead = levels((old + 1..=end).filter(whole).take(JOIN_LINES).collect());
+        behind.sort_unstable();
+        let Some(&fill) = behind.get(behind.len() / 2) else {
+            return true;
+        };
+        // No more lines past the front than a segmented bar's break between
+        // blocks: they may all be that break, which says nothing.
+        if ahead.len() <= GAP_LINES as usize {
+            return true;
+        }
+        // Refused only when under a quarter of them look like the fill: a
+        // theme switch shows the new empty track on every one, a segmented
+        // bar's break is at most two of four.
+        let like = ahead
+            .iter()
+            .filter(|&&level| level.abs_diff(fill) <= EMPTY_DELTA)
+            .count();
+        like * 4 >= ahead.len()
+    }
+
+    /// The full bar of [`Self::finished_under_cover`]: reported once, when
+    /// this fill has not reported it yet.
+    fn report_full(&mut self) -> Option<Event> {
+        self.held = [None; MARKS];
+        if self.reported < 100 {
+            self.reported = 100;
+            return Some(Event::Filled);
+        }
+        None
+    }
+
+    /// Whether the page around the bar of `reading` looks as it did in
+    /// `from`: all but a sixteenth of it, by pixels, within [`CELL_DELTA`].
+    fn page_still(&self, from: &Fingerprint, reading: &Fingerprint) -> bool {
+        let (mut moved, mut known) = (0_u64, 0_u64);
+        for (at, _) in self.page.iter().enumerate().filter(|(_, page)| **page) {
+            if let (Some(&a), Some(&b)) = (from.cells.get(at), reading.cells.get(at))
+                && !from.hidden.get(at).copied().unwrap_or(true)
+                && !reading.hidden.get(at).copied().unwrap_or(true)
+            {
+                let weight = from.weight(at);
+                known += weight;
+                if a.abs_diff(b) > CELL_DELTA {
+                    moved += weight;
+                }
+            }
+        }
+        known > 0 && moved * 16 <= known
+    }
+
     /// Whether any page lies on a line beyond the bar's ends, which
     /// [`Self::page_back`] always compares.
     fn has_end_page(&self) -> bool {
@@ -1929,7 +2323,11 @@ impl Bar {
     /// the area's own border or mark, with *Show UP-TAKE in screen
     /// recordings* on, or under one of UP-TAKE's windows) is passed over: it
     /// neither stops the run nor counts in the length.
-    fn progress(&self, empty: &Fingerprint, reading: &Fingerprint) -> Option<(u8, bool)> {
+    fn progress(
+        &self,
+        empty: &Fingerprint,
+        reading: &Fingerprint,
+    ) -> Option<(u8, bool, Option<u32>)> {
         if self.covered(empty, reading) {
             return None;
         }
@@ -1939,6 +2337,8 @@ impl Bar {
         // The last line the run took: the fill's front, which a cell counts
         // as filled once part of it moved.
         let mut front = 0_u64;
+        // The line the run last took: the fill's front line (`I-497`).
+        let mut front_line = None;
         // How many lines in a row since the last filled one have not moved:
         // a few are a gap in the bar the first reading could not show (the
         // break between blocks, when there was no margin to tell it from),
@@ -1987,6 +2387,7 @@ impl Bar {
                 if !stopped {
                     run += gap + length;
                     front = length;
+                    front_line = Some(line);
                     // How far the front line moved against the line before
                     // it: the share of it the fill covers.
                     let drift = self.drift(empty, reading, line);
@@ -2028,7 +2429,7 @@ impl Bar {
             && last_empty == last_now
             && self.reaches_the_end(empty, reading);
         let percent = u8::try_from((counted * 100 / total.max(1)).min(100)).unwrap_or(100);
-        Some((if full { 100 } else { percent.min(99) }, full))
+        Some((if full { 100 } else { percent.min(99) }, full, front_line))
     }
 
     /// Takes one reading, made at `at`, and says whether it is a moment worth
@@ -2227,16 +2628,41 @@ impl Bar {
         // What lay under one of UP-TAKE's own windows at the first reading is
         // learned at its first sight, as the other choices do.
         empty.learn(&reading);
-        let covered = if self.covering {
+        let mut covered = if self.covering {
             !self.page_back(&reading)
         } else {
             self.covered(&empty, &reading)
         };
-        let progress = if covered {
+        let mut progress = if covered {
             None
         } else {
             self.progress(&empty, &reading)
         };
+        // A jump to a full bar whose new lines do not look like the fill
+        // behind the old front is something over the bar, not a fill
+        // (`I-497`): with less than a cell of page round the bar,
+        // [`Self::covered`] has nothing to compare, and a theme switch, which
+        // changes every line in one reading, read as the fill reaching the
+        // end. It is taken as a cover, so the waits for a new page apply.
+        // Only where no page was learned: with page round the bar,
+        // [`Self::covered`] already tells a page that changed from a fill,
+        // and the rule's accepted trade must not reach such an area (review
+        // of `#189`, round 3).
+        if matches!(progress, Some((_, true, _)))
+            && self.reported < 100
+            && !self.page.iter().any(|&page| page)
+            && !self.joins_the_fill(&reading)
+        {
+            covered = true;
+            progress = None;
+        }
+        if covered {
+            if !self.covering || self.cover_from.is_none() {
+                self.cover_from = Some(reading.clone());
+            }
+        } else {
+            self.cover_from = None;
+        }
         self.covering = covered;
         self.empty = Some(empty);
         if covered {
@@ -2264,24 +2690,63 @@ impl Bar {
                     at
                 }
             };
-            if whole && at.saturating_sub(since) >= RELEARN_AFTER {
+            // Win+Shift+S's frozen picture is wholly still too, and is not a
+            // new page however long it stays open (the founder's rig pass of
+            // `#186`, 2026-11-30: learned from it, the area never read again).
+            let darkened = self
+                .clear
+                .clone()
+                .is_some_and(|clear| self.darkened_judged(&clear, &reading, true) == Some(true));
+            if whole && darkened {
+                // Under the overlay the wait starts again, so the host wakes
+                // after another RELEARN_AFTER rather than every 50 ms while
+                // the overlay stays open (review of `#186`, round 4).
+                self.still = Some((at, reading.clone()));
+            }
+            if whole && !darkened && at.saturating_sub(since) >= RELEARN_AFTER {
+                if self.finished_under_cover(&reading) {
+                    return self.report_full();
+                }
                 self.learn(reading);
                 self.held = [None; MARKS];
                 return None;
             }
+            // The same page, changed for good while the bar fills (`I-496`):
+            // the bar is never still, so the wait above never ends.
+            if whole && self.moving_relearn(&reading, at) {
+                if self.finished_under_cover(&reading) {
+                    return self.report_full();
+                }
+                let reported = self.reported;
+                self.learn(reading);
+                // What the fill reported before the page changed stays
+                // reported, and a percentage it passed during the wait is
+                // reported now, a little late, rather than lost.
+                self.reported = self.reported.min(reported);
+                #[cfg(test)]
+                {
+                    self.relearned_mid_fill += 1;
+                }
+                return None;
+            }
+            if !whole {
+                self.moving = None;
+            }
         } else {
             self.still = None;
+            self.moving = None;
             self.clear = Some(reading);
         }
         // Something over the area, not a fill: nothing is taken from it, and
         // a percentage waiting out its calm starts it again, since the bar was
         // not seen holding it (review of `#178`, finding 2).
-        let Some((percent, full)) = progress else {
+        let Some((percent, full, front_line)) = progress else {
             self.held = [None; MARKS];
             self.attached = None;
             return None;
         };
         self.seen = percent;
+        self.front_line = if full { None } else { front_line };
         if percent == 0 {
             self.attached = None;
         } else if self.attached.is_none() {
@@ -4023,6 +4488,21 @@ mod real_bars {
         phase: u32,
         dim: &dyn Fn(u32, u32) -> bool,
     ) -> Fingerprint {
+        render_painted(look, filled, block, phase, &|x, y, level| {
+            if dim(x, y) { level / 10 * 6 } else { level }
+        })
+    }
+
+    /// [`render`], each pixel's level then passed through `paint` (area
+    /// pixels, before the bar is turned for its direction): a page that
+    /// changes around the bar.
+    fn render_painted(
+        look: &Look,
+        filled: u32,
+        block: Option<i32>,
+        phase: u32,
+        paint: &dyn Fn(u32, u32, u8) -> u8,
+    ) -> Fingerprint {
         let label = if look.label_beside { 14 + 28 + 30 } else { 0 };
         let (w, h) = (
             look.margin.0 * 2 + look.length + label,
@@ -4115,10 +4595,7 @@ mod real_bars {
                 {
                     level = theme.track;
                 }
-                if dim(x, y) {
-                    level = level / 10 * 6;
-                }
-                grey[(y * w + x) as usize] = level;
+                grey[(y * w + x) as usize] = paint(x, y, level);
             }
         }
         // The bar was drawn left to right; turned for the others.
@@ -4155,6 +4632,14 @@ mod real_bars {
             },
         );
         detector
+    }
+
+    /// How many times `detector`'s bar was learned again mid-fill (`I-496`).
+    fn relearned_mid_fill(detector: &Detector) -> u32 {
+        detector
+            .bar
+            .as_ref()
+            .map_or(0, |bar| bar.relearned_mid_fill)
     }
 
     /// The events of a fill, one pixel a frame, `repeat` readings of each
@@ -4405,6 +4890,133 @@ mod real_bars {
         }
     }
 
+    /// `I-497`: on an area with less than a cell of page round the bar
+    /// (none, or 3 pixels), a theme switched in the middle of a fill changes
+    /// every line in one reading, and read as the fill reaching the end. The
+    /// line past the old front looks like the new empty track, not like the
+    /// fill behind it, so it is not a full bar; the one full bar comes when
+    /// the fill really ends.
+    #[test]
+    fn a_theme_switch_on_a_tight_area_is_not_a_full_bar() {
+        for margin in [(0, 0), (3, 3)] {
+            for (from, to) in [(LIGHT, DARK), (DARK, LIGHT)] {
+                let look = Look {
+                    margin,
+                    theme: from,
+                    ..ROUND
+                };
+                let mut detector = detector(look.direction, [50, 0, 0, 0]);
+                let mut at = Duration::ZERO;
+                let mut events = Vec::new();
+                for filled in (0..=72).step_by(4) {
+                    at += Duration::from_millis(100);
+                    events.extend(detector.observe_at(render(&look, filled, None, 0, false), at));
+                }
+                let switched = Look { theme: to, ..look };
+                for _ in 0..10 {
+                    at += Duration::from_millis(100);
+                    events.extend(detector.observe_at(render(&switched, 72, None, 0, false), at));
+                }
+                assert_eq!(events, vec![], "margin {margin:?}");
+                // The fill goes on in the new theme: no full bar before its
+                // end, and one once it ends and the page holds still, read as
+                // a fill finished under a cover (the waits of `I-493`).
+                for filled in (76..switched.length).step_by(4) {
+                    at += Duration::from_millis(100);
+                    let event = detector.observe_at(render(&switched, filled, None, 0, false), at);
+                    assert_ne!(event, Some(Event::Filled), "margin {margin:?}, at {filled}");
+                }
+                for _ in 0..70 {
+                    at += Duration::from_millis(100);
+                    events.extend(
+                        detector.observe_at(render(&switched, switched.length, None, 0, false), at),
+                    );
+                }
+                assert_eq!(
+                    events.iter().filter(|&&e| e == Event::Filled).count(),
+                    1,
+                    "margin {margin:?}: {events:?}"
+                );
+            }
+        }
+    }
+
+    /// The other side of `I-497`'s rule, guarding it against refusing real
+    /// fills (so it fails when the rule refuses too much, not when the rule
+    /// is removed): on the same tight areas, a fill that jumps from 30% to
+    /// the end between two readings (a bar read seldom, or a job that
+    /// finished at once) is still a full bar, since the lines past the old
+    /// front look like the fill behind it; with text inside the bar or a
+    /// percentage beside it that changes with the fill too (review of `#189`,
+    /// round 1).
+    #[test]
+    fn a_fill_that_jumps_to_the_end_on_a_tight_area_is_full() {
+        let labels = [(false, false), (true, false), (false, true)];
+        for margin in [(0, 0), (3, 3), (8, 8)] {
+            for ((theme, light), (text_inside, label_beside)) in [(LIGHT, true), (DARK, false)]
+                .into_iter()
+                .flat_map(|theme| labels.map(|label| (theme, label)))
+            {
+                // A percentage beside a bar with no page between them is the
+                // documented limit of the bar mode (a label is left out only
+                // past `GAP_LINES` + 1 lines of page): the jump is not a full
+                // bar there with or without this rule.
+                if label_beside && margin == (0, 0) {
+                    continue;
+                }
+                let look = Look {
+                    margin,
+                    theme,
+                    text_inside,
+                    label_beside,
+                    ..ROUND
+                };
+                // From 30 % to 60 %: at 40 % to 60 % the old front lies in
+                // the text drawn in the middle of the bar (review of `#189`,
+                // round 2).
+                for from in [72_u32, 96, 120, 144] {
+                    let mut detector = detector(look.direction, [0; MARKS]);
+                    let mut at = Duration::ZERO;
+                    let mut events = Vec::new();
+                    for filled in (0..=from).step_by(4) {
+                        at += Duration::from_millis(100);
+                        events
+                            .extend(detector.observe_at(render(&look, filled, None, 0, false), at));
+                    }
+                    at += Duration::from_millis(100);
+                    events.extend(
+                        detector.observe_at(render(&look, look.length, None, 0, false), at),
+                    );
+                    let at_once = events.clone();
+                    // The full bar held, as a finished job's bar stays.
+                    for _ in 0..70 {
+                        at += Duration::from_millis(100);
+                        events.extend(
+                            detector.observe_at(render(&look, look.length, None, 0, false), at),
+                        );
+                    }
+                    let case = format!(
+                        "margin {margin:?}, text inside {text_inside}, label beside {label_beside}, from {from}"
+                    );
+                    // The accepted trade of the founder's option (a): text
+                    // that changes at the old front can make a jump look
+                    // unlike the fill. Measured: on a light bar with text
+                    // inside, a jump from 60 % to the end in one reading is
+                    // refused, and since the picture it settles on cannot be
+                    // told from a theme switch on a paused bar, its full bar
+                    // is lost (pinned here, so that a fix or a worsening
+                    // shows). Every other case is a full bar at once.
+                    // Only on a tight area: with page round the bar the rule
+                    // does not apply (review of `#189`, round 3).
+                    let lost = text_inside && light && from == 144 && margin != (8, 8);
+                    let expected = if lost { vec![] } else { vec![Event::Filled] };
+                    assert_eq!(at_once, expected, "{case}");
+                    assert_eq!(events, expected, "{case}");
+                }
+            }
+        }
+    }
+
     /// *"Marquee: notified 50% repeatedly; it must notify nothing."* An
     /// indeterminate bar's block grows into the track from the start end as a
     /// fill does, and leaves it again. At any speed from a sweep of three
@@ -4580,6 +5192,9 @@ mod real_bars {
     /// reading looked covered. A page that stays changed and still for
     /// [`RELEARN_AFTER`] is a new page: the bar is learned again from it and
     /// read, an idle bar and one switched in the middle of its fill alike.
+    /// Switched mid-fill, it was lost until `I-496` (the founder's rig pass
+    /// of `main`, 2026-11-25): *"if the bar is already filling the relearn
+    /// doesn't work"*.
     #[test]
     fn a_bar_reads_again_after_its_page_changes_for_good() {
         let dark = Look {
@@ -4599,11 +5214,14 @@ mod real_bars {
             vec![Event::Reached(50), Event::Filled],
             "switched while idle"
         );
-        // Switched at 10% while it fills: that fill is lost (the bar moves,
-        // so the area is never still); the bar empties for the next file and
-        // waits, is learned after five seconds, and the next fill is read
-        // whole. (A full bar held still that long is learned full: a bar
-        // already full at the first reading, a limit of [`Bar`].)
+        // Switched at 10% while it fills (`I-496`): the page holds still in
+        // its new look and the bar only grows, so after five seconds the bar
+        // is learned again mid-fill. The two percentages it passed during
+        // the wait come late, the highest only, as any reading that passes
+        // two does; the full bar comes on time. The bar empties for the next
+        // file and that fill is read whole. (A full bar held still that long
+        // is learned full: a bar already full at the first reading, a limit
+        // of [`Bar`].)
         let mut area = detector(ROUND.direction, [25, 50, 0, 0]);
         let mut at = Duration::ZERO;
         area.observe_at(render(&ROUND, 0, None, 0, false), at);
@@ -4613,7 +5231,100 @@ mod real_bars {
         }
         events.extend(feed(&mut area, &dark, ROUND.length, false, 1_000, &mut at));
         events.extend(feed(&mut area, &dark, 0, false, 5_400, &mut at));
-        assert_eq!(events, vec![], "the fill switched under it is lost");
+        assert_eq!(
+            events,
+            vec![Event::Reached(50), Event::Filled],
+            "the fill switched under it is read"
+        );
+        assert_eq!(relearned_mid_fill(&area), 1, "learned again once, mid-fill");
+        // And from dark to light: a page that got brighter is never the
+        // snipping overlay, whose page is too dark to take a factor from.
+        let mut back = detector(ROUND.direction, [25, 50, 0, 0]);
+        let mut at_back = Duration::ZERO;
+        back.observe_at(render(&dark, 0, None, 0, false), at_back);
+        let mut switched = feed(&mut back, &dark, 24, false, 330, &mut at_back);
+        for filled in (24..=ROUND.length).step_by(2) {
+            switched.extend(feed(&mut back, &ROUND, filled, false, 66, &mut at_back));
+        }
+        assert_eq!(
+            switched,
+            vec![Event::Reached(50), Event::Filled],
+            "switched from dark to light"
+        );
+        assert_eq!(
+            relearned_mid_fill(&back),
+            1,
+            "dark to light, learned again once"
+        );
+        // Switched at 70 %, the fill done 2.4 seconds later, inside the wait
+        // (review of `#186`, round 1): the full bar is reported, not learned
+        // as the new empty one; once it empties and holds still it is
+        // learned, and the next fill is read whole.
+        let mut late = detector(ROUND.direction, [25, 50, 0, 0]);
+        let mut at_late = Duration::ZERO;
+        late.observe_at(render(&ROUND, 0, None, 0, false), at_late);
+        let mut finished = Vec::new();
+        for filled in (0..=168).step_by(4) {
+            finished.extend(feed(&mut late, &ROUND, filled, false, 66, &mut at_late));
+        }
+        for filled in (168..=ROUND.length).step_by(2) {
+            finished.extend(feed(&mut late, &dark, filled, false, 66, &mut at_late));
+        }
+        finished.extend(feed(
+            &mut late,
+            &dark,
+            ROUND.length,
+            false,
+            6_000,
+            &mut at_late,
+        ));
+        assert_eq!(
+            finished,
+            vec![Event::Reached(25), Event::Reached(50), Event::Filled],
+            "a fill done inside the wait"
+        );
+        finished.clear();
+        finished.extend(feed(&mut late, &dark, 0, false, 5_400, &mut at_late));
+        for filled in (0..=ROUND.length).step_by(4).chain([ROUND.length]) {
+            finished.extend(feed(&mut late, &dark, filled, false, 66, &mut at_late));
+        }
+        assert_eq!(
+            finished,
+            vec![Event::Reached(25), Event::Reached(50), Event::Filled],
+            "the fill after it"
+        );
+        // Switched at 10 %, the fill done 3.6 seconds later (review of
+        // `#186`, round 2): too little of the bar held still to tell the
+        // overlay from a theme, and the full bar must still come, either way
+        // round. The percentages it passed inside the wait are below the
+        // full bar, the highest moment, so only that is reported.
+        for (before, after) in [(&ROUND, &dark), (&dark, &ROUND)] {
+            let mut early = detector(ROUND.direction, [25, 50, 0, 0]);
+            let mut at_early = Duration::ZERO;
+            early.observe_at(render(before, 0, None, 0, false), at_early);
+            let mut fast = Vec::new();
+            for filled in (0..=24).step_by(4) {
+                fast.extend(feed(&mut early, before, filled, false, 66, &mut at_early));
+            }
+            for filled in (24..=ROUND.length).step_by(4) {
+                fast.extend(feed(&mut early, after, filled, false, 66, &mut at_early));
+            }
+            fast.extend(feed(
+                &mut early,
+                after,
+                ROUND.length,
+                false,
+                6_000,
+                &mut at_early,
+            ));
+            assert_eq!(
+                fast,
+                vec![Event::Filled],
+                "switched at 10 % from page {}",
+                before.theme.page
+            );
+        }
+        events.clear();
         for filled in (0..=ROUND.length).step_by(4).chain([ROUND.length]) {
             events.extend(feed(&mut area, &dark, filled, false, 66, &mut at));
         }
@@ -4845,6 +5556,124 @@ mod real_bars {
             events.extend(feed(&mut detector, &ROUND, filled, false, 66, &mut at));
         }
         assert_eq!(events, vec![Event::Reached(50), Event::Filled]);
+    }
+
+    /// The founder's rig pass of `#186`, 2026-11-30: a fill to the end, the
+    /// bar reset and filled again, Win+Shift+S held open (its frozen, darkened
+    /// picture is wholly still) for longer than [`RELEARN_AFTER`], then
+    /// closed: the area never reported again. The darkened screen is not a
+    /// new page, held still or not.
+    #[test]
+    fn a_snip_held_open_past_the_relearn_wait_is_only_a_cover() {
+        // A light page, and a dark one too dark to tell a factor by (review
+        // of `#186`, round 4).
+        let dark = Look {
+            theme: DARK,
+            ..ROUND
+        };
+        // And both drawn tight over the bar, with no page at all (review of
+        // `#189`, round 5).
+        let tight = Look {
+            margin: (0, 0),
+            ..ROUND
+        };
+        let tight_dark = Look {
+            margin: (0, 0),
+            ..dark
+        };
+        for look in [&ROUND, &dark, &tight, &tight_dark] {
+            let page = format!("{} margin {:?}", look.theme.page, look.margin);
+            let fill = |detector: &mut Detector, from: u32, at: &mut Duration| {
+                let mut events = Vec::new();
+                for filled in (from..=look.length).step_by(4).chain([look.length]) {
+                    events.extend(feed(detector, look, filled, false, 66, at));
+                }
+                events
+            };
+            let mut detector = detector(look.direction, [50, 0, 0, 0]);
+            let mut at = Duration::ZERO;
+            detector.observe_at(render(look, 0, None, 0, false), at);
+            assert_eq!(
+                fill(&mut detector, 0, &mut at),
+                vec![Event::Reached(50), Event::Filled],
+                "first fill, page {page}"
+            );
+            let mut events = feed(&mut detector, look, 0, false, 660, &mut at);
+            let third = look.length / 3;
+            for filled in (0..=third).step_by(4) {
+                events.extend(feed(&mut detector, look, filled, false, 66, &mut at));
+            }
+            assert_eq!(
+                events,
+                vec![],
+                "the reset and the refill's start, page {page}"
+            );
+            // The snipping overlay: one frozen, darkened picture, ten seconds.
+            assert_eq!(
+                feed(&mut detector, look, third, true, 10_000, &mut at),
+                vec![],
+                "nothing under the overlay, page {page}"
+            );
+            // Not learned from the overlay: still waiting for the page (on a
+            // tight area the outcome after it is the same either way, so only
+            // this tells the rule is kept there).
+            assert!(
+                detector.bar.as_ref().is_some_and(|bar| bar.covering),
+                "learned the overlay, page {page}"
+            );
+            // The host is not asked to wake at once and again while the
+            // overlay stays open (review of `#186`, round 4).
+            assert!(
+                detector
+                    .relearn_due_in(at)
+                    .is_none_or(|due| due >= Duration::from_secs(4)),
+                "no overdue relearn under the overlay, page {page}"
+            );
+            if look.margin == (0, 0) {
+                // No page to see the overlay go: a tight area reads again once
+                // the bar holds still, and the fill that ended under the wait
+                // gives its full bar then, late (the Known limits, `I-497`).
+                let mut refill = fill(&mut detector, third, &mut at);
+                refill.extend(feed(
+                    &mut detector,
+                    look,
+                    look.length,
+                    false,
+                    6_000,
+                    &mut at,
+                ));
+                assert_eq!(
+                    refill.iter().filter(|&&e| e == Event::Filled).count(),
+                    1,
+                    "the refill's full bar, late, page {page}: {refill:?}"
+                );
+            } else {
+                assert_eq!(
+                    fill(&mut detector, third, &mut at),
+                    vec![Event::Reached(50), Event::Filled],
+                    "the refill, once the overlay is closed, page {page}"
+                );
+            }
+            // A tight area that ended a fill under the wait is learned again
+            // from its full bar and stays deaf to the fills after it, overlay
+            // or not (a theme switch does the same, measured on `main` at
+            // `8be5698` before the overlay rule): UP-TAKE backlog `I-500`.
+            if look.margin == (0, 0) {
+                continue;
+            }
+            for round in 0..2 {
+                assert_eq!(
+                    feed(&mut detector, look, 0, false, 660, &mut at),
+                    vec![],
+                    "reset {round}, page {page}"
+                );
+                assert_eq!(
+                    fill(&mut detector, 0, &mut at),
+                    vec![Event::Reached(50), Event::Filled],
+                    "fill {round} after the overlay, page {page}"
+                );
+            }
+        }
     }
 
     /// A page that changed while the host could not read ([`Detector::hold`])
@@ -5348,6 +6177,274 @@ mod real_bars {
                         "theme page {}, filled {filled}, rows {rows:?}, from the left {from_left}",
                         look.theme.page
                     );
+                }
+            }
+        }
+    }
+
+    /// `I-496`: Win+Shift+S open while the bar fills, its selection held
+    /// over just the part the bar had filled before the screen darkened, for
+    /// longer than [`RELEARN_AFTER`], then dragged on along the bar. What it
+    /// shows of the old fill is as it was, which a theme with a fill of the
+    /// same colour shows too; the track beyond the fill is darkened by the
+    /// page's factor, which no theme does. Nothing is reported that the bar
+    /// does not show.
+    #[test]
+    fn a_selection_held_over_the_old_fill_is_not_learned() {
+        for look in [
+            ROUND,
+            Look {
+                theme: DARK,
+                ..ROUND
+            },
+        ] {
+            let h = look.margin.1 * 2 + look.thickness;
+            let (top, bottom) = (look.margin.1, look.margin.1 + look.thickness);
+            for rows in [(0, h), (top - 1, bottom + 1)] {
+                let mut detector = detector(look.direction, [25, 50, 75, 0]);
+                let mut at = Duration::ZERO;
+                let mut filled = 40;
+                detector.observe_at(render(&look, filled, None, 0, false), at);
+                let mut events = Vec::new();
+                for reading in 0..400_u32 {
+                    // Held for eight seconds over the old fill, then dragged.
+                    let edge = look.margin.0 + 40 + reading.saturating_sub(240) * 2;
+                    filled = (filled + 1).min(look.length);
+                    let bright = move |x: u32, y: u32| (rows.0..rows.1).contains(&y) && x < edge;
+                    let print = render_dimmed(&look, filled, None, 0, &|x, y| !bright(x, y));
+                    at += Duration::from_millis(33);
+                    if let Some(event) = detector.observe_at(print, at) {
+                        events.push((event, filled * 100 / look.length));
+                    }
+                }
+                let false_events: Vec<_> = events
+                    .iter()
+                    .filter(|(event, percent)| match event {
+                        Event::Filled => *percent < 100,
+                        Event::Reached(mark) => u32::from(*mark) > *percent,
+                        _ => true,
+                    })
+                    .collect();
+                assert_eq!(
+                    false_events,
+                    Vec::<&(Event, u32)>::new(),
+                    "theme page {}, rows {rows:?}",
+                    look.theme.page
+                );
+                assert_eq!(
+                    relearned_mid_fill(&detector),
+                    0,
+                    "learned the overlay, theme page {}, rows {rows:?}",
+                    look.theme.page
+                );
+            }
+        }
+    }
+
+    /// Review of `#186`, round 1: a full bar is reported when the fill
+    /// reached the bar's end under the cover. A Win+Shift+S selection held
+    /// still over the far end of an idle bar shows that end bright again,
+    /// which is not a fill: nothing is reported, from either end.
+    #[test]
+    fn a_selection_held_over_the_bar_end_is_not_a_full_bar() {
+        for look in [
+            ROUND,
+            Look {
+                theme: DARK,
+                ..ROUND
+            },
+        ] {
+            let w = look.margin.0 * 2 + look.length;
+            let h = look.margin.1 * 2 + look.thickness;
+            for (from_left, tall) in [(false, true), (false, false), (true, true)] {
+                let mut detector = detector(look.direction, [25, 50, 75, 0]);
+                let mut at = Duration::ZERO;
+                detector.observe_at(render(&look, 60, None, 0, false), at);
+                let rows = if tall {
+                    (0, h)
+                } else {
+                    (look.margin.1 - 1, h - look.margin.1 + 1)
+                };
+                let mut events = Vec::new();
+                // Dark a second, then a selection a fifth of the area wide at
+                // one end, held still for twelve seconds.
+                for reading in 0..400_u32 {
+                    let shown = reading >= 30;
+                    let bright = move |x: u32, y: u32| {
+                        let along = if from_left { x < w / 5 } else { x >= w - w / 5 };
+                        shown && along && (rows.0..rows.1).contains(&y)
+                    };
+                    let print = render_dimmed(&look, 60, None, 0, &|x, y| !bright(x, y));
+                    at += Duration::from_millis(33);
+                    events.extend(detector.observe_at(print, at));
+                }
+                assert_eq!(
+                    events,
+                    vec![],
+                    "theme page {}, from the left {from_left}, tall {tall}",
+                    look.theme.page
+                );
+            }
+        }
+    }
+
+    /// `I-496`: the page switched to dark, and the page around the bar then
+    /// keeps changing (a banner blinking beside it) while the bar fills. The
+    /// page never holds still in its new look, so the bar is not learned
+    /// from it mid-fill, and nothing is reported.
+    #[test]
+    fn a_page_that_keeps_changing_is_not_learned_mid_fill() {
+        let dark = Look {
+            theme: DARK,
+            ..ROUND
+        };
+        let mut detector = detector(ROUND.direction, [25, 50, 75, 0]);
+        let mut at = Duration::ZERO;
+        detector.observe_at(render(&ROUND, 20, None, 0, false), at);
+        let mut events = Vec::new();
+        for reading in 0..300_u32 {
+            let filled = (20 + reading / 2).min(ROUND.length);
+            // The page's left half alternates between two greys every
+            // reading; the bar and the rest of the page are the dark theme.
+            let blink = if reading % 2 == 0 { 60 } else { 90 };
+            let margin = dark.margin;
+            let print = render_painted(&dark, filled, None, 0, &|x, y, level| {
+                let on_bar = y >= margin.1 && y < margin.1 + dark.thickness;
+                if !on_bar && x < margin.0 + dark.length / 2 {
+                    blink
+                } else {
+                    level
+                }
+            });
+            at += Duration::from_millis(33);
+            events.extend(detector.observe_at(print, at));
+        }
+        assert_eq!(events, vec![]);
+        assert_eq!(
+            relearned_mid_fill(&detector),
+            0,
+            "learned a page that never held still"
+        );
+    }
+
+    /// `I-496`: the page switched to dark while an indeterminate bar sweeps.
+    /// Its block goes back to the start end at every sweep, which a fill never
+    /// does, so it is not learned again as one, and nothing is reported.
+    #[test]
+    fn a_marquee_under_a_switched_page_notifies_nothing() {
+        let dark = Look {
+            theme: DARK,
+            ..ROUND
+        };
+        for pace in [3_i32, 6, 12] {
+            let mut detector = detector(ROUND.direction, [20, 50, 80, 0]);
+            let mut at = Duration::ZERO;
+            detector.observe_at(render(&ROUND, 0, None, 0, false), at);
+            let third = i32::try_from(ROUND.length / 3).unwrap_or(0);
+            let mut events = Vec::new();
+            for sweep in 0..12 {
+                let look = if sweep == 0 { ROUND } else { dark };
+                let mut left = -third;
+                while left < i32::try_from(ROUND.length).unwrap_or(0) {
+                    at += Duration::from_millis(33);
+                    events.extend(detector.observe_at(render(&look, 0, Some(left), 0, false), at));
+                    left += pace;
+                }
+            }
+            assert_eq!(events, vec![], "a block moving {pace} pixels a reading");
+            assert_eq!(
+                relearned_mid_fill(&detector),
+                0,
+                "a block moving {pace} pixels a reading"
+            );
+        }
+    }
+
+    /// `I-496`: a bar learned again while it fills must not learn Win+Shift+S.
+    /// The screen darkens while the bar fills on under it, and a selection is
+    /// dragged slowly along the bar from either end, as tall as the area,
+    /// only the bar and a pixel of page, or inside the bar, at several paces
+    /// against the fill, after the screen has been dark a second or, the bar
+    /// filling on under it, longer than [`RELEARN_AFTER`]. Nothing is reported
+    /// that the bar does not show: a
+    /// selection that has passed over the whole area shows the real screen,
+    /// and the bar under it may truly have filled meanwhile.
+    #[test]
+    fn a_selection_dragged_over_a_filling_bar_is_not_learned() {
+        for look in [
+            ROUND,
+            Look {
+                theme: DARK,
+                ..ROUND
+            },
+            Look {
+                round: false,
+                border: 1,
+                ..ROUND
+            },
+            Look {
+                fill: Fill::Stripes,
+                ..ROUND
+            },
+        ] {
+            let (w, h) = (
+                look.margin.0 * 2 + look.length,
+                look.margin.1 * 2 + look.thickness,
+            );
+            let (top, bottom) = (look.margin.1, look.margin.1 + look.thickness);
+            for rows in [(0, h), (top - 1, bottom + 1), (top + 2, bottom - 2)] {
+                for from_left in [true, false] {
+                    // Pixels the selection moves per reading, and per reading
+                    // of the bar's fill: slower than the fill, as fast, faster.
+                    // Not the dark screen held wholly still that long: since
+                    // the founder's rig pass of `#186` (2026-11-30) that is
+                    // judged darkened and never learned (the test
+                    // `a_snip_held_open_past_the_relearn_wait_is_only_a_cover`).
+                    for (drag, fill, dark) in [(1, 2, 30), (2, 2, 30), (4, 1, 30), (2, 1, 200)] {
+                        let mut detector = detector(look.direction, [25, 50, 75, 0]);
+                        let mut at = Duration::ZERO;
+                        detector.observe_at(render(&look, 20, None, 0, false), at);
+                        let mut events = Vec::new();
+                        let mut filled = 20;
+                        let mut edge = 0;
+                        // The screen dark for a while first (a second, or
+                        // longer than RELEARN_AFTER while the bar fills on).
+                        for reading in 0..(dark + w / drag) {
+                            if reading >= dark {
+                                edge += drag;
+                            }
+                            filled = (filled + fill).min(look.length);
+                            let bright = move |x: u32, y: u32| {
+                                let across = (rows.0..rows.1).contains(&y);
+                                let along = if from_left { x < edge } else { x >= w - edge };
+                                across && along
+                            };
+                            let print =
+                                render_dimmed(&look, filled, None, 0, &|x, y| !bright(x, y));
+                            at += Duration::from_millis(33);
+                            if let Some(event) = detector.observe_at(print, at) {
+                                events.push((event, filled * 100 / look.length));
+                            }
+                        }
+                        let false_events: Vec<_> = events
+                            .iter()
+                            .filter(|(event, percent)| match event {
+                                Event::Filled => *percent < 100,
+                                Event::Reached(mark) => u32::from(*mark) > *percent,
+                                _ => true,
+                            })
+                            .collect();
+                        let case = format!(
+                            "theme page {}, rows {rows:?}, from the left {from_left}, drag {drag}, fill {fill}, dark {dark}",
+                            look.theme.page
+                        );
+                        assert_eq!(false_events, Vec::<&(Event, u32)>::new(), "{case}");
+                        assert_eq!(
+                            relearned_mid_fill(&detector),
+                            0,
+                            "learned the overlay, {case}"
+                        );
+                    }
                 }
             }
         }
