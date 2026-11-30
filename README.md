@@ -181,10 +181,10 @@ Six of eight area types are built.
   bar that is filling (backlog I-496), to go into the bullet with his P-9: "Over a progress bar: if
   the page around the bar changes for good, such as a switch between light and dark mode, the area
   learns the bar again once the page has been still for five seconds, even while the bar fills, and
-  the highest percentage passed in that time is reported a few seconds late. A screenshot selection held
-  still that long over a bar that is not moving can be learned the same way and give one wrong
-  card. Press P twice to make the area learn the bar again." The I-496 wording is not yet approved
-  by him either. Source: RELEARN_AFTER and Bar::moving_relearn in crates/uptake-core/src/watch.rs.
+  the highest percentage passed in that time is reported a few seconds late. A screenshot held
+  open that long is not learned (since #186's rig pass, 2026-11-30), unless its selection covers
+  almost all of the bar, too little of the darkened screen to tell it by. Press P twice to make the area learn the bar again." The I-496 wording is not yet approved
+  by him either. Source: RELEARN_AFTER, Bar::moving_relearn and Bar::darkened_judged in crates/uptake-core/src/watch.rs.
   This block is one HTML comment and must contain no other comment marker: an inner one closes it
   early and publishes what follows (#154 round 14).
   Source: ROADMAP.md task 1.58 and ADR-0048 (an area may read its own region repeatedly: the
