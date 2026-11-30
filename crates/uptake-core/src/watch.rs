@@ -2095,6 +2095,13 @@ impl Bar {
         // level 23): the bar's track and fill, where they held still and
         // changed, give it instead (review of `#186`, round 4: a frozen overlay on a dark page
         // was otherwise unknown, and learned).
+        // With no page to see at all (an area drawn tight over the bar), a
+        // theme whose fill turns darker by one factor (dark to light) looks
+        // like the overlay on the track alone: unknown, not darkened (the
+        // `I-497` tight-area switch, review of `#189` after `#186`).
+        if track_factor && page.is_empty() {
+            return None;
+        }
         if track_factor && ratios.is_empty() {
             ratios = (0..reading.cells.len())
                 .filter(|&at| self.on_track(at) && !self.page.get(at).copied().unwrap_or(false))
