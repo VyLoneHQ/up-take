@@ -1207,6 +1207,18 @@ struct Bar {
     /// tests tell a relearn that reported nothing false from none at all.
     #[cfg(test)]
     relearned_mid_fill: u32,
+    /// A fill that finished under a cover and was reported full there
+    /// ([`Self::finished_under_cover`]): the picture of that full bar on the
+    /// page as it is now. Nothing is read from it; the bar is learned again
+    /// from the first reading whose finish no longer looks like it, which is
+    /// the bar emptied for its next fill (`I-500`: learned from the full bar
+    /// itself, the area read every later fill as nothing, and before that it
+    /// was never learned again at all and stayed covered).
+    full: Option<Fingerprint>,
+    /// How many times this end was learned again from what a cover left or
+    /// from [`Self::full`]: an undecided [`Direction::Auto`] learns every end
+    /// again from the same reading when one of them does (`I-501`).
+    relearned: u32,
     /// Whether the area's direction is [`Direction::Auto`]: [`Self::direction`]
     /// is then the end taken, or the first of those tried while undecided.
     auto: bool,
@@ -1510,6 +1522,7 @@ impl Bar {
         self.still = None;
         self.moving = None;
         self.cover_from = None;
+        self.full = None;
         let direction = self.direction;
         let lines = reading.lines(direction);
         let across = reading.across(direction);
@@ -2277,6 +2290,32 @@ impl Bar {
         None
     }
 
+    /// The full bar of a fill that finished under a cover, reported, and
+    /// the bar known to be full in `reading` from now on ([`Self::full`]).
+    fn full_under_cover(&mut self, reading: Fingerprint) -> Option<Event> {
+        let event = self.report_full();
+        self.enter_full(reading);
+        self.relearned = self.relearned.wrapping_add(1);
+        event
+    }
+
+    /// Known to be full in `reading` ([`Self::full`]): no cover, no wait,
+    /// nothing waiting to be reported, and the full bar counted as reported.
+    fn enter_full(&mut self, reading: Fingerprint) {
+        self.held = [None; MARKS];
+        self.reported = 100;
+        self.seen = 100;
+        self.covering = false;
+        self.cover_from = None;
+        self.still = None;
+        self.moving = None;
+        self.attached = None;
+        self.pending = None;
+        self.front_line = None;
+        self.clear = Some(reading.clone());
+        self.full = Some(reading);
+    }
+
     /// Whether the page around the bar of `reading` looks as it did in
     /// `from`: all but a sixteenth of it, by pixels, within [`CELL_DELTA`].
     fn page_still(&self, from: &Fingerprint, reading: &Fingerprint) -> bool {
@@ -2486,11 +2525,38 @@ impl Bar {
         let before: Vec<u8> = std::iter::once(self.reported)
             .chain(rivals.iter().map(|rival| rival.reported))
             .collect();
+        let relearned: Vec<u32> = std::iter::once(self.relearned)
+            .chain(rivals.iter().map(|rival| rival.relearned))
+            .collect();
         let mut events = vec![self.observe_one(reading.clone(), at)];
         for rival in &mut rivals {
             events.push(rival.observe_one(reading.clone(), at));
         }
         let count = events.len();
+        // One cover for every end while undecided (`I-501`): an end that
+        // learns the bar again from what a cover left, or finds the fill
+        // finished under it, decides for all, from this same reading. Read
+        // alone, the end with no front took a theme switch for a full bar and
+        // held the others' cover open, and the full bar that ended it was
+        // dropped with everything else read under it.
+        if let Some(end) =
+            (0..count).find(|&end| Self::end(self, &mut rivals, end).relearned != relearned[end])
+        {
+            let full = Self::end(self, &mut rivals, end).full.clone();
+            for other in (0..count).filter(|&other| other != end) {
+                let bar = Self::end(self, &mut rivals, other);
+                match &full {
+                    Some(picture) => bar.enter_full(picture.clone()),
+                    None => bar.learn(reading.clone()),
+                }
+            }
+            for end in 0..count {
+                Self::end(self, &mut rivals, end).pending = None;
+            }
+            self.leading = (None, 0, 0, at);
+            self.rivals = rivals;
+            return events[end];
+        }
         // Nothing is taken from a covered reading, the choice of end
         // included: the lead and what any end waits to report start again
         // (review of `#180`, round 3: a lead run out under Win+Shift+S
@@ -2625,6 +2691,37 @@ impl Bar {
             }
             return None;
         }
+        // A fill that finished under a cover is full: nothing is read until
+        // the bar empties, and it is learned again from that reading (`I-500`).
+        if let Some(full) = self.full.clone() {
+            self.empty = Some(empty);
+            if reading.windowed {
+                return None;
+            }
+            let emptied = self
+                .finish
+                .iter()
+                .any(|&line| self.changed(&full, line, &reading) == Some(true));
+            if !emptied {
+                self.cover_from = None;
+                return None;
+            }
+            // Win+Shift+S darkens the full bar by one factor, and so does a
+            // dark bar that empties: told apart by time, since the overlay's
+            // picture is frozen and the next fill moves. A picture that is
+            // judged not darkened is learned at once.
+            let first = self
+                .cover_from
+                .get_or_insert_with(|| reading.clone())
+                .clone();
+            let darkened = self.darkened_judged(&full, &reading, true) != Some(false);
+            if darkened && !first.differs_by(&reading, CELL_DELTA, 0) {
+                return None;
+            }
+            self.learn(reading);
+            self.relearned = self.relearned.wrapping_add(1);
+            return None;
+        }
         // What lay under one of UP-TAKE's own windows at the first reading is
         // learned at its first sight, as the other choices do.
         empty.learn(&reading);
@@ -2705,20 +2802,22 @@ impl Bar {
             }
             if whole && !darkened && at.saturating_sub(since) >= RELEARN_AFTER {
                 if self.finished_under_cover(&reading) {
-                    return self.report_full();
+                    return self.full_under_cover(reading);
                 }
                 self.learn(reading);
                 self.held = [None; MARKS];
+                self.relearned = self.relearned.wrapping_add(1);
                 return None;
             }
             // The same page, changed for good while the bar fills (`I-496`):
             // the bar is never still, so the wait above never ends.
             if whole && self.moving_relearn(&reading, at) {
                 if self.finished_under_cover(&reading) {
-                    return self.report_full();
+                    return self.full_under_cover(reading);
                 }
                 let reported = self.reported;
                 self.learn(reading);
+                self.relearned = self.relearned.wrapping_add(1);
                 // What the fill reported before the page changed stays
                 // reported, and a percentage it passed during the wait is
                 // reported now, a little late, rather than lost.
@@ -4941,6 +5040,130 @@ mod real_bars {
         }
     }
 
+    /// `I-501` (review of `#189`, round 6, and the founder's rig pass of
+    /// `#189`, 2026-11-30): with the direction on Auto (the default), a tight
+    /// area whose theme is switched early in a fill, before Auto has taken an
+    /// end, gave no full bar at all. The end with no front read the switch as
+    /// a full bar and stayed an undecided rival, and while any end covered,
+    /// Auto dropped every event. Undecided, one cover holds for every end.
+    #[test]
+    fn an_early_theme_switch_on_auto_still_gives_the_full_bar() {
+        for margin in [(0, 0), (3, 3)] {
+            for (from, to) in [(LIGHT, DARK), (DARK, LIGHT)] {
+                // Placed part full, then switched after one rise or two: Auto
+                // takes an end only after `AUTO_RISES`, or a lead of
+                // `AUTO_LEAD`.
+                for (placed, rises) in [(72_u32, 1_u32), (72, 2), (120, 1), (24, 1)] {
+                    for direction in [Direction::Auto, Direction::LeftToRight] {
+                        let look = Look {
+                            margin,
+                            theme: from,
+                            direction,
+                            ..ROUND
+                        };
+                        let case = format!(
+                            "{direction:?}, margin {margin:?}, page {}, placed at {placed}, {rises} rise(s)",
+                            from.page
+                        );
+                        let mut detector = detector(direction, [50, 0, 0, 0]);
+                        let mut at = Duration::ZERO;
+                        let mut events = Vec::new();
+                        let switch_at = placed + 4 * rises;
+                        for filled in (placed..=switch_at).step_by(4) {
+                            at += Duration::from_millis(100);
+                            events.extend(
+                                detector.observe_at(render(&look, filled, None, 0, false), at),
+                            );
+                        }
+                        let switched = Look { theme: to, ..look };
+                        for _ in 0..10 {
+                            at += Duration::from_millis(100);
+                            let event = detector
+                                .observe_at(render(&switched, switch_at, None, 0, false), at);
+                            assert_ne!(event, Some(Event::Filled), "{case}: at the switch");
+                            events.extend(event);
+                        }
+                        for filled in (switch_at + 4..switched.length).step_by(4) {
+                            at += Duration::from_millis(100);
+                            let event =
+                                detector.observe_at(render(&switched, filled, None, 0, false), at);
+                            assert_ne!(event, Some(Event::Filled), "{case}: at {filled}");
+                            events.extend(event);
+                        }
+                        for _ in 0..70 {
+                            at += Duration::from_millis(100);
+                            events.extend(detector.observe_at(
+                                render(&switched, switched.length, None, 0, false),
+                                at,
+                            ));
+                        }
+                        assert_eq!(
+                            events.iter().filter(|&&e| e == Event::Filled).count(),
+                            1,
+                            "{case}: {events:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// `I-500`: a tight area whose fill ended inside the relearn wait gave
+    /// its one late full bar and then reported nothing for every later fill,
+    /// since the bar was learned again from that full bar. A bar reported
+    /// full under a cover is known to be full, and is learned again once it
+    /// empties.
+    #[test]
+    fn a_tight_area_reads_the_fills_after_a_fill_ended_under_a_cover() {
+        for direction in [Direction::LeftToRight, Direction::Auto] {
+            for (from, to) in [(LIGHT, DARK), (DARK, LIGHT)] {
+                let look = Look {
+                    margin: (0, 0),
+                    theme: from,
+                    direction,
+                    ..ROUND
+                };
+                let case = format!("{direction:?}");
+                let mut detector = detector(direction, [50, 0, 0, 0]);
+                let mut at = Duration::ZERO;
+                let mut events = Vec::new();
+                for filled in (0..=96).step_by(4) {
+                    at += Duration::from_millis(100);
+                    events.extend(detector.observe_at(render(&look, filled, None, 0, false), at));
+                }
+                let switched = Look { theme: to, ..look };
+                // The fill ends inside the relearn wait.
+                for filled in (96..=switched.length).step_by(24).chain([switched.length]) {
+                    events.extend(feed(&mut detector, &switched, filled, false, 99, &mut at));
+                }
+                events.extend(feed(
+                    &mut detector,
+                    &switched,
+                    switched.length,
+                    false,
+                    7_000,
+                    &mut at,
+                ));
+                assert_eq!(
+                    events.iter().filter(|&&e| e == Event::Filled).count(),
+                    1,
+                    "{case}: the fill that ended under the wait: {events:?}"
+                );
+                for round in 0..3 {
+                    let mut fill = feed(&mut detector, &switched, 0, false, 660, &mut at);
+                    for filled in (0..=switched.length).step_by(4).chain([switched.length]) {
+                        fill.extend(feed(&mut detector, &switched, filled, false, 66, &mut at));
+                    }
+                    assert_eq!(
+                        fill,
+                        vec![Event::Reached(50), Event::Filled],
+                        "{case}: fill {round} after it"
+                    );
+                }
+            }
+        }
+    }
+
     /// The other side of `I-497`'s rule, guarding it against refusing real
     /// fills (so it fails when the rule refuses too much, not when the rule
     /// is removed): on the same tight areas, a fill that jumps from 30% to
@@ -5654,13 +5877,9 @@ mod real_bars {
                     "the refill, once the overlay is closed, page {page}"
                 );
             }
-            // A tight area that ended a fill under the wait is learned again
-            // from its full bar and stays deaf to the fills after it, overlay
-            // or not (a theme switch does the same, measured on `main` at
-            // `8be5698` before the overlay rule): UP-TAKE backlog `I-500`.
-            if look.margin == (0, 0) {
-                continue;
-            }
+            // A tight area that ended a fill under the wait reads the fills
+            // after it too: until `I-500` it stayed deaf to them, overlay or
+            // not.
             for round in 0..2 {
                 assert_eq!(
                     feed(&mut detector, look, 0, false, 660, &mut at),
