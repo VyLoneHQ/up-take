@@ -2,7 +2,8 @@
  * UP-TAKE's own notification cards (ADR-0054), the page side of
  * `src-tauri/src/notice.rs`.
  *
- * Rust shows one never-focused window per monitor at its top centre and queues
+ * Rust shows one never-focused window per monitor at the anchor the settings
+ * name (top centre by default; roadmap 1.72) and queues
  * cards for it; the page takes them (`notice_take`) when told there are some,
  * keeps them as a stack by the rules below, and sizes its window to the stack
  * (`notice_resize`).
@@ -12,7 +13,8 @@
  * - A card of a kind already on show (the same area and moment) counts up on
  *   that card and restarts its lifetime. It stays where it is.
  * - A card of a new kind goes on top and pushes the others down.
- * - Each card lives {@link LINGER_MS} from its last trigger, then goes; the
+ * - Each card lives its own lifetime from its last trigger (the setting's,
+ *   sent as {@link NoticePayload.linger_ms}; {@link LINGER_MS} by default), then goes; the
  *   cards below move up into its place.
  * - While the pointer is over the stack nothing goes; each card gets back the
  *   time it had left when the pointer leaves.

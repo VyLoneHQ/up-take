@@ -22,8 +22,9 @@ import {
 import { TONES } from '#lib/tones';
 
 // UP-TAKE's notification stack (ADR-0054; the rules and their tests are in
-// #lib/notice). Rust shows this window without focus at the top centre of
-// its monitor; this page draws the cards and sizes the window to them.
+// #lib/notice). Rust shows this window without focus at the anchor the
+// settings name on its monitor (top centre by default; roadmap 1.72); this
+// page draws the cards and sizes the window to them.
 
 /** How long cards take to move, enter and leave. */
 const MOVE_MS = 260;
