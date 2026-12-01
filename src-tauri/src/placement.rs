@@ -6641,7 +6641,7 @@ mod tests {
     /// Roadmap 1.58: a watch area offers what to watch for, "changes" ticked
     /// by default and no Off row since `ADR-0053`, and no other type offers it.
     #[test]
-    fn a_watch_area_offers_changes_settles_and_fills_and_ticks_the_one_it_has() {
+    fn a_watch_area_offers_every_watch_choice_and_ticks_the_one_it_has() {
         use uptake_core::watch::Watch;
         let list = |rows: &[super::MenuRow]| -> Option<Vec<(&'static str, MenuAction, bool)>> {
             let parent = rows.iter().find(|row| row.label == "Watch")?;
