@@ -1120,9 +1120,20 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                 watcher.picture = Some(size);
                 // The region's own size: the GPU route reads it averaged down
                 // to one texel per cell, and the cells are the region's.
+                // Colour is kept only by an area that looks for one; every
+                // other reading is greyscale, as the privacy note says
+                // (`uptake_core::watch`, roadmap `1.61`).
                 let fingerprint =
-                    Fingerprint::of_region(&captured.bitmap, captured.rect.size, &hidden)
-                        .map(|print| print.under_own_window(windowed));
+                    Fingerprint::of_region(&captured.bitmap, captured.rect.size, &hidden).map(
+                        |print| {
+                            let print = print.under_own_window(windowed);
+                            if target.watch == Watch::Colour {
+                                print
+                            } else {
+                                print.without_colour()
+                            }
+                        },
+                    );
                 if switched {
                     // Another route: re-anchored, not compared (round 6).
                     if let Some(fingerprint) = fingerprint {

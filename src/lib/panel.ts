@@ -272,7 +272,7 @@ export function isPanelTuning(value: unknown): value is PanelTuning {
     Array.isArray(tuning.colour) &&
     tuning.colour.length === 3 &&
     tuning.colour.every((channel) => isCount(channel) && channel <= 255) &&
-    isCount(tuning.closeness_permille) &&
+    inRange(tuning.closeness_permille, CLOSENESS_RANGE) &&
     inRange(tuning.similarity_permille, SIMILARITY_RANGE) &&
     isCount(tuning.snapshot) &&
     tuning.snapshot <= U32_MAX
