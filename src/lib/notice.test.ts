@@ -14,6 +14,7 @@ import {
   RELEASE_FLOOR_MS,
   receive,
   release,
+  stackLook,
 } from './notice';
 
 const card = (kind: string): NoticePayload => ({
@@ -176,5 +177,24 @@ describe('the card settings (roadmap 1.72)', () => {
     expect(isNotice({ ...card('a'), linger_ms: 0 })).toBe(false);
     expect(isNotice({ ...card('a'), linger_ms: undefined })).toBe(false);
     expect(isNotice({ ...card('a'), theme: undefined })).toBe(false);
+  });
+});
+
+// Review of #198, round 3: the stack is drawn in the look of the card
+// triggered last that is still on it, so a card that goes takes its look
+// with it.
+describe('the stack look (roadmap 1.72)', () => {
+  it('follows the card triggered last, and falls back when it goes', () => {
+    const dark = { ...card('a'), theme: 'dark', size: 'large' };
+    const light = { ...card('b'), theme: 'light', size: 'small' };
+    let stack = receive([], dark, 0, 1);
+    stack = receive(stack, light, 1_000, 2);
+    expect(stackLook(stack)).toEqual({ theme: 'light', size: 'small' });
+    stack = dismiss(stack, 2);
+    expect(stackLook(stack)).toEqual({ theme: 'dark', size: 'large' });
+    // A repeat of the older card makes its look the stack's again.
+    stack = receive(receive(stack, light, 2_000, 3), dark, 3_000, 4);
+    expect(stackLook(stack)).toEqual({ theme: 'dark', size: 'large' });
+    expect(stackLook([])).toEqual({ theme: 'system', size: 'normal' });
   });
 });

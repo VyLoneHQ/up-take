@@ -12,12 +12,11 @@ import {
   expire,
   hold,
   isNotice,
-  type Look,
-  lookOf,
   NOTICE_EVENT,
   nextExpiry,
   receive,
   release,
+  stackLook,
 } from '#lib/notice';
 import { TONES } from '#lib/tones';
 
@@ -30,8 +29,9 @@ import { TONES } from '#lib/tones';
 const MOVE_MS = 260;
 
 let stack = $state<Card[]>([]);
-// The newest card's look (roadmap 1.72); the whole stack is drawn in it.
-let look = $state<Look>({ theme: 'system', size: 'normal' });
+// The look of the card triggered last that is still on the stack (roadmap
+// 1.72; review of #198, round 3): the whole stack is drawn in it.
+const look = $derived(stackLook(stack));
 let held = $state(false);
 let nextId = 1;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -48,7 +48,6 @@ async function take(): Promise<void> {
   let next = stack;
   for (const card of cards) {
     if (!isNotice(card)) continue;
-    look = lookOf(card);
     next = receive(next, card, Date.now(), nextId, held);
     nextId += 1;
   }

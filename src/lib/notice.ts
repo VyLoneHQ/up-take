@@ -106,6 +106,11 @@ export interface Card {
   /** Its full lifetime by the setting it arrived under (roadmap 1.72), in
    * ms: what the lifetime bar is drawn against. */
   linger: number;
+  /** The look it arrived with (roadmap 1.72). */
+  look: Look;
+  /** When it was last triggered, in the clock {@link receive} was given: the
+   * stack is drawn in the look of the card triggered last ({@link stackLook}). */
+  triggeredAt: number;
 }
 
 /** How long a card stays after its last trigger by default (ADR-0054
@@ -117,6 +122,17 @@ export const LINGER_MS = 6000;
 export interface Look {
   theme: 'system' | 'light' | 'dark';
   size: 'small' | 'normal' | 'large';
+}
+
+/** The look the stack is drawn in: the look of the card triggered last that
+ * is still on it, so a card that goes takes its look with it (review of #198,
+ * round 3); the default for an empty stack. */
+export function stackLook(stack: readonly Card[]): Look {
+  let latest: Card | undefined;
+  for (const card of stack) {
+    if (!latest || card.triggeredAt > latest.triggeredAt) latest = card;
+  }
+  return latest ? latest.look : { theme: 'system', size: 'normal' };
 }
 
 /** The look a card's payload names, with anything unknown read as the
@@ -184,6 +200,8 @@ export function receive(
             lifetime: payload.linger_ms,
             remaining: held ? payload.linger_ms : null,
             linger: payload.linger_ms,
+            look: lookOf(payload),
+            triggeredAt: now,
           }
         : card,
     );
@@ -197,6 +215,8 @@ export function receive(
     lifetime: payload.linger_ms,
     remaining: held ? payload.linger_ms : null,
     linger: payload.linger_ms,
+    look: lookOf(payload),
+    triggeredAt: now,
   };
   return [card, ...stack].slice(0, MAX_CARDS);
 }
