@@ -324,6 +324,15 @@ pub fn settings_write(app: AppHandle, settings: Settings) -> Result<(), String> 
         }
     }
 
+    // Roadmap 1.72: a card stack on screen moves to a new anchor at once
+    // (review of #198, round 2), not at its next card.
+    if (settings.notice_up_down, settings.notice_across)
+        != (previous.notice_up_down, previous.notice_across)
+        && let Err(error) = crate::notice::reposition(&app)
+    {
+        fail(error);
+    }
+
     // The overlay repaints on this: opacity and the Filter wash are CSS
     // custom properties on its page, and the page owns its own rendering
     // (ADR-0011). Emitted on every save rather than only on an appearance

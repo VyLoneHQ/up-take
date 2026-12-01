@@ -127,10 +127,14 @@ let shrink: ReturnType<typeof setTimeout> | undefined;
 function measure(): number {
   return list && list.childElementCount > 0 ? Math.ceil(list.offsetHeight) : 0;
 }
+// The window is sized for the size the cards are drawn in, so the page says
+// which with every height (roadmap 1.72; review of #198, round 2).
+let sentSize = '';
 function send(height: number): void {
-  if (height === sent) return;
+  if (height === sent && look.size === sentSize) return;
   sent = height;
-  void invoke('notice_resize', { height }).catch(() => {});
+  sentSize = look.size;
+  void invoke('notice_resize', { height, size: look.size }).catch(() => {});
 }
 function report(): void {
   cancelAnimationFrame(frame);
@@ -168,6 +172,11 @@ onMount(() => {
 $effect(() => {
   void stack.length;
   report();
+});
+
+// A new size resizes the window even when the height comes out the same.
+$effect(() => {
+  if (look.size !== sentSize && sent > 0) send(measure());
 });
 </script>
 
