@@ -831,9 +831,9 @@
       "de_from": "881a5271"
     },
     "settings.notifications.about": {
-      "en": "UP-TAKE's own card at the top of the screen, for example when a watch area changes. Windows' notification settings do not affect it.",
-      "de": "Die eigene Karte von UP-TAKE oben am Bildschirm, zum Beispiel wenn sich ein Beobachtungsbereich ändert. Die Benachrichtigungseinstellungen von Windows wirken sich nicht darauf aus.",
-      "de_from": "d9d13b04"
+      "en": "UP-TAKE's own cards, for example when a watch area changes. Windows' notification settings do not affect them.",
+      "de": "Die eigenen Karten von UP-TAKE, zum Beispiel wenn sich ein Beobachtungsbereich ändert. Die Benachrichtigungseinstellungen von Windows wirken sich nicht darauf aus.",
+      "de_from": "6e7d533f"
     },
     "menu.rename": {
       "en": "Rename…",

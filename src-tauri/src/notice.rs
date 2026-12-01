@@ -1,8 +1,10 @@
 //! UP-TAKE's own notification cards (`ADR-0054`).
 //!
-//! A watch area that notices a change says so in a card drawn by UP-TAKE, at
-//! the top centre of the main monitor, or of the area's own monitor if the
-//! user chose that (`card_monitor`, `ADR-0054`'s amendment of 2026-11-05).
+//! A watch area that notices a change says so in a card drawn by UP-TAKE, on
+//! the main monitor, or on the area's own monitor if the user chose that
+//! (`card_monitor`, `ADR-0054`'s amendment of 2026-11-05), at the anchor the
+//! settings name: top centre by default, any of nine since roadmap `1.72`
+//! ([`placement`]).
 //! Not a Windows toast: at the
 //! first real-screen test (2026-11-03) Windows accepted every toast and showed
 //! none, and toasts are off on some PCs altogether. The cards show whatever
@@ -16,7 +18,9 @@
 //! 2026-11-03: a card for a new kind (another area, or another moment) goes on
 //! top and pushes the others down; the same kind again while its card shows
 //! counts up on that card and restarts its lifetime, where it is; each card
-//! fades after its own six seconds, and the cards below move up into the gap.
+//! fades after its own lifetime (six seconds by default; the setting since
+//! roadmap `1.72`, sent with each card as [`NoticePayload::linger_ms`]), and
+//! the cards below move up into the gap.
 //! [`NoticePayload::kind`] is what "the same kind" means.
 //!
 //! # The windows

@@ -14,7 +14,7 @@
 //! already been wrong about its own count once -- it said three settings while
 //! the code and `ADR-0026`'s third amendment both said four.
 //!
-//! **Three of section 4's fifteen rows are not here, and their absence is
+//! **Three of section 4's rows are not here, and their absence is
 //! recorded rather than silent.** *Keep the picture from when it was placed* is
 //! roadmap `1.42` and not built yet. The other two are the hotkey rows. A rebindable shortcut
 //! needs a control that captures a keystroke, and section 3.2 allows three
