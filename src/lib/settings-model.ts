@@ -41,7 +41,7 @@
 
 import { coachCopy, type KeyRow, type TypeRow } from './coach-copy';
 import { kindLabels } from './overlay-state';
-import { type Language, type TextKey, text } from './strings';
+import { fill, type Language, type TextKey, text } from './strings';
 
 /**
  * The panes, in the sidebar's order (`UI-UX.md` section 3.2). `ocr` joined the
@@ -63,6 +63,21 @@ export type HandLaunchState = 'placing' | 'hidden';
 
 /** Which monitor the notification cards appear on. Rust's `NoticesOn`. */
 export type NoticesOn = 'main_monitor' | 'areas_monitor';
+
+/** Where the cards sit up and down (roadmap 1.72). Rust's `NoticeUpDown`. */
+export type NoticeUpDown = 'top' | 'middle' | 'bottom';
+
+/** Where the cards sit left and right (roadmap 1.72). Rust's `NoticeAcross`. */
+export type NoticeAcross = 'left' | 'centre' | 'right';
+
+/** The cards' theme (roadmap 1.72). Rust's `NoticeTheme`. */
+export type NoticeTheme = 'system' | 'light' | 'dark';
+
+/** The cards' size (roadmap 1.72). Rust's `NoticeSize`. */
+export type NoticeSize = 'small' | 'normal' | 'large';
+
+/** How long a card stays, in seconds, as the settings offer it (1.72). */
+export const NOTICE_SECONDS: readonly number[] = [3, 6, 10, 20, 30];
 
 /** Which monitors a freeze covers. Rust's `FreezeCovers`, on the wire. */
 export type FreezeCovers = 'this_monitor' | 'every_monitor';
@@ -89,6 +104,12 @@ export interface Settings {
   /** UP-TAKE's own notification cards (ADR-0054). */
   notifications: boolean;
   notices_on: NoticesOn;
+  notice_up_down: NoticeUpDown;
+  notice_across: NoticeAcross;
+  notice_theme: NoticeTheme;
+  notice_size: NoticeSize;
+  /** How long a card stays after its last event, in seconds. */
+  notice_seconds: number;
   save_directory: string | null;
   leave_placing_after_screenshot: boolean;
   auto_save_screenshots: boolean;
@@ -219,6 +240,8 @@ export function panes(
   facts: Facts,
 ): Pane[] {
   const say = (key: TextKey) => text(language, key);
+  const sayWith = (key: TextKey, values: Record<string, string>) =>
+    fill(language, key, values);
   const with_ = (patch: Partial<Settings>): Settings => ({
     ...settings,
     ...patch,
@@ -301,6 +324,89 @@ export function panes(
                 },
               ],
               set: (value) => with_({ notices_on: value as NoticesOn }),
+            },
+            // Roadmap 1.72, the founder's choice of 2026-11-24: nine anchors,
+            // as two rows of three (up and down, left and right).
+            {
+              shape: 'segmented',
+              id: 'notice-up-down',
+              name: say('settings.notice_up_down.name'),
+              about: say('settings.notice_up_down.about'),
+              value: settings.notice_up_down,
+              segments: [
+                { value: 'top', label: say('settings.notice_up_down.top') },
+                {
+                  value: 'middle',
+                  label: say('settings.notice_up_down.middle'),
+                },
+                {
+                  value: 'bottom',
+                  label: say('settings.notice_up_down.bottom'),
+                },
+              ],
+              set: (value) => with_({ notice_up_down: value as NoticeUpDown }),
+            },
+            {
+              shape: 'segmented',
+              id: 'notice-across',
+              name: say('settings.notice_across.name'),
+              about: say('settings.notice_across.about'),
+              value: settings.notice_across,
+              segments: [
+                { value: 'left', label: say('settings.notice_across.left') },
+                {
+                  value: 'centre',
+                  label: say('settings.notice_across.centre'),
+                },
+                {
+                  value: 'right',
+                  label: say('settings.notice_across.right'),
+                },
+              ],
+              set: (value) => with_({ notice_across: value as NoticeAcross }),
+            },
+            {
+              shape: 'segmented',
+              id: 'notice-theme',
+              name: say('settings.notice_theme.name'),
+              about: say('settings.notice_theme.about'),
+              value: settings.notice_theme,
+              segments: [
+                {
+                  value: 'system',
+                  label: say('settings.notice_theme.system'),
+                },
+                { value: 'light', label: say('settings.notice_theme.light') },
+                { value: 'dark', label: say('settings.notice_theme.dark') },
+              ],
+              set: (value) => with_({ notice_theme: value as NoticeTheme }),
+            },
+            {
+              shape: 'segmented',
+              id: 'notice-size',
+              name: say('settings.notice_size.name'),
+              about: say('settings.notice_size.about'),
+              value: settings.notice_size,
+              segments: [
+                { value: 'small', label: say('settings.notice_size.small') },
+                { value: 'normal', label: say('settings.notice_size.normal') },
+                { value: 'large', label: say('settings.notice_size.large') },
+              ],
+              set: (value) => with_({ notice_size: value as NoticeSize }),
+            },
+            {
+              shape: 'segmented',
+              id: 'notice-seconds',
+              name: say('settings.notice_seconds.name'),
+              about: say('settings.notice_seconds.about'),
+              value: String(settings.notice_seconds),
+              segments: NOTICE_SECONDS.map((seconds) => ({
+                value: String(seconds),
+                label: sayWith('settings.notice_seconds.value', {
+                  n: String(seconds),
+                }),
+              })),
+              set: (value) => with_({ notice_seconds: Number(value) }),
             },
           ],
         },

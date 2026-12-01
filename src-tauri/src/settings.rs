@@ -92,6 +92,101 @@ pub enum NoticesOn {
     AreasMonitor,
 }
 
+/// Where on its monitor the card stack sits, up and down (roadmap `1.72`).
+/// With [`NoticeAcross`], one of the nine anchors the founder chose on
+/// 2026-11-24 (*"Position + basic style"*): the corners, the edge centres and
+/// the centre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeUpDown {
+    /// Along the top edge. The default (`ADR-0054` decision 2: top centre).
+    #[default]
+    Top,
+    /// Centred up and down.
+    Middle,
+    /// Along the bottom edge; the stack grows upwards from it.
+    Bottom,
+}
+
+/// Where on its monitor the card stack sits, left and right (roadmap `1.72`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeAcross {
+    /// Along the left edge.
+    Left,
+    /// Centred left and right. The default (`ADR-0054` decision 2).
+    #[default]
+    Centre,
+    /// Along the right edge.
+    Right,
+}
+
+/// The cards' theme (roadmap `1.72`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeTheme {
+    /// Light or dark as Windows' app mode is. The default (`ADR-0054`
+    /// decision 2).
+    #[default]
+    System,
+    /// Always light.
+    Light,
+    /// Always dark.
+    Dark,
+}
+
+impl NoticeTheme {
+    /// The name the card page reads.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
+/// The cards' size (roadmap `1.72`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeSize {
+    /// Smaller than normal.
+    Small,
+    /// The size the cards have had since `ADR-0054`. The default.
+    #[default]
+    Normal,
+    /// Larger than normal, for reading from further away.
+    Large,
+}
+
+impl NoticeSize {
+    /// The name the card page reads.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Normal => "normal",
+            Self::Large => "large",
+        }
+    }
+
+    /// How much wider (and larger) a card is than at [`Self::Normal`].
+    #[must_use]
+    pub const fn factor(self) -> f64 {
+        match self {
+            Self::Small => 0.85,
+            Self::Normal => 1.0,
+            Self::Large => 1.2,
+        }
+    }
+}
+
+/// How long a card stays after its last event, in seconds: the range a
+/// hand-edited value is kept in (roadmap `1.72`). The panel offers 3, 6, 10,
+/// 20 and 30.
+pub const NOTICE_SECONDS: (u8, u8) = (2, 30);
+
 /// Which monitors a freeze covers (`ADR-0026`'s third amendment).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -175,6 +270,17 @@ pub struct Settings {
     /// Which monitor the cards appear on: the main one by default, or each
     /// area's own (his rig, 2026-11-05: *"maybe as a dedicated option"*).
     pub notices_on: NoticesOn,
+    /// Where on that monitor the cards sit, up and down (roadmap `1.72`).
+    pub notice_up_down: NoticeUpDown,
+    /// Where on that monitor the cards sit, left and right (roadmap `1.72`).
+    pub notice_across: NoticeAcross,
+    /// The cards' theme (roadmap `1.72`).
+    pub notice_theme: NoticeTheme,
+    /// The cards' size (roadmap `1.72`).
+    pub notice_size: NoticeSize,
+    /// How long a card stays after its last event, in seconds (roadmap
+    /// `1.72`); six, as since `ADR-0054`, by default.
+    pub notice_seconds: u8,
 
     // ---- Capture -------------------------------------------------------
     /// Where Save writes. `None` means `Pictures\UP-TAKE`, resolved at the
@@ -220,6 +326,11 @@ impl Default for Settings {
             hand_launch_state: HandLaunchState::Placing,
             notifications: true,
             notices_on: NoticesOn::MainMonitor,
+            notice_up_down: NoticeUpDown::Top,
+            notice_across: NoticeAcross::Centre,
+            notice_theme: NoticeTheme::System,
+            notice_size: NoticeSize::Normal,
+            notice_seconds: 6,
             save_directory: None,
             leave_placing_after_screenshot: false,
             auto_save_screenshots: false,
@@ -243,6 +354,9 @@ impl Settings {
     /// clamped to the nearer end rather than reset to the default, so a
     /// hand-edited 200 becomes the maximum rather than jumping back to 40.
     fn clamped(mut self) -> Self {
+        self.notice_seconds = self
+            .notice_seconds
+            .clamp(NOTICE_SECONDS.0, NOTICE_SECONDS.1);
         self.area_opacity_percent = self
             .area_opacity_percent
             .clamp(OPACITY_RANGE.0, OPACITY_RANGE.1);
@@ -327,8 +441,8 @@ pub fn save(settings: Settings) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        FILTER_RANGE, FreezeCovers, HandLaunchState, HeldPictureQuality, Language, NoticesOn,
-        OPACITY_RANGE, OcrBehaviour, Settings,
+        FILTER_RANGE, FreezeCovers, HandLaunchState, HeldPictureQuality, Language, NoticeAcross,
+        NoticeSize, NoticeTheme, NoticeUpDown, NoticesOn, OPACITY_RANGE, OcrBehaviour, Settings,
     };
     use crate::payload_keys::{assert_keys, assert_payload_coverage};
 
@@ -341,6 +455,13 @@ mod tests {
         assert!(!settings.start_with_windows, "Q-14: off");
         assert_eq!(settings.hand_launch_state, HandLaunchState::Placing);
         assert!(settings.notifications, "ADR-0054: on");
+        // Roadmap 1.72: top centre, following Windows, normal size, 6 s
+        // (ADR-0054 decisions 2 and 5).
+        assert_eq!(settings.notice_up_down, NoticeUpDown::Top);
+        assert_eq!(settings.notice_across, NoticeAcross::Centre);
+        assert_eq!(settings.notice_theme, NoticeTheme::System);
+        assert_eq!(settings.notice_size, NoticeSize::Normal);
+        assert_eq!(settings.notice_seconds, 6);
         assert_eq!(
             settings.save_directory, None,
             "None means Pictures\\UP-TAKE"
@@ -410,6 +531,11 @@ mod tests {
                 "hand_launch_state",
                 "notifications",
                 "notices_on",
+                "notice_up_down",
+                "notice_across",
+                "notice_theme",
+                "notice_size",
+                "notice_seconds",
                 "save_directory",
                 "leave_placing_after_screenshot",
                 "auto_save_screenshots",
@@ -441,6 +567,26 @@ mod tests {
             serde_json::to_string(&NoticesOn::AreasMonitor).unwrap_or_default(),
             "\"areas_monitor\""
         );
+        // Roadmap 1.72's four choices, every value the window offers.
+        for (value, word) in [
+            (serde_json::to_string(&NoticeUpDown::Top), "top"),
+            (serde_json::to_string(&NoticeUpDown::Middle), "middle"),
+            (serde_json::to_string(&NoticeUpDown::Bottom), "bottom"),
+            (serde_json::to_string(&NoticeAcross::Left), "left"),
+            (serde_json::to_string(&NoticeAcross::Centre), "centre"),
+            (serde_json::to_string(&NoticeAcross::Right), "right"),
+            (serde_json::to_string(&NoticeTheme::System), "system"),
+            (serde_json::to_string(&NoticeTheme::Light), "light"),
+            (serde_json::to_string(&NoticeTheme::Dark), "dark"),
+            (serde_json::to_string(&NoticeSize::Small), "small"),
+            (serde_json::to_string(&NoticeSize::Normal), "normal"),
+            (serde_json::to_string(&NoticeSize::Large), "large"),
+        ] {
+            assert_eq!(value.unwrap_or_default(), format!("\"{word}\""));
+        }
+        // And the names the card page reads are the same words.
+        assert_eq!(NoticeTheme::Light.name(), "light");
+        assert_eq!(NoticeSize::Large.name(), "large");
         assert_eq!(
             serde_json::to_string(&HeldPictureQuality::Fast).unwrap_or_default(),
             "\"fast\""
@@ -476,6 +622,22 @@ mod tests {
                 ),
                 (
                     "NoticesOn",
+                    "a field of Settings, covered by its key table and its wire-name test",
+                ),
+                (
+                    "NoticeUpDown",
+                    "a field of Settings, covered by its key table and its wire-name test",
+                ),
+                (
+                    "NoticeAcross",
+                    "a field of Settings, covered by its key table and its wire-name test",
+                ),
+                (
+                    "NoticeTheme",
+                    "a field of Settings, covered by its key table and its wire-name test",
+                ),
+                (
+                    "NoticeSize",
                     "a field of Settings, covered by its key table and its wire-name test",
                 ),
                 (

@@ -7,6 +7,7 @@ import {
   hold,
   isNotice,
   LINGER_MS,
+  lookOf,
   MAX_CARDS,
   type NoticePayload,
   nextExpiry,
@@ -21,6 +22,9 @@ const card = (kind: string): NoticePayload => ({
   area_type: 'Watch area',
   event: 'changed',
   tone: 'watch',
+  theme: 'system',
+  size: 'normal',
+  linger_ms: LINGER_MS,
 });
 const kinds = (stack: readonly Card[]) => stack.map((c) => c.kind);
 
@@ -144,5 +148,33 @@ describe('the notification stack (ADR-0054, the founder 2026-11-03)', () => {
     stack = receive(stack, { ...card('a'), name: 'Renamed' }, 10, 2);
     expect(stack[0]?.name).toBe('Renamed');
     expect(stack[0]?.count).toBe(2);
+  });
+});
+
+// Roadmap 1.72: each card stays as long as the setting said when it arrived,
+// and the page draws the stack in the newest card's theme and size.
+describe('the card settings (roadmap 1.72)', () => {
+  it('keeps each card for its own lifetime', () => {
+    const long = { ...card('a'), linger_ms: 20_000 };
+    const [first] = receive([], long, 1_000, 1);
+    expect(first?.expiresAt).toBe(21_000);
+    expect(first?.linger).toBe(20_000);
+    expect(expire(receive([], long, 1_000, 1), 15_000)).toHaveLength(1);
+    expect(expire(receive([], long, 1_000, 1), 21_001)).toHaveLength(0);
+  });
+  it('reads the look, and anything unknown as the default', () => {
+    expect(lookOf({ ...card('a'), theme: 'light', size: 'large' })).toEqual({
+      theme: 'light',
+      size: 'large',
+    });
+    expect(lookOf({ ...card('a'), theme: 'pink', size: 'huge' })).toEqual({
+      theme: 'system',
+      size: 'normal',
+    });
+  });
+  it('draws no card whose lifetime is missing or not positive', () => {
+    expect(isNotice({ ...card('a'), linger_ms: 0 })).toBe(false);
+    expect(isNotice({ ...card('a'), linger_ms: undefined })).toBe(false);
+    expect(isNotice({ ...card('a'), theme: undefined })).toBe(false);
   });
 });

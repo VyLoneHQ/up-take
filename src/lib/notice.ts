@@ -43,6 +43,13 @@ export interface NoticePayload {
   event: string;
   /** The type's colour in the legend (#lib/tones). */
   tone: string;
+  /** The cards' theme by the setting (roadmap 1.72): `system`, `light`,
+   * `dark`. */
+  theme: string;
+  /** The cards' size by the setting: `small`, `normal`, `large`. */
+  size: string;
+  /** How long the card stays after its last event, in ms, by the setting. */
+  linger_ms: number;
 }
 
 /** A card's line, in its three parts, for the page to set in type. */
@@ -94,10 +101,35 @@ export interface Card {
   lifetime: number;
   /** While the stack is held, the time it had left; otherwise `null`. */
   remaining: number | null;
+  /** Its full lifetime by the setting it arrived under (roadmap 1.72), in
+   * ms: what the lifetime bar is drawn against. */
+  linger: number;
 }
 
-/** How long a card stays after its last trigger (ADR-0054 decision 5). */
+/** How long a card stays after its last trigger by default (ADR-0054
+ * decision 5); the setting (roadmap 1.72) sends each card's own. */
 export const LINGER_MS = 6000;
+
+/** The look the newest card asks for (roadmap 1.72): the whole stack is drawn
+ * in it, since one window holds the stack. */
+export interface Look {
+  theme: 'system' | 'light' | 'dark';
+  size: 'small' | 'normal' | 'large';
+}
+
+/** The look a card's payload names, with anything unknown read as the
+ * default. */
+export function lookOf(payload: NoticePayload): Look {
+  const theme =
+    payload.theme === 'light' || payload.theme === 'dark'
+      ? payload.theme
+      : 'system';
+  const size =
+    payload.size === 'small' || payload.size === 'large'
+      ? payload.size
+      : 'normal';
+  return { theme, size };
+}
 
 /** How many cards show at once. */
 export const MAX_CARDS = 5;
@@ -117,7 +149,12 @@ export function isNotice(value: unknown): value is NoticePayload {
     (card.name === null || typeof card.name === 'string') &&
     typeof card.area_type === 'string' &&
     typeof card.event === 'string' &&
-    typeof card.tone === 'string'
+    typeof card.tone === 'string' &&
+    typeof card.theme === 'string' &&
+    typeof card.size === 'string' &&
+    typeof card.linger_ms === 'number' &&
+    Number.isFinite(card.linger_ms) &&
+    card.linger_ms > 0
   );
 }
 
@@ -141,9 +178,10 @@ export function receive(
             ...card,
             ...fields(payload),
             count: card.count + 1,
-            expiresAt: now + LINGER_MS,
-            lifetime: LINGER_MS,
-            remaining: held ? LINGER_MS : null,
+            expiresAt: now + payload.linger_ms,
+            lifetime: payload.linger_ms,
+            remaining: held ? payload.linger_ms : null,
+            linger: payload.linger_ms,
           }
         : card,
     );
@@ -153,9 +191,10 @@ export function receive(
     kind: payload.kind,
     ...fields(payload),
     count: 1,
-    expiresAt: now + LINGER_MS,
-    lifetime: LINGER_MS,
-    remaining: held ? LINGER_MS : null,
+    expiresAt: now + payload.linger_ms,
+    lifetime: payload.linger_ms,
+    remaining: held ? payload.linger_ms : null,
+    linger: payload.linger_ms,
   };
   return [card, ...stack].slice(0, MAX_CARDS);
 }

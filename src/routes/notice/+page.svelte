@@ -12,7 +12,8 @@ import {
   expire,
   hold,
   isNotice,
-  LINGER_MS,
+  type Look,
+  lookOf,
   NOTICE_EVENT,
   nextExpiry,
   receive,
@@ -28,6 +29,8 @@ import { TONES } from '#lib/tones';
 const MOVE_MS = 260;
 
 let stack = $state<Card[]>([]);
+// The newest card's look (roadmap 1.72); the whole stack is drawn in it.
+let look = $state<Look>({ theme: 'system', size: 'normal' });
 let held = $state(false);
 let nextId = 1;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -44,6 +47,7 @@ async function take(): Promise<void> {
   let next = stack;
   for (const card of cards) {
     if (!isNotice(card)) continue;
+    look = lookOf(card);
     next = receive(next, card, Date.now(), nextId, held);
     nextId += 1;
   }
@@ -169,6 +173,8 @@ $effect(() => {
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   class="stack"
+  data-theme={look.theme}
+  data-size={look.size}
   class:held
   bind:this={list}
   onpointerenter={enter}
@@ -211,7 +217,7 @@ $effect(() => {
         {#key card.expiresAt}
           <span
             class="life"
-            style="--from: {Math.min(1, card.lifetime / LINGER_MS)}; animation-duration: {card.lifetime}ms"
+            style="--from: {Math.min(1, card.lifetime / card.linger)}; animation-duration: {card.lifetime}ms"
           ></span>
         {/key}
       </button>
@@ -343,6 +349,64 @@ $effect(() => {
   }
   to {
     transform: scaleX(0);
+  }
+}
+
+/* Roadmap 1.72: the size the settings name. Normal is the look above. */
+.stack[data-size='small'] .card {
+  min-height: 40px;
+  padding: 9px 10px 11px 12px;
+  font-size: 11.5px;
+}
+.stack[data-size='small'] .count {
+  font-size: 11px;
+}
+.stack[data-size='large'] .card {
+  min-height: 54px;
+  padding: 13px 14px 15px 16px;
+  font-size: 15.5px;
+}
+.stack[data-size='large'] .count,
+.stack[data-size='large'] .dot {
+  font-size: 14px;
+}
+
+/* Roadmap 1.72: the light theme, chosen outright or followed from Windows'
+   app mode (`system`, the default). Dark is the look above. */
+.stack[data-theme='light'] .card {
+  background: rgba(250, 250, 251, 0.97);
+  color: rgba(24, 26, 30, 0.96);
+  box-shadow:
+    0 4px 14px rgba(0, 0, 0, 0.18),
+    inset 3px 0 0 rgba(var(--tone), 0.85);
+}
+.stack[data-theme='light'] .card:hover {
+  background: rgba(255, 255, 255, 1);
+}
+.stack[data-theme='light'] .sep,
+.stack[data-theme='light'] .dot-sep {
+  color: rgba(24, 26, 30, 0.4);
+}
+.stack[data-theme='light'] .what {
+  color: rgba(24, 26, 30, 0.86);
+}
+@media (prefers-color-scheme: light) {
+  .stack[data-theme='system'] .card {
+    background: rgba(250, 250, 251, 0.97);
+    color: rgba(24, 26, 30, 0.96);
+    box-shadow:
+      0 4px 14px rgba(0, 0, 0, 0.18),
+      inset 3px 0 0 rgba(var(--tone), 0.85);
+  }
+  .stack[data-theme='system'] .card:hover {
+    background: rgba(255, 255, 255, 1);
+  }
+  .stack[data-theme='system'] .sep,
+  .stack[data-theme='system'] .dot-sep {
+    color: rgba(24, 26, 30, 0.4);
+  }
+  .stack[data-theme='system'] .what {
+    color: rgba(24, 26, 30, 0.86);
   }
 }
 </style>
