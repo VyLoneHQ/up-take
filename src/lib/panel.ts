@@ -218,6 +218,11 @@ export function fraction(range: SliderRange, value: number): number {
 const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 0;
 
+/** Whether a value from Rust is a whole number inside `range`, as Rust clamps
+ * it. */
+const inRange = (value: unknown, range: SliderRange): value is number =>
+  isCount(value) && value >= range.min && value <= range.max;
+
 /** Whether a value from Rust is a watch area's tuning. */
 export function isPanelTuning(value: unknown): value is PanelTuning {
   if (typeof value !== 'object' || value === null) return false;
@@ -238,7 +243,7 @@ export function isPanelTuning(value: unknown): value is PanelTuning {
     Array.isArray(tuning.colour) &&
     tuning.colour.length === 3 &&
     tuning.colour.every((channel) => isCount(channel) && channel <= 255) &&
-    isCount(tuning.closeness_permille)
+    inRange(tuning.closeness_permille, CLOSENESS_RANGE)
   );
 }
 

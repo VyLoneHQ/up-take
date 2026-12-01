@@ -20,7 +20,10 @@
 //! comparison: a [`Fingerprint`] is the average brightness of each [`CELL`]
 //! by [`CELL`] pixel square of the region, which is the region's greyscale
 //! picture at a quarter of its size. That is a picture, not a summary, and
-//! it is held in memory, compared and dropped like any other reading.
+//! it is held in memory, compared and dropped like any other reading. **Only
+//! an area set to [`Watch::Colour`] keeps each cell's average colour too**
+//! (roadmap `1.61`): every other choice drops it as the reading is made
+//! ([`Fingerprint::without_colour`]), so what they hold stays greyscale.
 //! (Until roadmap `1.61` it was at most 16 by 16 averages whatever the
 //! region's size; [`CELL`] says why that changed.)
 //!
@@ -477,6 +480,15 @@ impl Fingerprint {
             CELL
         };
         u64::from(across) * u64::from(down)
+    }
+
+    /// This reading with its colour dropped, so only brightness is held: what
+    /// every choice but [`Watch::Colour`] keeps (the module's privacy note).
+    /// A reading without colour shows no colour ([`Self::shows_colour`]).
+    #[must_use]
+    pub fn without_colour(mut self) -> Self {
+        self.colours = Vec::new();
+        self
     }
 
     /// Whether `colour` is in this reading, for [`Watch::Colour`]: the cells
@@ -7188,6 +7200,14 @@ mod colour_target {
         assert!(!hidden.shows_colour(GREEN, closeness, 0));
         let seen = Fingerprint::of(&painted).unwrap_or_else(|| unreachable!("a non-empty bitmap"));
         assert!(seen.shows_colour(GREEN, closeness, 0));
+    }
+
+    /// A reading without colour, as every other choice keeps, shows none.
+    #[test]
+    fn a_reading_without_colour_shows_none() {
+        let lit = lit(GREEN);
+        assert!(lit.shows_colour(GREEN, Tuning::default().closeness_permille, 0));
+        assert!(!lit.without_colour().shows_colour(GREEN, 1_000, 0));
     }
 
     /// Why the host hides the area's own drawing in this mode rather than

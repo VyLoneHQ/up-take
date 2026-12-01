@@ -62,6 +62,9 @@ describe('the area settings panel (roadmap 1.60)', () => {
       { ...watch.tuning, colour: [0, 256, 0] },
       { ...watch.tuning, colour: undefined },
       { ...watch.tuning, closeness_permille: -1 },
+      { ...watch.tuning, closeness_permille: 0 },
+      { ...watch.tuning, closeness_permille: 9 },
+      { ...watch.tuning, closeness_permille: 1001 },
     ]) {
       expect(isPanelView({ ...watch, tuning }), JSON.stringify(tuning)).toBe(
         false,
