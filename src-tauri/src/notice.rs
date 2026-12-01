@@ -304,7 +304,12 @@ fn wake_page(app: &AppHandle, label: &str, monitor: &Monitor) -> Result<(), Stri
                 .visible(false)
                 .build()
                 .map_err(|error| format!("could not make the notice window: {error}"))?;
-            place(&window, monitor, 0.0)?;
+            place(
+                &window,
+                monitor,
+                0.0,
+                crate::settings::current().notice_size,
+            )?;
             window
         }
     };
@@ -313,16 +318,36 @@ fn wake_page(app: &AppHandle, label: &str, monitor: &Monitor) -> Result<(), Stri
         .map_err(|error| format!("could not wake the notice page: {error}"))
 }
 
-/// Sizes and places `window` for a stack `height` logical pixels tall, shows
-/// it without focus, or hides it at zero.
-fn place(window: &tauri::WebviewWindow, monitor: &Monitor, height: f64) -> Result<(), String> {
+/// Each shown card window's last stack height and the card size its page
+/// draws, by label, so a change of the anchor in the settings can move a
+/// stack already on screen ([`reposition`], review of `#198`, round 2).
+static SHOWN: Mutex<Option<HashMap<String, (f64, crate::settings::NoticeSize)>>> = Mutex::new(None);
+
+/// Sizes and places `window` for a stack `height` logical pixels tall, drawn
+/// at `size` by its page, at the anchor the settings name now; shows it
+/// without focus, or hides it at zero.
+fn place(
+    window: &tauri::WebviewWindow,
+    monitor: &Monitor,
+    height: f64,
+    size: crate::settings::NoticeSize,
+) -> Result<(), String> {
     let settings = crate::settings::current();
     let (x, y, width, physical_height) = placement(
         monitor,
         height,
         (settings.notice_up_down, settings.notice_across),
-        settings.notice_size,
+        size,
     );
+    {
+        let mut shown = SHOWN.lock().unwrap_or_else(PoisonError::into_inner);
+        let shown = shown.get_or_insert_with(HashMap::new);
+        if physical_height == 0 {
+            shown.remove(window.label());
+        } else {
+            shown.insert(window.label().to_string(), (height, size));
+        }
+    }
     if physical_height == 0 {
         return hide_shown(window);
     }
@@ -637,10 +662,17 @@ pub fn notice_take(window: tauri::WebviewWindow) -> Vec<NoticePayload> {
         .unwrap_or_default()
 }
 
-/// IPC surface: the page's stack is `height` logical pixels tall now; size the
-/// window to it, or hide it at zero.
+/// IPC surface: the page's stack is `height` logical pixels tall now, drawn
+/// at `size` (`small`, `normal` or `large`: the size the page draws its
+/// cards in, so the window is as wide as they are, review of `#198`, round
+/// 2); size the window to it, or hide it at zero. An unknown size is the
+/// setting's.
 #[tauri::command]
-pub fn notice_resize(window: tauri::WebviewWindow, height: f64) -> Result<(), String> {
+pub fn notice_resize(
+    window: tauri::WebviewWindow,
+    height: f64,
+    size: Option<String>,
+) -> Result<(), String> {
     if !window.label().starts_with(LABEL_PREFIX) {
         return Err("not a notice window".to_string());
     }
@@ -648,7 +680,50 @@ pub fn notice_resize(window: tauri::WebviewWindow, height: f64) -> Result<(), St
         // Its monitor is gone: nothing to show it on.
         return hide_shown(&window);
     };
-    place(&window, &monitor, height)
+    let size = size_named(size.as_deref()).unwrap_or(crate::settings::current().notice_size);
+    place(&window, &monitor, height, size)
+}
+
+/// The card size a page names, or `None` for anything else.
+#[must_use]
+pub fn size_named(name: Option<&str>) -> Option<crate::settings::NoticeSize> {
+    use crate::settings::NoticeSize;
+    [NoticeSize::Small, NoticeSize::Normal, NoticeSize::Large]
+        .into_iter()
+        .find(|size| Some(size.name()) == name)
+}
+
+/// Moves every card stack on screen to the anchor the settings name now, at
+/// its last height and size: a stack shown while the user changes the
+/// position moves with it rather than at its next card (review of `#198`,
+/// round 2). Called after a settings save, as [`apply_capture_policy`] is.
+pub fn reposition(app: &AppHandle) -> Result<(), String> {
+    let shown: Vec<(String, (f64, crate::settings::NoticeSize))> = SHOWN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(|shown| {
+            shown
+                .iter()
+                .map(|(label, at)| (label.clone(), *at))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut failed = Vec::new();
+    for (label, (height, size)) in shown {
+        let (Some(window), Some(monitor)) = (app.get_webview_window(&label), monitor_of(&label))
+        else {
+            continue;
+        };
+        if let Err(error) = place(&window, &monitor, height, size) {
+            failed.push(format!("{label}: {error}"));
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("cards not moved: {}", failed.join("; ")))
+    }
 }
 
 #[cfg(test)]
@@ -841,6 +916,17 @@ mod tests {
             .1,
             50 + 1080 - 300 - 12
         );
+    }
+
+    /// The size a card page names reaches the window as that size; anything
+    /// else is left to the setting (review of `#198`, round 2).
+    #[test]
+    fn a_page_names_its_card_size() {
+        assert_eq!(super::size_named(Some("small")), Some(NoticeSize::Small));
+        assert_eq!(super::size_named(Some("normal")), Some(NoticeSize::Normal));
+        assert_eq!(super::size_named(Some("large")), Some(NoticeSize::Large));
+        assert_eq!(super::size_named(Some("huge")), None);
+        assert_eq!(super::size_named(None), None);
     }
 
     /// Roadmap `1.72`: the size scales the window's width; the page scales
