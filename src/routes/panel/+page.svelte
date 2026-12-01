@@ -15,6 +15,7 @@ import {
   isPanelView,
   MARK_RANGE,
   NOTIFY,
+  nextSnapshot,
   ON_RESIZE,
   PANEL_EVENT,
   type PanelDepth,
@@ -566,7 +567,7 @@ onMount(() => {
             type="button"
             class="hold"
             onclick={() => {
-              setTuning({ snapshot: tuning.snapshot + 1 });
+              setTuning({ snapshot: nextSnapshot(tuning.snapshot) });
               done();
             }}>{text(language, 'panel.watch.snapshot.take')}</button
           >

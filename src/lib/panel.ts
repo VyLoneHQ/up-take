@@ -238,6 +238,20 @@ export function fraction(range: SliderRange, value: number): number {
 const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 0;
 
+/** The largest value Rust's `u32` holds. */
+const U32_MAX = 4_294_967_295;
+
+/** Whether a value from Rust is a whole number inside `range`, as Rust clamps
+ * it. */
+const inRange = (value: unknown, range: SliderRange): value is number =>
+  isCount(value) && value >= range.min && value <= range.max;
+
+/** The next snapshot number after `snapshot`, wrapping at Rust's `u32` so a
+ * new snapshot is always a different number. */
+export function nextSnapshot(snapshot: number): number {
+  return snapshot >= U32_MAX ? 0 : snapshot + 1;
+}
+
 /** Whether a value from Rust is a watch area's tuning. */
 export function isPanelTuning(value: unknown): value is PanelTuning {
   if (typeof value !== 'object' || value === null) return false;
@@ -259,8 +273,9 @@ export function isPanelTuning(value: unknown): value is PanelTuning {
     tuning.colour.length === 3 &&
     tuning.colour.every((channel) => isCount(channel) && channel <= 255) &&
     isCount(tuning.closeness_permille) &&
-    isCount(tuning.similarity_permille) &&
-    isCount(tuning.snapshot)
+    inRange(tuning.similarity_permille, SIMILARITY_RANGE) &&
+    isCount(tuning.snapshot) &&
+    tuning.snapshot <= U32_MAX
   );
 }
 
