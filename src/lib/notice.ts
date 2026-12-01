@@ -108,8 +108,11 @@ export interface Card {
   linger: number;
   /** The look it arrived with (roadmap 1.72). */
   look: Look;
-  /** When it was last triggered, in the clock {@link receive} was given: the
-   * stack is drawn in the look of the card triggered last ({@link stackLook}). */
+  /** The arrival number of its last trigger: the `id` {@link receive} was
+   * given for that payload, which the page counts up for every payload it
+   * takes, so two triggers in the same millisecond still have an order
+   * (review of #198, round 4). The stack is drawn in the look of the card
+   * triggered last ({@link stackLook}). */
   triggeredAt: number;
 }
 
@@ -201,7 +204,7 @@ export function receive(
             remaining: held ? payload.linger_ms : null,
             linger: payload.linger_ms,
             look: lookOf(payload),
-            triggeredAt: now,
+            triggeredAt: id,
           }
         : card,
     );
@@ -216,7 +219,7 @@ export function receive(
     remaining: held ? payload.linger_ms : null,
     linger: payload.linger_ms,
     look: lookOf(payload),
-    triggeredAt: now,
+    triggeredAt: id,
   };
   return [card, ...stack].slice(0, MAX_CARDS);
 }

@@ -197,4 +197,12 @@ describe('the stack look (roadmap 1.72)', () => {
     expect(stackLook(stack)).toEqual({ theme: 'dark', size: 'large' });
     expect(stackLook([])).toEqual({ theme: 'system', size: 'normal' });
   });
+  it('orders triggers by arrival, even in the same millisecond', () => {
+    const dark = { ...card('a'), theme: 'dark' };
+    const light = { ...card('b'), theme: 'light' };
+    const stack = receive(receive([], dark, 5_000, 1), light, 5_000, 2);
+    expect(stackLook(stack).theme).toBe('light');
+    const again = receive(stack, dark, 5_000, 3);
+    expect(stackLook(again).theme).toBe('dark');
+  });
 });
