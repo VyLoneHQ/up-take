@@ -98,11 +98,18 @@ export type StickyState = 'free' | 'following' | 'paused';
 
 /**
  * What a watch area tells the user about (roadmap 1.58): a change, the end
- * of one, or a progress bar that is full (`fills`, roadmap 1.61). There is no
+ * of one, a progress bar that is full (`fills`), a colour that appears
+ * (`colour`) or a snapshot it looks like again (`snapshot`, all three roadmap
+ * 1.61). It is Rust's `Watch` as the overlay payload sends it. There is no
  * `off` since ADR-0053: a watch area watches from the moment it is made, and
  * pausing it is {@link AreaView.held}.
  */
-export type WatchState = 'changes' | 'settles' | 'fills';
+export type WatchState =
+  | 'changes'
+  | 'settles'
+  | 'fills'
+  | 'colour'
+  | 'snapshot';
 
 /**
  * Whether an area is drawn at all in this overlay state (roadmap 1.47, the

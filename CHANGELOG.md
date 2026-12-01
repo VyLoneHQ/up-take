@@ -39,7 +39,9 @@ Until then it is written by hand.
   live view; an OCR area that reads the text under it, shows what it read in place, and puts
   that text on the clipboard so it can be pasted straight into something else; and a watch area
   that shows a notification card when the screen under it starts changing, or stops, or, placed
-  over a progress bar, when the bar is full, and at any percentages you set on the way. A watch
+  over a progress bar, when the bar is full, and at any percentages you set on the way; set to
+  look for a colour, when that colour appears; or, set to a snapshot of what it shows, when it
+  looks like that snapshot again. A watch
   area starts watching the moment it is made, and `P` or *Pause* in its settings pauses and resumes it. The
   installer carries the OCR runtime and the models; they are not in this repository, and three
   checksummed scripts fetch them before a build can bundle them. (This said "two" scripts until
