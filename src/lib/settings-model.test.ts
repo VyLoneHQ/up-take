@@ -323,6 +323,20 @@ describe('a control', () => {
     expect(segments('held-picture-quality')).toEqual(['fast', 'exact']);
     expect(segments('language')).toEqual(['system', 'english', 'german']);
     expect(segments('ocr-behaviour')).toEqual(['in_place', 'rendered']);
+    expect(segments('notices-on')).toEqual(['main_monitor', 'areas_monitor']);
+    // Roadmap 1.72 (review of #198, round 3): Rust's `NoticeUpDown`,
+    // `NoticeAcross`, `NoticeTheme` and `NoticeSize`, and the seconds it
+    // keeps inside `NOTICE_SECONDS` (2 to 30).
+    expect(segments('notice-up-down')).toEqual(['top', 'middle', 'bottom']);
+    expect(segments('notice-across')).toEqual(['left', 'centre', 'right']);
+    expect(segments('notice-theme')).toEqual(['system', 'light', 'dark']);
+    expect(segments('notice-size')).toEqual(['small', 'normal', 'large']);
+    const seconds = segments('notice-seconds').map(Number);
+    expect(seconds).toEqual([3, 6, 10, 20, 30]);
+    expect(seconds.every((value) => value >= 2 && value <= 30)).toBe(true);
+    const stay = row('notice-seconds');
+    if (stay.shape !== 'segmented') throw new Error('not segmented');
+    expect(stay.set('20').notice_seconds).toBe(20);
   });
 
   it('empties the save folder back to the default rather than to a path', () => {
