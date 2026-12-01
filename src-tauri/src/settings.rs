@@ -183,8 +183,8 @@ impl NoticeSize {
 }
 
 /// How long a card stays after its last event, in seconds: the range a
-/// hand-edited value is kept in (roadmap `1.72`). The panel offers 3, 6, 10,
-/// 20 and 30.
+/// hand-edited value is kept in (roadmap `1.72`). The panel offers 3, 6 and
+/// 15, three as a segmented choice may hold.
 pub const NOTICE_SECONDS: (u8, u8) = (2, 30);
 
 /// Which monitors a freeze covers (`ADR-0026`'s third amendment).

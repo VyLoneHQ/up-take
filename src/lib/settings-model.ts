@@ -77,7 +77,9 @@ export type NoticeTheme = 'system' | 'light' | 'dark';
 export type NoticeSize = 'small' | 'normal' | 'large';
 
 /** How long a card stays, in seconds, as the settings offer it (1.72). */
-export const NOTICE_SECONDS: readonly number[] = [3, 6, 10, 20, 30];
+// Three, as a segmented choice may hold (UI-UX.md section 3.2; review of #198,
+// round 5): short, the 6 s the cards have always had, and long.
+export const NOTICE_SECONDS: readonly number[] = [3, 6, 15];
 
 /** Which monitors a freeze covers. Rust's `FreezeCovers`, on the wire. */
 export type FreezeCovers = 'this_monitor' | 'every_monitor';

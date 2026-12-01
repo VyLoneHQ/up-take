@@ -332,11 +332,11 @@ describe('a control', () => {
     expect(segments('notice-theme')).toEqual(['system', 'light', 'dark']);
     expect(segments('notice-size')).toEqual(['small', 'normal', 'large']);
     const seconds = segments('notice-seconds').map(Number);
-    expect(seconds).toEqual([3, 6, 10, 20, 30]);
+    expect(seconds).toEqual([3, 6, 15]);
     expect(seconds.every((value) => value >= 2 && value <= 30)).toBe(true);
     const stay = row('notice-seconds');
     if (stay.shape !== 'segmented') throw new Error('not segmented');
-    expect(stay.set('20').notice_seconds).toBe(20);
+    expect(stay.set('15').notice_seconds).toBe(15);
   });
 
   it('empties the save folder back to the default rather than to a path', () => {
