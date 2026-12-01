@@ -4728,6 +4728,7 @@ fn menu_rows(area: &overlay::AreaSummary) -> Vec<MenuRow> {
                 (Watch::Changes, Text::MenuWatchChanges),
                 (Watch::Settles, Text::MenuWatchSettles),
                 (Watch::Fills, Text::MenuWatchFills),
+                (Watch::Colour, Text::MenuWatchColour),
             ]
             .into_iter()
             .map(|(watch, label)| {
@@ -6656,7 +6657,7 @@ mod tests {
             let rows = menu_rows(&summary(kind, Layer::Auto, Input::Interactive));
             assert_eq!(list(&rows).is_some(), kind == AreaType::Watch, "{kind:?}");
         }
-        for watch in [Watch::Changes, Watch::Settles, Watch::Fills] {
+        for watch in [Watch::Changes, Watch::Settles, Watch::Fills, Watch::Colour] {
             let area = crate::overlay::AreaSummary {
                 watch,
                 ..summary(AreaType::Watch, Layer::Auto, Input::PassThrough)
@@ -6681,6 +6682,11 @@ mod tests {
                         "Notify when the bar is full",
                         MenuAction::SetWatch(Watch::Fills),
                         watch == Watch::Fills
+                    ),
+                    (
+                        "Notify when a colour appears",
+                        MenuAction::SetWatch(Watch::Colour),
+                        watch == Watch::Colour
                     ),
                 ],
                 "{watch:?}"

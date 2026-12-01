@@ -69,6 +69,15 @@ pub enum Watch {
     /// of the area's own percentages ([`Tuning::marks`]). Which end the bar
     /// fills from is [`Tuning::direction`]. See [`Bar`] for the rule.
     Fills,
+    /// Notify when a colour appears in the region (roadmap `1.61`, the match
+    /// rules of set-up pass 2, workspace `I-506`, approved 2026-12-01): the
+    /// user picks a colour ([`Tuning::colour`]) and how close a cell's
+    /// average must be to count ([`Tuning::closeness_permille`]), and the
+    /// area notifies once when the share of matching cells reaches its
+    /// tolerance ([`Tuning::share_permille`]). It re-arms only after a
+    /// reading in which the colour is not there, so a colour that stays
+    /// notifies once. See [`Detector`]'s colour rule.
+    Colour,
 }
 
 impl Watch {
@@ -77,7 +86,7 @@ impl Watch {
     #[must_use]
     pub const fn settle_readings(self) -> u32 {
         match self {
-            Self::Changes => REARM_READINGS,
+            Self::Changes | Self::Colour => REARM_READINGS,
             Self::Settles | Self::Fills => SETTLE_READINGS,
         }
     }
@@ -91,7 +100,7 @@ impl Watch {
     #[must_use]
     pub fn settle_time(self) -> Duration {
         match self {
-            Self::Changes => REARM_TIME,
+            Self::Changes | Self::Colour => REARM_TIME,
             _ => READING_STEP * self.settle_readings(),
         }
     }
@@ -104,6 +113,7 @@ impl Watch {
             (Self::Changes, Event::Changed)
                 | (Self::Settles, Event::Settled)
                 | (Self::Fills, Event::Filled | Event::Reached(_))
+                | (Self::Colour, Event::Appeared)
         )
     }
 }
@@ -212,6 +222,11 @@ pub struct Fingerprint {
     columns: u32,
     rows: u32,
     cells: Vec<u8>,
+    /// The average colour of each cell, red, green and blue, in the same
+    /// order as `cells`: what [`Watch::Colour`] compares (roadmap `1.61`).
+    /// Like `cells`, held in memory for the comparison and dropped with the
+    /// reading.
+    colours: Vec<[u8; 3]>,
     /// Cells that were under one of UP-TAKE's own windows when this was read
     /// (a notification card, the settings panel): what the screen shows there
     /// is unknown, so every comparison skips them (`I-480`, review of `#160`,
@@ -303,15 +318,21 @@ impl Fingerprint {
         if (self.columns, self.rows) != (seen.columns, seen.rows) {
             return;
         }
-        for ((hidden, cell), (&seen_hidden, &seen_cell)) in self
+        for (at, ((hidden, cell), (&seen_hidden, &seen_cell))) in self
             .hidden
             .iter_mut()
             .zip(self.cells.iter_mut())
             .zip(seen.hidden.iter().zip(&seen.cells))
+            .enumerate()
         {
             if *hidden && !seen_hidden {
                 *hidden = false;
                 *cell = seen_cell;
+                if let (Some(colour), Some(&seen_colour)) =
+                    (self.colours.get_mut(at), seen.colours.get(at))
+                {
+                    *colour = seen_colour;
+                }
             }
         }
     }
@@ -324,6 +345,7 @@ impl Fingerprint {
         let columns = region.width.div_ceil(CELL).clamp(1, width);
         let rows = region.height.div_ceil(CELL).clamp(1, height);
         let mut sums = vec![0_u64; (columns * rows) as usize];
+        let mut rgb = vec![[0_u64; 3]; (columns * rows) as usize];
         let mut counts = vec![0_u64; (columns * rows) as usize];
         let pixels = bitmap.pixels();
         for y in 0..height {
@@ -335,8 +357,13 @@ impl Fingerprint {
                     continue;
                 };
                 let cell = (row * columns + column) as usize;
-                if let (Some(sum), Some(count)) = (sums.get_mut(cell), counts.get_mut(cell)) {
+                if let (Some(sum), Some(colour), Some(count)) =
+                    (sums.get_mut(cell), rgb.get_mut(cell), counts.get_mut(cell))
+                {
                     *sum += u64::from(luma(r, g, b));
+                    colour[0] += u64::from(r);
+                    colour[1] += u64::from(g);
+                    colour[2] += u64::from(b);
                     *count += 1;
                 }
             }
@@ -352,6 +379,13 @@ impl Fingerprint {
             .zip(&counts)
             .map(|(&sum, &count)| u8::try_from(sum / count.max(1)).unwrap_or(u8::MAX))
             .collect();
+        let colours = rgb
+            .iter()
+            .zip(&counts)
+            .map(|(sum, &count)| {
+                sum.map(|channel| u8::try_from(channel / count.max(1)).unwrap_or(u8::MAX))
+            })
+            .collect();
         let last = |region: u32, cells: u32| {
             region
                 .saturating_sub((cells - 1).saturating_mul(CELL))
@@ -361,6 +395,7 @@ impl Fingerprint {
             columns,
             rows,
             cells,
+            colours,
             hidden: vec![false; (columns * rows) as usize],
             edge: (last(region.width, columns), last(region.height, rows)),
             windowed: false,
@@ -442,6 +477,42 @@ impl Fingerprint {
             CELL
         };
         u64::from(across) * u64::from(down)
+    }
+
+    /// Whether `colour` is in this reading, for [`Watch::Colour`]: the cells
+    /// whose average colour lies within `closeness_permille` thousandths of
+    /// the largest possible distance from it (the straight-line distance in
+    /// 8-bit red, green and blue, whose largest is black to white) hold at
+    /// least `share_permille` thousandths of the pixels in the cells this
+    /// reading knows, and at least one cell matches. Each cell weighs the
+    /// pixels it holds, as in [`Self::differs_by`].
+    #[must_use]
+    pub fn shows_colour(
+        &self,
+        colour: [u8; 3],
+        closeness_permille: u16,
+        share_permille: u16,
+    ) -> bool {
+        // Squared, so no root: d² ≤ (c/1000)² × 3 × 255², times 1000².
+        let closeness = u64::from(closeness_permille.min(CLOSENESS_PERMILLE.1));
+        let limit = closeness * closeness * 3 * 255 * 255;
+        let (mut known, mut matched) = (0_u64, 0_u64);
+        for (at, (cell, &hidden)) in self.colours.iter().zip(&self.hidden).enumerate() {
+            if hidden {
+                continue;
+            }
+            let weight = self.weight(at);
+            known += weight;
+            let distance: u64 = cell
+                .iter()
+                .zip(colour)
+                .map(|(&a, b)| u64::from(a.abs_diff(b)).pow(2))
+                .sum();
+            if distance * 1_000_000 <= limit {
+                matched += weight;
+            }
+        }
+        matched > 0 && matched * 1000 >= known * u64::from(share_permille.min(SHARE_PERMILLE_MAX))
     }
 
     /// How many cells across and down.
@@ -560,6 +631,12 @@ pub struct Tuning {
     /// notifications, at 20% or 50% for example"*). `0` is an unused slot;
     /// each other value is 1 to 99. At most [`MARKS`].
     pub marks: [u8; MARKS],
+    /// For [`Watch::Colour`]: the colour to look for, red, green and blue.
+    pub colour: [u8; 3],
+    /// For [`Watch::Colour`]: how close a cell's average colour must be to
+    /// [`Self::colour`] to count, in thousandths of the largest possible
+    /// distance (black to white), [`CLOSENESS_PERMILLE`]'s range.
+    pub closeness_permille: u16,
 }
 
 /// Which end a progress bar fills from, for [`Watch::Fills`].
@@ -603,9 +680,26 @@ impl Default for Tuning {
             settle_ms: 1_000,
             direction: Direction::Auto,
             marks: [0; MARKS],
+            colour: COLOUR_DEFAULT,
+            closeness_permille: CLOSENESS_PERMILLE_DEFAULT,
         }
     }
 }
+
+/// [`Tuning::colour`]'s first value: a plain green, the colour a finished
+/// job most often shows. The user picks their own.
+pub const COLOUR_DEFAULT: [u8; 3] = [0, 200, 0];
+
+/// [`Tuning::closeness_permille`]'s range: 1 % to the whole distance, by the
+/// slider rule (lowest practical to highest valid, 1 % a step). At 0 a cell
+/// would have to match exactly, which an averaged, compressed screen never
+/// does; at 1000 every colour matches.
+pub const CLOSENESS_PERMILLE: (u16, u16) = (10, 1_000);
+
+/// [`Tuning::closeness_permille`]'s first value: 10 % of the largest
+/// distance, about 44 levels, close enough for one colour drawn by two
+/// programs and far enough from its neighbours.
+pub const CLOSENESS_PERMILLE_DEFAULT: u16 = 100;
 
 /// [`Tuning::calm_ms`]'s range: 100 ms to ten seconds. Events arrive at most
 /// once a captured frame (about 34 ms), so a calm shorter than that makes
@@ -641,6 +735,10 @@ impl Tuning {
             settle_ms: self.settle_ms.clamp(SETTLE_MS.0, SETTLE_MS.1),
             direction: self.direction,
             marks: self.marks.map(|mark| mark.min(MARK_MAX)),
+            colour: self.colour,
+            closeness_permille: self
+                .closeness_permille
+                .clamp(CLOSENESS_PERMILLE.0, CLOSENESS_PERMILLE.1),
         }
     }
 
@@ -721,6 +819,8 @@ pub enum Event {
     /// For [`Watch::Fills`]: the bar reached one of the area's percentages
     /// ([`Tuning::marks`]), the percentage it reached.
     Reached(u8),
+    /// For [`Watch::Colour`]: the colour appeared in the region.
+    Appeared,
 }
 
 /// Turns a run of readings into [`Event`]s, one area's worth.
@@ -770,6 +870,50 @@ pub struct Detector {
     /// For [`Watch::Fills`]: the bar's state, in place of the comparisons
     /// above. `None` for every other choice.
     bar: Option<Bar>,
+    /// For [`Watch::Colour`]: what it looks for, in place of the comparisons
+    /// above. `None` for every other choice.
+    colour: Option<ColourWatch>,
+}
+
+/// [`Watch::Colour`]'s state. **The rule** (roadmap `1.61`'s match rules):
+/// the target fires once when its condition becomes true and re-arms only
+/// after a reading where it is false. The first reading after the area is
+/// made, or after the colour or its closeness changed, only says whether the
+/// colour is there: a colour already showing when the user placed the area
+/// has not *appeared*, as the first reading of *Notify when it changes* has
+/// not changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ColourWatch {
+    colour: [u8; 3],
+    closeness_permille: u16,
+    /// Whether the last reading showed the colour; `None` before the first.
+    showing: Option<bool>,
+}
+
+impl ColourWatch {
+    const fn new() -> Self {
+        Self {
+            colour: COLOUR_DEFAULT,
+            closeness_permille: CLOSENESS_PERMILLE_DEFAULT,
+            showing: None,
+        }
+    }
+
+    /// Takes the area's colour and closeness; a change to either starts the
+    /// rule again from the next reading.
+    fn tune(&mut self, tuning: Tuning) {
+        if (self.colour, self.closeness_permille) != (tuning.colour, tuning.closeness_permille) {
+            self.colour = tuning.colour;
+            self.closeness_permille = tuning.closeness_permille;
+            self.showing = None;
+        }
+    }
+
+    fn observe(&mut self, reading: &Fingerprint, share_permille: u16) -> Option<Event> {
+        let now = reading.shows_colour(self.colour, self.closeness_permille, share_permille);
+        let was = self.showing.replace(now);
+        (was == Some(false) && now).then_some(Event::Appeared)
+    }
 }
 
 impl Default for Detector {
@@ -809,6 +953,7 @@ impl Detector {
             share_permille: 0,
             clock: Duration::ZERO,
             bar: None,
+            colour: None,
         }
     }
 
@@ -820,6 +965,7 @@ impl Detector {
         Self {
             every_step: watch == Watch::Changes,
             bar: (watch == Watch::Fills).then(Bar::default),
+            colour: (watch == Watch::Colour).then(ColourWatch::new),
             ..Self::with_settle_time(watch.settle_time())
         }
     }
@@ -843,6 +989,9 @@ impl Detector {
         }
         if let Some(bar) = &mut self.bar {
             bar.tune(tuning);
+        }
+        if let Some(colour) = &mut self.colour {
+            colour.tune(tuning);
         }
     }
 
@@ -878,6 +1027,16 @@ impl Detector {
     /// reported.
     pub fn rebase_at(&mut self, reading: Fingerprint, at: Duration) {
         self.clock = at;
+        if let Some(colour) = &mut self.colour {
+            // Read as the first reading: whether the colour is there, and
+            // nothing reported.
+            colour.showing = Some(reading.shows_colour(
+                colour.colour,
+                colour.closeness_permille,
+                self.share_permille,
+            ));
+            return;
+        }
         if let Some(bar) = &mut self.bar {
             if reading.windowed {
                 // Learned from the next reading with no window over it, and
@@ -964,6 +1123,9 @@ impl Detector {
         self.clock = at;
         if let Some(bar) = &mut self.bar {
             return bar.observe(reading, at);
+        }
+        if let Some(colour) = &mut self.colour {
+            return colour.observe(&reading, self.share_permille);
         }
         for known in [&mut self.baseline, &mut self.still_from]
             .into_iter()
@@ -3877,8 +4039,12 @@ mod tuning_tests {
             settle_ms: u32::MAX,
             direction: super::Direction::BottomToTop,
             marks: [0, 1, 99, u8::MAX],
+            colour: [1, 2, 3],
+            closeness_permille: u16::MAX,
         }
         .clamped();
+        assert_eq!(wild.colour, [1, 2, 3]);
+        assert_eq!(wild.closeness_permille, super::CLOSENESS_PERMILLE.1);
         assert_eq!(wild.calm_ms, super::CALM_MS.1);
         assert_eq!(wild.gap_ms, super::GAP_MS_MAX);
         assert_eq!(wild.sample_ms, super::SAMPLE_MS_MAX);
@@ -5357,6 +5523,8 @@ mod real_bars {
                             columns: number(1),
                             rows: number(2),
                             cells,
+                            // The trace recorded brightness only: no colour.
+                            colours: Vec::new(),
                             hidden,
                             edge: (number(3), number(4)),
                             // The trace did not record the host's word on
@@ -6833,5 +7001,224 @@ mod real_bars {
                 "style {which}"
             );
         }
+    }
+}
+
+/// The colour target (roadmap `1.61`, the match rules of set-up pass 2):
+/// a colour appearing fires once, and fires again only after a reading
+/// without it.
+#[cfg(test)]
+mod colour_target {
+    use super::{CLOSENESS_PERMILLE, Detector, Event, Fingerprint, Tuning, Watch, leave_out};
+    use crate::bitmap::RgbaBitmap;
+    use crate::geometry::{Rect, Size};
+
+    const GREEN: [u8; 3] = [0, 200, 0];
+    const PAGE: [u8; 3] = [240, 240, 240];
+
+    /// A patch: the rectangle `x, y, w, h` and its colour.
+    type Patch = ((u32, u32, u32, u32), [u8; 3]);
+
+    /// A `width` by `height` bitmap of `page`, with `patch` painted on it.
+    fn bitmap((width, height): (u32, u32), page: [u8; 3], patch: Option<Patch>) -> RgbaBitmap {
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let colour = match patch {
+                    Some(((px, py, pw, ph), colour))
+                        if (px..px + pw).contains(&x) && (py..py + ph).contains(&y) =>
+                    {
+                        colour
+                    }
+                    _ => page,
+                };
+                pixels.extend_from_slice(&[colour[0], colour[1], colour[2], 255]);
+            }
+        }
+        RgbaBitmap::from_pixels(Size::new(width, height), pixels)
+            .unwrap_or_else(|| unreachable!("a well-formed bitmap"))
+    }
+
+    fn picture(size: (u32, u32), page: [u8; 3], patch: Option<Patch>) -> Fingerprint {
+        Fingerprint::of(&bitmap(size, page, patch))
+            .unwrap_or_else(|| unreachable!("a non-empty bitmap"))
+    }
+
+    fn colour_detector(tuning: Tuning) -> Detector {
+        let mut detector = Detector::for_watch(Watch::Colour);
+        detector.tune(Watch::Colour, tuning);
+        detector
+    }
+
+    fn green() -> Tuning {
+        Tuning {
+            colour: GREEN,
+            ..Tuning::default()
+        }
+    }
+
+    fn page() -> Fingerprint {
+        picture((64, 32), PAGE, None)
+    }
+
+    fn lit(colour: [u8; 3]) -> Fingerprint {
+        picture((64, 32), PAGE, Some(((8, 8, 8, 8), colour)))
+    }
+
+    /// A green patch appearing fires once; while it stays, nothing more; once
+    /// it is gone and back, once again.
+    #[test]
+    fn a_colour_appearing_fires_once_and_again_only_after_it_was_gone() {
+        let mut detector = colour_detector(green());
+        assert_eq!(
+            detector.observe(page()),
+            None,
+            "the first reading only arms"
+        );
+        assert_eq!(detector.observe(lit(GREEN)), Some(Event::Appeared));
+        assert_eq!(
+            detector.observe(lit(GREEN)),
+            None,
+            "a colour that stays notifies once"
+        );
+        assert_eq!(detector.observe(lit(GREEN)), None);
+        assert_eq!(detector.observe(page()), None, "going is not reported");
+        assert_eq!(
+            detector.observe(lit(GREEN)),
+            Some(Event::Appeared),
+            "re-armed by its absence"
+        );
+    }
+
+    /// A colour already there when the area was placed has not appeared.
+    #[test]
+    fn a_colour_showing_at_the_first_reading_is_not_reported() {
+        let mut detector = colour_detector(green());
+        assert_eq!(detector.observe(lit(GREEN)), None);
+        assert_eq!(detector.observe(lit(GREEN)), None);
+    }
+
+    /// Closeness: a near green counts at the default 10 %, a far one does not;
+    /// at the narrowest closeness only a nearly exact colour counts, and at
+    /// the widest every colour does.
+    #[test]
+    fn closeness_decides_how_near_a_colour_must_be() {
+        let near = picture((32, 32), PAGE, Some(((0, 0, 8, 8), [20, 190, 15])));
+        let far = picture((32, 32), PAGE, Some(((0, 0, 8, 8), [200, 40, 40])));
+        let default = Tuning::default().closeness_permille;
+        assert!(near.shows_colour(GREEN, default, 0));
+        assert!(!far.shows_colour(GREEN, default, 0));
+        assert!(
+            !near.shows_colour(GREEN, CLOSENESS_PERMILLE.0, 0),
+            "1 % is about 4 levels"
+        );
+        assert!(
+            far.shows_colour(GREEN, CLOSENESS_PERMILLE.1, 0),
+            "the whole distance matches all"
+        );
+    }
+
+    /// The tolerance is the share of the area that must show the colour.
+    #[test]
+    fn the_tolerance_is_the_share_that_must_show_the_colour() {
+        // 16 by 16 px of a 64 by 32 area: an eighth, 125 thousandths.
+        let eighth = picture((64, 32), PAGE, Some(((0, 0, 16, 16), GREEN)));
+        let closeness = Tuning::default().closeness_permille;
+        assert!(eighth.shows_colour(GREEN, closeness, 0));
+        assert!(eighth.shows_colour(GREEN, closeness, 125));
+        assert!(!eighth.shows_colour(GREEN, closeness, 126));
+        let mut detector = colour_detector(Tuning {
+            share_permille: 500,
+            ..green()
+        });
+        assert_eq!(detector.observe(page()), None);
+        assert_eq!(
+            detector.observe(eighth),
+            None,
+            "an eighth is under half the area"
+        );
+        let half = picture((64, 32), PAGE, Some(((0, 0, 32, 32), GREEN)));
+        assert_eq!(detector.observe(half), Some(Event::Appeared));
+    }
+
+    /// A new colour or closeness starts the rule again: a colour already
+    /// showing when the user picks it is not reported as appearing.
+    #[test]
+    fn a_new_colour_starts_again_without_a_report() {
+        let red = [220, 30, 30];
+        let mut detector = colour_detector(green());
+        assert_eq!(detector.observe(lit(red)), None);
+        assert_eq!(detector.observe(lit(red)), None);
+        detector.tune(
+            Watch::Colour,
+            Tuning {
+                colour: red,
+                ..Tuning::default()
+            },
+        );
+        assert_eq!(
+            detector.observe(lit(red)),
+            None,
+            "already there when picked"
+        );
+        assert_eq!(detector.observe(page()), None);
+        assert_eq!(detector.observe(lit(red)), Some(Event::Appeared));
+    }
+
+    /// A route switch re-anchors without a report: the colour already showing
+    /// then has not appeared.
+    #[test]
+    fn a_rebase_reads_as_a_first_reading() {
+        let mut detector = colour_detector(green());
+        assert_eq!(detector.observe(page()), None);
+        detector.rebase_at(lit(GREEN), std::time::Duration::from_secs(5));
+        assert_eq!(detector.observe(lit(GREEN)), None);
+        assert_eq!(detector.observe(page()), None);
+        assert_eq!(detector.observe(lit(GREEN)), Some(Event::Appeared));
+    }
+
+    /// Cells under one of UP-TAKE's own windows take no part: a card the
+    /// colour of the target over the area is not the colour appearing.
+    #[test]
+    fn hidden_cells_take_no_part() {
+        let painted = bitmap((64, 32), PAGE, Some(((0, 0, 16, 16), GREEN)));
+        let closeness = Tuning::default().closeness_permille;
+        let hidden = Fingerprint::of_hiding(&painted, &[Rect::new(0, 0, 16, 16)])
+            .unwrap_or_else(|| unreachable!("a non-empty bitmap"));
+        assert!(!hidden.shows_colour(GREEN, closeness, 0));
+        let seen = Fingerprint::of(&painted).unwrap_or_else(|| unreachable!("a non-empty bitmap"));
+        assert!(seen.shows_colour(GREEN, closeness, 0));
+    }
+
+    /// Why the host hides the area's own drawing in this mode rather than
+    /// painting it black: painted black, the border matches black.
+    #[test]
+    fn a_border_painted_black_would_match_black() {
+        let mut painted = bitmap((64, 32), PAGE, None);
+        leave_out(&mut painted, &[Rect::new(0, 0, 64, 4)]);
+        let print = Fingerprint::of(&painted).unwrap_or_else(|| unreachable!("a non-empty bitmap"));
+        assert!(print.shows_colour([0, 0, 0], Tuning::default().closeness_permille, 0));
+    }
+
+    /// The closeness is kept in its range, and only this mode notifies of a
+    /// colour appearing. (That an old saved tuning reads with this mode's
+    /// defaults is the host's test, which has `serde_json`.)
+    #[test]
+    fn tuning_clamps_closeness_and_only_this_mode_notifies_of_a_colour() {
+        let wide = Tuning {
+            closeness_permille: 5_000,
+            ..Tuning::default()
+        }
+        .clamped();
+        assert_eq!(wide.closeness_permille, CLOSENESS_PERMILLE.1);
+        let zero = Tuning {
+            closeness_permille: 0,
+            ..Tuning::default()
+        }
+        .clamped();
+        assert_eq!(zero.closeness_permille, CLOSENESS_PERMILLE.0);
+        assert!(Watch::Colour.notifies(Event::Appeared));
+        assert!(!Watch::Changes.notifies(Event::Appeared));
+        assert!(!Watch::Colour.notifies(Event::Changed));
     }
 }

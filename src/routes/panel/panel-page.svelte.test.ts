@@ -96,6 +96,8 @@ const WATCH = {
     settle_ms: 1_000,
     direction: 'left_to_right',
     marks: [0, 0, 0, 0],
+    colour: [0, 200, 0],
+    closeness_permille: 100,
   },
   kinds: ['default', 'screenshot', 'filter', 'upscale', 'ocr', 'watch'],
   ocr: null,
@@ -336,6 +338,55 @@ test('the bar mode shows its direction and its percentages', async () => {
     label.textContent?.includes('Also notify at'),
   );
   expect(labels).toHaveLength(2);
+});
+
+// Roadmap 1.61, the colour target (set-up pass 2's match rules): a colour
+// to pick and how close a cell must be, each sent in the area's tuning; the
+// tolerance slider says it is the share that must show the colour.
+test('the colour mode shows its colour, its closeness and its share', async () => {
+  render(Page);
+  await settle();
+  button('Notify when a colour appears').click();
+  expect(lastSet()).toEqual(['panel_set_watch', { watch: 'colour' }]);
+  replies.set('panel_view', { ...WATCH, watch: 'colour' });
+  handlers.get('panel://changed')?.();
+  await settle();
+  expect(document.body.textContent).toContain('How close');
+  expect(document.body.textContent).toContain('How much must show it');
+  expect(document.body.textContent).toContain('Any amount');
+  expect(document.body.textContent).not.toContain('How much must change');
+  const picker = document.querySelector<HTMLInputElement>(
+    'input[type="color"]',
+  );
+  if (!picker) throw new Error('no colour picker');
+  expect(picker.value).toBe('#00c800');
+  picker.value = '#ff8000';
+  picker.dispatchEvent(new Event('input', { bubbles: true }));
+  expect(lastSet()).toEqual([
+    'panel_set_tuning',
+    { tuning: { ...WATCH.tuning, colour: [255, 128, 0] } },
+  ]);
+  // The closeness slider comes first among the sliders.
+  const closeness = document.querySelector<HTMLInputElement>(
+    'input[type="range"]',
+  );
+  if (!closeness) throw new Error('no closeness slider');
+  // Positions count whole steps from 0 (the shared slider helpers), so
+  // position 25 is 25 %.
+  closeness.value = '25';
+  closeness.dispatchEvent(new Event('input', { bubbles: true }));
+  expect(lastSet()).toEqual([
+    'panel_set_tuning',
+    {
+      tuning: {
+        ...WATCH.tuning,
+        colour: [255, 128, 0],
+        closeness_permille: 250,
+      },
+    },
+  ]);
+  await settle();
+  expect(document.body.textContent).toContain('25%');
 });
 
 // Roadmap 1.74, the founder's wish of 2026-11-20: the direction can be found

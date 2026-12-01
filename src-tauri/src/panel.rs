@@ -818,6 +818,8 @@ mod tests {
                 "settle_ms",
                 "direction",
                 "marks",
+                "colour",
+                "closeness_permille",
             ],
         );
         assert_payload_coverage("panel.rs", include_str!("panel.rs"), &["PanelView"], &[]);

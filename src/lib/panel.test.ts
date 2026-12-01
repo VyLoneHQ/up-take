@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isPanelView, shownMarks } from './panel';
+import { fromHex, isPanelView, shownMarks, toHex } from './panel';
 import { toneOf } from './tones';
 
 describe('the area settings panel (roadmap 1.60)', () => {
@@ -18,6 +18,8 @@ describe('the area settings panel (roadmap 1.60)', () => {
       settle_ms: 1_000,
       direction: 'left_to_right',
       marks: [0, 0, 0, 0],
+      colour: [0, 200, 0],
+      closeness_permille: 100,
     },
     kinds: ['default', 'screenshot', 'watch'],
     ocr: null,
@@ -48,12 +50,18 @@ describe('the area settings panel (roadmap 1.60)', () => {
     expect(isPanelView({ ...watch, watch: 'off' })).toBe(false);
     // Roadmap 1.61: the bar mode, its direction and its percentages.
     expect(isPanelView({ ...watch, watch: 'fills' })).toBe(true);
+    // Roadmap 1.61: the colour mode, its colour and closeness.
+    expect(isPanelView({ ...watch, watch: 'colour' })).toBe(true);
     for (const tuning of [
       { ...watch.tuning, direction: 'sideways' },
       { ...watch.tuning, marks: [20, 50, 0] },
       { ...watch.tuning, marks: [20, 50, 0, 100] },
       { ...watch.tuning, marks: [20, -1, 0, 0] },
       { ...watch.tuning, marks: undefined },
+      { ...watch.tuning, colour: [0, 200] },
+      { ...watch.tuning, colour: [0, 256, 0] },
+      { ...watch.tuning, colour: undefined },
+      { ...watch.tuning, closeness_permille: -1 },
     ]) {
       expect(isPanelView({ ...watch, tuning }), JSON.stringify(tuning)).toBe(
         false,
@@ -201,5 +209,16 @@ describe("a bar's percentage sliders (roadmap 1.61)", () => {
     // A slot set while the one before it was turned off stays on screen,
     // so it can be turned off too.
     expect(shownMarks([0, 50, 0, 0])).toEqual([0, 1, 2]);
+  });
+});
+
+describe('the colour helpers (roadmap 1.61)', () => {
+  it('writes and reads #rrggbb', () => {
+    expect(toHex([0, 200, 0])).toBe('#00c800');
+    expect(toHex([255, 128, 0])).toBe('#ff8000');
+    expect(fromHex('#ff8000')).toEqual([255, 128, 0]);
+    expect(fromHex('#FF8000')).toEqual([255, 128, 0]);
+    expect(fromHex('ff8000')).toBeNull();
+    expect(fromHex('#ff80')).toBeNull();
   });
 });

@@ -155,6 +155,41 @@
       "de": "Jede Änderung",
       "de_from": "5dfb0553"
     },
+    "menu.watch.colour": {
+      "en": "Notify when a colour appears",
+      "de": "Melden, wenn eine Farbe erscheint",
+      "de_from": "37e5796b"
+    },
+    "notice.event.appeared": {
+      "en": "colour appeared",
+      "de": "Farbe erschienen",
+      "de_from": "6b497d4b"
+    },
+    "panel.watch.colour": {
+      "en": "Colour",
+      "de": "Farbe",
+      "de_from": "2ecca61d"
+    },
+    "panel.watch.closeness": {
+      "en": "How close",
+      "de": "Wie ähnlich",
+      "de_from": "8b3128ad"
+    },
+    "panel.watch.closeness.percent": {
+      "en": "{n}%",
+      "de": "{n} %",
+      "de_from": "592614a2"
+    },
+    "panel.watch.share.colour": {
+      "en": "How much must show it",
+      "de": "Wie viel sie zeigen muss",
+      "de_from": "a6af312d"
+    },
+    "panel.watch.share.colour.any": {
+      "en": "Any amount",
+      "de": "Beliebig wenig",
+      "de_from": "ebc3bd93"
+    },
     "panel.watch.share.percent": {
       "en": "{n}% of the area",
       "de": "{n} % der Fläche",
