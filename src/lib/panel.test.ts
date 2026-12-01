@@ -20,6 +20,8 @@ describe('the area settings panel (roadmap 1.60)', () => {
       marks: [0, 0, 0, 0],
       colour: [0, 200, 0],
       closeness_permille: 100,
+      similarity_permille: 950,
+      snapshot: 0,
     },
     kinds: ['default', 'screenshot', 'watch'],
     ocr: null,

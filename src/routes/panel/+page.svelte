@@ -27,6 +27,7 @@ import {
   SAMPLE_RANGE,
   SETTLE_RANGE,
   SHARE_RANGE,
+  SIMILARITY_RANGE,
   type SliderRange,
   shownMarks,
   stepOf,
@@ -189,6 +190,7 @@ const watchLabel: Record<PanelWatch, TextKey> = {
   settles: 'menu.watch.settles',
   fills: 'menu.watch.fills',
   colour: 'menu.watch.colour',
+  snapshot: 'menu.watch.snapshot',
 };
 
 const directionLabel: Record<PanelDirection, TextKey> = {
@@ -527,7 +529,50 @@ onMount(() => {
           />
         </label>
       {/if}
-      {#if view.watch !== 'fills'}
+      {#if view.watch === 'snapshot'}
+        {@const a = slider(SIMILARITY_RANGE, tuning.similarity_permille)}
+        <label class="field">
+          <span class="label"
+            >{text(language, 'panel.watch.similarity')}
+            <span class="value"
+              >{fill(language, 'panel.watch.share.percent', {
+                n: number(tuning.similarity_permille / 10),
+              })}</span
+            ></span
+          >
+          <input
+            type="range"
+            min={a.min}
+            max={a.max}
+            step={a.step}
+            value={a.value}
+            style:--at={a.at}
+            onpointerdown={followCtrl}
+            onpointermove={followCtrl}
+            onkeydown={followCtrl}
+            onkeyup={followCtrl}
+            oninput={(event) =>
+              setTuning({
+                similarity_permille: fromPosition(
+                  SIMILARITY_RANGE,
+                  Number(event.currentTarget.value),
+                ),
+              })}
+            onchange={done}
+          />
+        </label>
+        <div class="field">
+          <button
+            type="button"
+            class="hold"
+            onclick={() => {
+              setTuning({ snapshot: tuning.snapshot + 1 });
+              done();
+            }}>{text(language, 'panel.watch.snapshot.take')}</button
+          >
+        </div>
+      {/if}
+      {#if view.watch !== 'fills' && view.watch !== 'snapshot'}
       <label class="field">
         <span class="label"
           >{text(

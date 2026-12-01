@@ -1107,7 +1107,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                 // `1.61`). Every other choice compares it black, as before.
                 // The colour mode likewise: a black border would read as a
                 // black colour appearing.
-                if matches!(target.watch, Watch::Fills | Watch::Colour) {
+                if matches!(target.watch, Watch::Fills | Watch::Colour | Watch::Snapshot) {
                     hidden.extend(own);
                 } else {
                     leave_out(&mut captured.bitmap, &own);
@@ -1238,6 +1238,7 @@ fn card_moment(event: Event) -> (String, String) {
             crate::strings::fill(Text::NoticeReached, &[("n", &percent.to_string())]),
         ),
         Event::Appeared => ("appeared".into(), text(Text::NoticeAppeared).into()),
+        Event::Matched => ("matched".into(), text(Text::NoticeMatched).into()),
     }
 }
 
@@ -2446,6 +2447,14 @@ mod tests {
                 closeness_permille: 250,
                 ..Tuning::default()
             };
+            let snapshot = Tuning {
+                similarity_permille: 800,
+                snapshot: 3,
+                ..Tuning::default()
+            };
+            let json = serde_json::to_string(&(Watch::Snapshot, snapshot)).unwrap_or_default();
+            let back: Result<(Watch, Tuning), _> = serde_json::from_str(&json);
+            assert_eq!(back.ok(), Some((Watch::Snapshot, snapshot)));
             let json = serde_json::to_string(&(Watch::Colour, colour)).unwrap_or_default();
             assert!(json.contains(r#""colour""#), "{json}");
             let back: Result<(Watch, Tuning), _> = serde_json::from_str(&json);

@@ -6,7 +6,12 @@
  */
 
 /** What a watch area tells the user about. */
-export type PanelWatch = 'changes' | 'settles' | 'fills' | 'colour';
+export type PanelWatch =
+  | 'changes'
+  | 'settles'
+  | 'fills'
+  | 'colour'
+  | 'snapshot';
 
 /** The watch choices, in the order the panel shows them (the menu's). */
 export const WATCHES: readonly PanelWatch[] = [
@@ -14,6 +19,7 @@ export const WATCHES: readonly PanelWatch[] = [
   'settles',
   'fills',
   'colour',
+  'snapshot',
 ];
 
 /** Which end a bar fills from, for "fills" (roadmap 1.61). */
@@ -67,6 +73,11 @@ export interface PanelTuning {
   /** For "colour": how close a cell must be, in thousandths of the largest
    * distance, 10 to 1000 (Rust's `CLOSENESS_PERMILLE`). */
   closeness_permille: number;
+  /** For "snapshot": how much of the area must look as it did, in
+   * thousandths, 10 to 1000 (Rust's `SIMILARITY_PERMILLE`). */
+  similarity_permille: number;
+  /** For "snapshot": which snapshot; counting it up asks for a new one. */
+  snapshot: number;
 }
 
 /** The minimum gaps the panel offers, in ms: none, 0.1 s, 1 s, 10 s, 1 min. */
@@ -140,6 +151,15 @@ export const MARK_RANGE: SliderRange = { min: 0, max: 99, step: 1 };
  * largest distance: 1 % on the left to the whole distance on the right, 1 %
  * a step (Rust's `CLOSENESS_PERMILLE`). */
 export const CLOSENESS_RANGE: SliderRange = { min: 10, max: 1_000, step: 10 };
+
+/** The similarity slider, for "snapshot" (roadmap 1.61), in thousandths of
+ * the area: 1 % on the left to all of it on the right, 1 % a step (Rust's
+ * `SIMILARITY_PERMILLE`). */
+export const SIMILARITY_RANGE: SliderRange = {
+  min: 10,
+  max: 1_000,
+  step: 10,
+};
 
 /** `#rrggbb` for a colour as Rust sends it. */
 export function toHex(colour: readonly number[]): string {
@@ -238,7 +258,9 @@ export function isPanelTuning(value: unknown): value is PanelTuning {
     Array.isArray(tuning.colour) &&
     tuning.colour.length === 3 &&
     tuning.colour.every((channel) => isCount(channel) && channel <= 255) &&
-    isCount(tuning.closeness_permille)
+    isCount(tuning.closeness_permille) &&
+    isCount(tuning.similarity_permille) &&
+    isCount(tuning.snapshot)
   );
 }
 

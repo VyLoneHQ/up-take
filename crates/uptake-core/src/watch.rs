@@ -78,6 +78,16 @@ pub enum Watch {
     /// reading in which the colour is not there, so a colour that stays
     /// notifies once. See [`Detector`]'s colour rule.
     Colour,
+    /// Notify when the region looks like a snapshot again (roadmap `1.61`,
+    /// the founder's decision of 2026-12-01): the reference is the area's
+    /// own greyscale reading at a quarter of its size, never a screenshot,
+    /// taken from the first reading after the area is set to this choice or
+    /// after the user asks for a new one ([`Tuning::snapshot`]). The area
+    /// notifies once when the share of cells within [`CELL_DELTA`] of the
+    /// reference reaches [`Tuning::similarity_permille`], and again only after
+    /// a reading below it. The reference is held in memory; keeping it in a
+    /// saved layout is roadmap `1.37`'s.
+    Snapshot,
 }
 
 impl Watch {
@@ -86,7 +96,7 @@ impl Watch {
     #[must_use]
     pub const fn settle_readings(self) -> u32 {
         match self {
-            Self::Changes | Self::Colour => REARM_READINGS,
+            Self::Changes | Self::Colour | Self::Snapshot => REARM_READINGS,
             Self::Settles | Self::Fills => SETTLE_READINGS,
         }
     }
@@ -100,7 +110,7 @@ impl Watch {
     #[must_use]
     pub fn settle_time(self) -> Duration {
         match self {
-            Self::Changes | Self::Colour => REARM_TIME,
+            Self::Changes | Self::Colour | Self::Snapshot => REARM_TIME,
             _ => READING_STEP * self.settle_readings(),
         }
     }
@@ -114,6 +124,7 @@ impl Watch {
                 | (Self::Settles, Event::Settled)
                 | (Self::Fills, Event::Filled | Event::Reached(_))
                 | (Self::Colour, Event::Appeared)
+                | (Self::Snapshot, Event::Matched)
         )
     }
 }
@@ -515,6 +526,38 @@ impl Fingerprint {
         matched > 0 && matched * 1000 >= known * u64::from(share_permille.min(SHARE_PERMILLE_MAX))
     }
 
+    /// How much of the region looks as it did in `reference`, for
+    /// [`Watch::Snapshot`]: the share, in thousandths of the pixels in the
+    /// cells both know, of cells whose brightness is within [`CELL_DELTA`] of
+    /// the reference's. `None` when the grids differ (the area was resized)
+    /// or no cell is known to both.
+    #[must_use]
+    pub fn alike_permille(&self, reference: &Self) -> Option<u16> {
+        if (self.columns, self.rows, self.edge)
+            != (reference.columns, reference.rows, reference.edge)
+        {
+            return None;
+        }
+        let (mut known, mut alike) = (0_u64, 0_u64);
+        for (at, ((&a, &b), (&a_hidden, &b_hidden))) in self
+            .cells
+            .iter()
+            .zip(&reference.cells)
+            .zip(self.hidden.iter().zip(&reference.hidden))
+            .enumerate()
+        {
+            if a_hidden || b_hidden {
+                continue;
+            }
+            let weight = self.weight(at);
+            known += weight;
+            if a.abs_diff(b) <= CELL_DELTA {
+                alike += weight;
+            }
+        }
+        (known > 0).then(|| u16::try_from(alike * 1000 / known).unwrap_or(1000))
+    }
+
     /// How many cells across and down.
     #[must_use]
     pub const fn grid(&self) -> (u32, u32) {
@@ -637,6 +680,13 @@ pub struct Tuning {
     /// [`Self::colour`] to count, in thousandths of the largest possible
     /// distance (black to white), [`CLOSENESS_PERMILLE`]'s range.
     pub closeness_permille: u16,
+    /// For [`Watch::Snapshot`]: how much of the area must look as it did in
+    /// the snapshot, in thousandths, [`SIMILARITY_PERMILLE`]'s range.
+    pub similarity_permille: u16,
+    /// For [`Watch::Snapshot`]: which snapshot this is. The page counts it up
+    /// to ask for a new one, which is taken from the next reading; the
+    /// number means nothing else.
+    pub snapshot: u32,
 }
 
 /// Which end a progress bar fills from, for [`Watch::Fills`].
@@ -682,9 +732,19 @@ impl Default for Tuning {
             marks: [0; MARKS],
             colour: COLOUR_DEFAULT,
             closeness_permille: CLOSENESS_PERMILLE_DEFAULT,
+            similarity_permille: SIMILARITY_PERMILLE_DEFAULT,
+            snapshot: 0,
         }
     }
 }
+
+/// [`Tuning::similarity_permille`]'s range: 1 % to the whole area, by the
+/// slider rule, as [`CLOSENESS_PERMILLE`].
+pub const SIMILARITY_PERMILLE: (u16, u16) = (10, 1_000);
+
+/// [`Tuning::similarity_permille`]'s first value: 95 % of the area looks as
+/// it did, so a caret or a clock in a corner does not keep it from matching.
+pub const SIMILARITY_PERMILLE_DEFAULT: u16 = 950;
 
 /// [`Tuning::colour`]'s first value: a plain green, the colour a finished
 /// job most often shows. The user picks their own.
@@ -739,6 +799,10 @@ impl Tuning {
             closeness_permille: self
                 .closeness_permille
                 .clamp(CLOSENESS_PERMILLE.0, CLOSENESS_PERMILLE.1),
+            similarity_permille: self
+                .similarity_permille
+                .clamp(SIMILARITY_PERMILLE.0, SIMILARITY_PERMILLE.1),
+            snapshot: self.snapshot,
         }
     }
 
@@ -821,6 +885,8 @@ pub enum Event {
     Reached(u8),
     /// For [`Watch::Colour`]: the colour appeared in the region.
     Appeared,
+    /// For [`Watch::Snapshot`]: the region looks like its snapshot again.
+    Matched,
 }
 
 /// Turns a run of readings into [`Event`]s, one area's worth.
@@ -873,6 +939,72 @@ pub struct Detector {
     /// For [`Watch::Colour`]: what it looks for, in place of the comparisons
     /// above. `None` for every other choice.
     colour: Option<ColourWatch>,
+    /// For [`Watch::Snapshot`]: its reference, in place of the comparisons
+    /// above. `None` for every other choice.
+    snapshot: Option<SnapshotWatch>,
+}
+
+/// [`Watch::Snapshot`]'s state, under the same rule as [`ColourWatch`]: it
+/// fires once when the region comes to look like its reference, and re-arms
+/// only after a reading that does not. The reading the reference is taken
+/// from only arms, since the region looks like itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SnapshotWatch {
+    /// The snapshot: brightness only (the founder's decision: a greyscale
+    /// picture at a quarter of the area's size), `None` until taken.
+    reference: Option<Fingerprint>,
+    similarity_permille: u16,
+    /// Which snapshot the area asked for ([`Tuning::snapshot`]).
+    taken: u32,
+    showing: Option<bool>,
+}
+
+impl SnapshotWatch {
+    const fn new() -> Self {
+        Self {
+            reference: None,
+            similarity_permille: SIMILARITY_PERMILLE_DEFAULT,
+            taken: 0,
+            showing: None,
+        }
+    }
+
+    /// Takes the area's similarity and snapshot number: a new number drops
+    /// the reference, to be taken again from the next reading, and a new
+    /// similarity starts the rule again without a report.
+    fn tune(&mut self, tuning: Tuning) {
+        if self.taken != tuning.snapshot {
+            self.taken = tuning.snapshot;
+            self.reference = None;
+            self.showing = None;
+        }
+        if self.similarity_permille != tuning.similarity_permille {
+            self.similarity_permille = tuning.similarity_permille;
+            self.showing = None;
+        }
+    }
+
+    fn observe(&mut self, reading: &Fingerprint) -> Option<Event> {
+        let alike = self
+            .reference
+            .as_ref()
+            .and_then(|reference| reading.alike_permille(reference));
+        let Some(alike) = alike else {
+            // No reference yet, or the area was resized so the old one no
+            // longer fits: this reading is the snapshot. A reading with one
+            // of UP-TAKE's own windows over the area is not taken.
+            if !reading.windowed {
+                let mut reference = reading.clone();
+                reference.colours.clear();
+                self.reference = Some(reference);
+                self.showing = Some(true);
+            }
+            return None;
+        };
+        let now = alike >= self.similarity_permille;
+        let was = self.showing.replace(now);
+        (was == Some(false) && now).then_some(Event::Matched)
+    }
 }
 
 /// [`Watch::Colour`]'s state. **The rule** (roadmap `1.61`'s match rules):
@@ -954,6 +1086,7 @@ impl Detector {
             clock: Duration::ZERO,
             bar: None,
             colour: None,
+            snapshot: None,
         }
     }
 
@@ -966,6 +1099,7 @@ impl Detector {
             every_step: watch == Watch::Changes,
             bar: (watch == Watch::Fills).then(Bar::default),
             colour: (watch == Watch::Colour).then(ColourWatch::new),
+            snapshot: (watch == Watch::Snapshot).then(SnapshotWatch::new),
             ..Self::with_settle_time(watch.settle_time())
         }
     }
@@ -992,6 +1126,9 @@ impl Detector {
         }
         if let Some(colour) = &mut self.colour {
             colour.tune(tuning);
+        }
+        if let Some(snapshot) = &mut self.snapshot {
+            snapshot.tune(tuning);
         }
     }
 
@@ -1035,6 +1172,18 @@ impl Detector {
                 colour.closeness_permille,
                 self.share_permille,
             ));
+            return;
+        }
+        if let Some(snapshot) = &mut self.snapshot {
+            // The reference is kept: the route reads the same cells. Whether
+            // the region looks like it is read as at a first reading.
+            if let Some(alike) = snapshot
+                .reference
+                .as_ref()
+                .and_then(|reference| reading.alike_permille(reference))
+            {
+                snapshot.showing = Some(alike >= snapshot.similarity_permille);
+            }
             return;
         }
         if let Some(bar) = &mut self.bar {
@@ -1126,6 +1275,9 @@ impl Detector {
         }
         if let Some(colour) = &mut self.colour {
             return colour.observe(&reading, self.share_permille);
+        }
+        if let Some(snapshot) = &mut self.snapshot {
+            return snapshot.observe(&reading);
         }
         for known in [&mut self.baseline, &mut self.still_from]
             .into_iter()
@@ -4041,10 +4193,14 @@ mod tuning_tests {
             marks: [0, 1, 99, u8::MAX],
             colour: [1, 2, 3],
             closeness_permille: u16::MAX,
+            similarity_permille: u16::MAX,
+            snapshot: 7,
         }
         .clamped();
         assert_eq!(wild.colour, [1, 2, 3]);
         assert_eq!(wild.closeness_permille, super::CLOSENESS_PERMILLE.1);
+        assert_eq!(wild.similarity_permille, super::SIMILARITY_PERMILLE.1);
+        assert_eq!(wild.snapshot, 7);
         assert_eq!(wild.calm_ms, super::CALM_MS.1);
         assert_eq!(wild.gap_ms, super::GAP_MS_MAX);
         assert_eq!(wild.sample_ms, super::SAMPLE_MS_MAX);
@@ -7220,5 +7376,181 @@ mod colour_target {
         assert!(Watch::Colour.notifies(Event::Appeared));
         assert!(!Watch::Changes.notifies(Event::Appeared));
         assert!(!Watch::Colour.notifies(Event::Changed));
+    }
+}
+
+/// The snapshot target (roadmap `1.61`, the founder's decision of
+/// 2026-12-01): the first reading is the reference, and the area notifies
+/// once when the region comes to look like it again.
+#[cfg(test)]
+mod snapshot_target {
+    use super::{CELL_DELTA, Detector, Event, Fingerprint, SIMILARITY_PERMILLE, Tuning, Watch};
+    use crate::bitmap::RgbaBitmap;
+    use crate::geometry::{Rect, Size};
+
+    /// A 64 by 32 grey picture of `level`, with the left `covered` columns
+    /// painted `patch`.
+    fn picture(level: u8, covered: u32, patch: u8) -> Fingerprint {
+        Fingerprint::of(&bitmap(level, covered, patch))
+            .unwrap_or_else(|| unreachable!("a non-empty bitmap"))
+    }
+
+    fn bitmap(level: u8, covered: u32, patch: u8) -> RgbaBitmap {
+        let mut pixels = Vec::with_capacity(64 * 32 * 4);
+        for _y in 0..32_u32 {
+            for x in 0..64_u32 {
+                let value = if x < covered { patch } else { level };
+                pixels.extend_from_slice(&[value, value, value, 255]);
+            }
+        }
+        RgbaBitmap::from_pixels(Size::new(64, 32), pixels)
+            .unwrap_or_else(|| unreachable!("a well-formed bitmap"))
+    }
+
+    fn snapshot_detector(tuning: Tuning) -> Detector {
+        let mut detector = Detector::for_watch(Watch::Snapshot);
+        detector.tune(Watch::Snapshot, tuning);
+        detector
+    }
+
+    /// The reference is taken from the first reading, which only arms; the
+    /// region changing away is not reported, and its coming back is, once.
+    #[test]
+    fn looking_like_the_snapshot_again_fires_once() {
+        let mut detector = snapshot_detector(Tuning::default());
+        assert_eq!(
+            detector.observe(picture(200, 0, 0)),
+            None,
+            "the snapshot is taken"
+        );
+        assert_eq!(
+            detector.observe(picture(200, 0, 0)),
+            None,
+            "it looks like itself"
+        );
+        assert_eq!(
+            detector.observe(picture(200, 64, 40)),
+            None,
+            "going away is not reported"
+        );
+        assert_eq!(detector.observe(picture(200, 0, 0)), Some(Event::Matched));
+        assert_eq!(
+            detector.observe(picture(200, 0, 0)),
+            None,
+            "staying notifies once"
+        );
+        assert_eq!(detector.observe(picture(200, 32, 40)), None);
+        assert_eq!(
+            detector.observe(picture(200, 0, 0)),
+            Some(Event::Matched),
+            "re-armed"
+        );
+    }
+
+    /// The similarity is the share that must look as it did: at 95 %, a
+    /// region with a sixteenth changed still matches, one with half changed
+    /// does not.
+    #[test]
+    fn the_similarity_is_the_share_that_must_look_as_it_did() {
+        let reference = picture(200, 0, 0);
+        assert_eq!(picture(200, 4, 40).alike_permille(&reference), Some(937));
+        assert_eq!(picture(200, 32, 40).alike_permille(&reference), Some(500));
+        assert_eq!(
+            picture(200 + CELL_DELTA, 0, 0).alike_permille(&reference),
+            Some(1000),
+            "within the change step counts as alike"
+        );
+        let mut detector = snapshot_detector(Tuning {
+            similarity_permille: 900,
+            ..Tuning::default()
+        });
+        assert_eq!(detector.observe(picture(200, 0, 0)), None);
+        assert_eq!(detector.observe(picture(200, 32, 40)), None);
+        assert_eq!(
+            detector.observe(picture(200, 4, 40)),
+            Some(Event::Matched),
+            "a sixteenth changed is still 90 % alike"
+        );
+    }
+
+    /// Asking for a new snapshot takes it from the next reading, without a
+    /// report; the old reference no longer counts.
+    #[test]
+    fn a_new_snapshot_is_taken_from_the_next_reading() {
+        let mut detector = snapshot_detector(Tuning::default());
+        assert_eq!(detector.observe(picture(200, 0, 0)), None);
+        detector.tune(
+            Watch::Snapshot,
+            Tuning {
+                snapshot: 1,
+                ..Tuning::default()
+            },
+        );
+        assert_eq!(
+            detector.observe(picture(60, 0, 0)),
+            None,
+            "the new snapshot"
+        );
+        assert_eq!(
+            detector.observe(picture(200, 0, 0)),
+            None,
+            "the old one no longer counts"
+        );
+        assert_eq!(detector.observe(picture(60, 0, 0)), Some(Event::Matched));
+    }
+
+    /// A resized area cannot be compared with its old snapshot: the reading
+    /// after the resize is the new one, without a report.
+    #[test]
+    fn a_resized_area_takes_its_snapshot_again() {
+        let mut detector = snapshot_detector(Tuning::default());
+        assert_eq!(detector.observe(picture(200, 0, 0)), None);
+        let small = {
+            let pixels = [90, 90, 90, 255].repeat(32 * 32);
+            let bitmap = RgbaBitmap::from_pixels(Size::new(32, 32), pixels)
+                .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
+            Fingerprint::of(&bitmap).unwrap_or_else(|| unreachable!("a non-empty bitmap"))
+        };
+        assert_eq!(detector.observe(small.clone()), None, "taken again");
+        assert_eq!(detector.observe(small), None);
+    }
+
+    /// A reading with one of UP-TAKE's own windows over the area is never
+    /// taken as the snapshot; the next clear one is.
+    #[test]
+    fn a_reading_under_an_own_window_is_not_the_snapshot() {
+        let mut detector = snapshot_detector(Tuning::default());
+        let carded = Fingerprint::of_hiding(&bitmap(30, 0, 0), &[Rect::new(0, 0, 8, 8)])
+            .unwrap_or_else(|| unreachable!("a non-empty bitmap"))
+            .under_own_window(true);
+        assert_eq!(detector.observe(carded), None);
+        assert_eq!(
+            detector.observe(picture(200, 0, 0)),
+            None,
+            "this one is taken"
+        );
+        assert_eq!(detector.observe(picture(30, 0, 0)), None);
+        assert_eq!(detector.observe(picture(200, 0, 0)), Some(Event::Matched));
+    }
+
+    /// The similarity is kept in its range, and only this mode notifies of a
+    /// match.
+    #[test]
+    fn similarity_is_clamped_and_only_this_mode_notifies_of_a_match() {
+        let low = Tuning {
+            similarity_permille: 0,
+            ..Tuning::default()
+        }
+        .clamped();
+        assert_eq!(low.similarity_permille, SIMILARITY_PERMILLE.0);
+        let high = Tuning {
+            similarity_permille: u16::MAX,
+            ..Tuning::default()
+        }
+        .clamped();
+        assert_eq!(high.similarity_permille, SIMILARITY_PERMILLE.1);
+        assert!(Watch::Snapshot.notifies(Event::Matched));
+        assert!(!Watch::Colour.notifies(Event::Matched));
+        assert!(!Watch::Snapshot.notifies(Event::Changed));
     }
 }
