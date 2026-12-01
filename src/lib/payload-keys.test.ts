@@ -107,6 +107,10 @@ const RENAMED: Record<string, string> = {
  */
 const PAIRS_EXEMPT: Record<string, string> = {
   // --- not payloads, from the modules the glob above now reaches ----------
+  Look:
+    'notice.ts. The look a card page draws its stack in (roadmap 1.72), read ' +
+    'on this side from the theme and size of the NoticePayload that arrived; ' +
+    'nothing sends it.',
   Section:
     'settings-model.ts. A group of settings rows with a label, built on this ' +
     'side from the settings and facts that DID arrive; nothing sends it.',

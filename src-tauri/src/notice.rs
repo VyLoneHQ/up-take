@@ -81,6 +81,13 @@ pub struct NoticePayload {
     /// The type's colour in the legend (`#lib/tones`): `watch`, `filter`,
     /// `upscale`, `text` or `accent`. The card is drawn in it.
     pub tone: &'static str,
+    /// The cards' theme by the setting: `system`, `light` or `dark`
+    /// (roadmap `1.72`).
+    pub theme: &'static str,
+    /// The cards' size by the setting: `small`, `normal` or `large`.
+    pub size: &'static str,
+    /// How long the card stays after its last event, in ms, by the setting.
+    pub linger_ms: u32,
 }
 
 /// What an area raises: everything a card needs, from whichever area type.
@@ -131,11 +138,19 @@ pub fn kind_of(area: u64, moment: &str) -> String {
     format!("{area}:{moment}")
 }
 
-/// Where the window goes for a stack `height_logical` tall: centred across
-/// `monitor`, [`TOP_MARGIN`] below its top edge, sized for its scale. Physical
-/// pixels, as `(x, y, width, height)`. The height is clamped to the monitor.
+/// Where the window goes for a stack `height_logical` tall, at the anchor
+/// the settings name (roadmap `1.72`): along an edge it keeps [`TOP_MARGIN`]
+/// from it, centred it is centred; a stack at the bottom grows upwards. Sized
+/// for the monitor's scale and the cards' size. Physical pixels, as `(x, y,
+/// width, height)`. The width and height are clamped to the monitor.
 #[must_use]
-pub fn placement(monitor: &Monitor, height_logical: f64) -> (i32, i32, u32, u32) {
+pub fn placement(
+    monitor: &Monitor,
+    height_logical: f64,
+    (up_down, across): (crate::settings::NoticeUpDown, crate::settings::NoticeAcross),
+    size: crate::settings::NoticeSize,
+) -> (i32, i32, u32, u32) {
+    use crate::settings::{NoticeAcross, NoticeUpDown};
     let scale = if monitor.scale_factor > 0.0 {
         monitor.scale_factor
     } else {
@@ -143,14 +158,32 @@ pub fn placement(monitor: &Monitor, height_logical: f64) -> (i32, i32, u32, u32)
     };
     let bounds = monitor.bounds;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let width = ((WIDTH * scale).round() as u32).min(bounds.size.width.max(1));
+    let width = ((WIDTH * size.factor() * scale).round() as u32).min(bounds.size.width.max(1));
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let height = ((height_logical.max(0.0) * scale).round() as u32).min(bounds.size.height);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let margin = (TOP_MARGIN * scale).round() as u32;
+    // Room left over on each axis, and the margin kept only where it fits.
+    let spare_x = bounds.size.width - width;
+    let spare_y = bounds.size.height - height;
+    let edge = |spare: u32| margin.min(spare);
+    let x = match across {
+        NoticeAcross::Left => edge(spare_x),
+        NoticeAcross::Centre => spare_x / 2,
+        NoticeAcross::Right => spare_x - edge(spare_x),
+    };
+    let y = match up_down {
+        NoticeUpDown::Top => edge(spare_y),
+        NoticeUpDown::Middle => spare_y / 2,
+        NoticeUpDown::Bottom => spare_y - edge(spare_y),
+    };
     #[allow(clippy::cast_possible_wrap)]
-    let x = bounds.origin.x + ((bounds.size.width - width) / 2) as i32;
-    #[allow(clippy::cast_possible_truncation)]
-    let y = bounds.origin.y + (TOP_MARGIN * scale).round() as i32;
-    (x, y, width, height)
+    (
+        bounds.origin.x + x as i32,
+        bounds.origin.y + y as i32,
+        width,
+        height,
+    )
 }
 
 /// The monitor a card for an area at `bounds` goes on, by the setting: the
@@ -194,12 +227,16 @@ pub fn monitor_for(bounds: Rect, monitors: &[Monitor]) -> Option<Monitor> {
 /// The card for what an area raised.
 #[must_use]
 pub fn payload_of(raised: Raised) -> NoticePayload {
+    let settings = crate::settings::current();
     NoticePayload {
         kind: kind_of(raised.area, &raised.moment),
         name: raised.name,
         area_type: raised.area_type.to_string(),
         event: raised.event,
         tone: raised.tone,
+        theme: settings.notice_theme.name(),
+        size: settings.notice_size.name(),
+        linger_ms: u32::from(settings.notice_seconds) * 1000,
     }
 }
 
@@ -275,7 +312,13 @@ fn wake_page(app: &AppHandle, label: &str, monitor: &Monitor) -> Result<(), Stri
 /// Sizes and places `window` for a stack `height` logical pixels tall, shows
 /// it without focus, or hides it at zero.
 fn place(window: &tauri::WebviewWindow, monitor: &Monitor, height: f64) -> Result<(), String> {
-    let (x, y, width, physical_height) = placement(monitor, height);
+    let settings = crate::settings::current();
+    let (x, y, width, physical_height) = placement(
+        monitor,
+        height,
+        (settings.notice_up_down, settings.notice_across),
+        settings.notice_size,
+    );
     if physical_height == 0 {
         return hide_shown(window);
     }
@@ -610,6 +653,7 @@ mod tests {
         LABEL_PREFIX, NoticePayload, QUEUE_LIMIT, kind_of, label_for, monitor_for, placement,
     };
     use crate::payload_keys::{assert_keys, assert_payload_coverage};
+    use crate::settings::{NoticeAcross, NoticeSize, NoticeUpDown};
     use uptake_core::geometry::{Monitor, Rect};
 
     fn monitor(x: i32, y: i32, width: u32, height: u32, scale: f64) -> Monitor {
@@ -627,8 +671,20 @@ mod tests {
                 area_type: "Watch area".to_string(),
                 event: "changed".to_string(),
                 tone: "watch",
+                theme: "system",
+                size: "normal",
+                linger_ms: 6000,
             },
-            &["kind", "name", "area_type", "event", "tone"],
+            &[
+                "kind",
+                "name",
+                "area_type",
+                "event",
+                "tone",
+                "theme",
+                "size",
+                "linger_ms",
+            ],
         );
         assert_payload_coverage(
             "notice.rs",
@@ -709,25 +765,89 @@ mod tests {
         assert_ne!(kind_of(3, "changed"), kind_of(3, "settled"));
     }
 
+    /// The default anchor, top centre (`ADR-0054` decision 2).
+    const TOP_CENTRE: (NoticeUpDown, NoticeAcross) = (NoticeUpDown::Top, NoticeAcross::Centre);
+
     /// `ADR-0054` decision 2: top centre of the monitor, sized for its scale.
     #[test]
     fn the_stack_sits_at_the_top_centre_of_its_monitor() {
+        let normal = NoticeSize::Normal;
         assert_eq!(
-            placement(&monitor(0, 0, 1920, 1080, 1.0), 100.0),
+            placement(&monitor(0, 0, 1920, 1080, 1.0), 100.0, TOP_CENTRE, normal),
             (764, 12, 392, 100)
         );
         // A monitor left of the primary, at 150 %.
         assert_eq!(
-            placement(&monitor(-2560, 0, 2560, 1440, 1.5), 100.0),
+            placement(
+                &monitor(-2560, 0, 2560, 1440, 1.5),
+                100.0,
+                TOP_CENTRE,
+                normal
+            ),
             (-2560 + (2560 - 588) / 2, 18, 588, 150)
         );
-        // Narrower than the stack, and a stack taller than the monitor.
+        // Narrower than the stack, and a stack taller than the monitor: it
+        // fills the monitor and stays on it (until roadmap 1.72 it kept its
+        // 12 px from the top and ran 12 px past the bottom).
         assert_eq!(
-            placement(&monitor(100, 0, 300, 400, 1.0), 900.0),
-            (100, 12, 300, 400)
+            placement(&monitor(100, 0, 300, 400, 1.0), 900.0, TOP_CENTRE, normal),
+            (100, 0, 300, 400)
         );
         // Zero hides.
-        assert_eq!(placement(&monitor(0, 0, 1920, 1080, 1.0), 0.0).3, 0);
+        assert_eq!(
+            placement(&monitor(0, 0, 1920, 1080, 1.0), 0.0, TOP_CENTRE, normal).3,
+            0
+        );
+    }
+
+    /// Roadmap `1.72`, the founder's choice of 2026-11-24: nine anchors, the
+    /// corners, the edge centres and the centre, each 12 px (scaled) from the
+    /// edges it is on; a stack at the bottom grows upwards from it.
+    #[test]
+    fn the_stack_sits_at_each_of_the_nine_anchors() {
+        let screen = monitor(100, 50, 1920, 1080, 1.0);
+        let at = |up_down, across| placement(&screen, 100.0, (up_down, across), NoticeSize::Normal);
+        let (left, centre, right) = (100 + 12, 100 + (1920 - 392) / 2, 100 + 1920 - 392 - 12);
+        let (top, middle, bottom) = (50 + 12, 50 + (1080 - 100) / 2, 50 + 1080 - 100 - 12);
+        for (up_down, y) in [
+            (NoticeUpDown::Top, top),
+            (NoticeUpDown::Middle, middle),
+            (NoticeUpDown::Bottom, bottom),
+        ] {
+            for (across, x) in [
+                (NoticeAcross::Left, left),
+                (NoticeAcross::Centre, centre),
+                (NoticeAcross::Right, right),
+            ] {
+                assert_eq!(
+                    at(up_down, across),
+                    (x, y, 392, 100),
+                    "{up_down:?} {across:?}"
+                );
+            }
+        }
+        // A taller stack at the bottom keeps its bottom edge and grows up.
+        assert_eq!(
+            placement(
+                &screen,
+                300.0,
+                (NoticeUpDown::Bottom, NoticeAcross::Right),
+                NoticeSize::Normal
+            )
+            .1,
+            50 + 1080 - 300 - 12
+        );
+    }
+
+    /// Roadmap `1.72`: the size scales the window's width; the page scales
+    /// the cards inside it.
+    #[test]
+    fn the_size_scales_the_width() {
+        let screen = monitor(0, 0, 1920, 1080, 1.0);
+        let width = |size| placement(&screen, 100.0, TOP_CENTRE, size).2;
+        assert_eq!(width(NoticeSize::Small), 333);
+        assert_eq!(width(NoticeSize::Normal), 392);
+        assert_eq!(width(NoticeSize::Large), 470);
     }
 
     /// The cards go on the monitor that holds most of the area.
@@ -806,6 +926,9 @@ mod tests {
                     area_type: String::new(),
                     event: String::new(),
                     tone: "watch",
+                    theme: "system",
+                    size: "normal",
+                    linger_ms: 6000,
                 },
             );
         }
