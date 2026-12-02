@@ -299,6 +299,21 @@ let renaming = $state<{ id: number } | null>(null);
 let renameText = $state('');
 let renameField: HTMLInputElement | undefined = $state();
 
+/**
+ * Whether an area's close control is drawn inside it (an area of 50 physical
+ * px or more, top right) and not beside it. Read from the rectangles Rust sent,
+ * the ones that are drawn and hit-tested, so it cannot disagree with them.
+ */
+function closeIsInside(area: { rect: CssRect; close: CssRect }): boolean {
+  const { rect, close } = area;
+  return (
+    close.x >= rect.x &&
+    close.y >= rect.y &&
+    close.x + close.width <= rect.x + rect.width &&
+    close.y + close.height <= rect.y + rect.height
+  );
+}
+
 function finishRenaming(cancel: boolean): void {
   if (!renaming) return;
   renaming = null;
@@ -838,6 +853,7 @@ $effect(() => {
           class:filter={area.kind === 'filter'}
           class:watch={area.kind === 'watch'}
           class:held={area.held}
+          class:label-low={area.held && closeIsInside(area)}
           class:with-status={area.watching || area.held}
           style="transform: translate3d({area.rect.x}px, {area.rect.y}px, 0); width: {area
             .rect.width}px; height: {area.rect.height}px"
@@ -1031,7 +1047,7 @@ $effect(() => {
                  with it (`.area.watch.held`). Drawn after the mark, so it is
                  on the cover list for a later area's mark. -->
             {#if renaming?.id !== area.id}
-            <span class="paused-label"
+            <span class="paused-label" class:below-close={closeIsInside(area)}
               >{fill(language, 'area.paused.label', {
                 name: area.name || area.label,
                 state: text(language, 'area.held'),
@@ -1467,10 +1483,23 @@ $effect(() => {
   pointer-events: none;
 }
 
+/* The hover draws the close control in the area's top right corner, 18 px
+   tall, over the label's row on an area large enough to carry it inside, so
+   the label drops to the row below it (review of #200, round 4). */
+.paused-label.below-close {
+  left: 4px;
+  top: 20px;
+}
+
 /* The depth and sticky marks go below it, so they do not overlap. */
 .area.held .layer-badge,
 .area.held .sticky-badge {
   top: 17px;
+}
+
+.area.held.label-low .layer-badge,
+.area.held.label-low .sticky-badge {
+  top: 38px;
 }
 
 /* The depth and sticky marks sit right of the status dot when the area has

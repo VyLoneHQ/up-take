@@ -770,6 +770,29 @@ describe('an area renders the badges its state earns and no others', () => {
     expect(container.querySelectorAll('.paused-label')).toHaveLength(0);
   });
 
+  // Review of #200, round 4: on an area large enough to carry the close
+  // control inside (top right), the hover draws it over the label's row, so
+  // the label drops to a row below it. A small area's control is outside it
+  // and the label keeps the top row.
+  test('the paused label sits below an inside close control', async () => {
+    const { container } = await mount();
+    await emit('overlay://state', state());
+
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', held: true, close: [482, 100, 18, 18] })],
+    });
+    expect(container.querySelector('.paused-label')?.classList).toContain(
+      'below-close',
+    );
+
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', held: true })],
+    });
+    expect(container.querySelector('.paused-label')?.classList).not.toContain(
+      'below-close',
+    );
+  });
+
   // Review of #200, round 3: on a small area the name badge (bottom left)
   // lands on the paused label (top left). The label already carries the
   // name, so a paused area draws only the label.

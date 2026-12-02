@@ -107,8 +107,10 @@
 //! seen (review of `#154`, round 24). Not probed on a real screen.
 //!
 //! ⚠️ **With *Show UP-TAKE in screen recordings* on, UP-TAKE's own drawing
-//! is in every reading, and only the border, the mark and the close
-//! control with its shadow are left out ([`hover_chrome`]).**
+//! is in every reading, and only the border, the mark and the hover
+//! chrome that reaches into the area (the close control and, on a small
+//! area, the outside resize handles, with their shadows) are left out
+//! ([`hover_chrome`]).**
 //! The largest other part, Placement's darkened edges, comes and goes with
 //! the overlay state, so every watcher starts again from a fresh baseline
 //! when the state changes (review of `#154`, round 2). The area's name label

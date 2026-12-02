@@ -170,6 +170,15 @@ describe('a paused area is grey', () => {
 describe('the paused label does not depend on the area being wide', () => {
   const block = page.match(/\.paused-label \{([^}]*)\}/)?.[1] ?? '';
 
+  it('drops below the close control when that is inside the area', () => {
+    const lowered =
+      page.match(/\.paused-label\.below-close \{([^}]*)\}/)?.[1] ?? '';
+    // The control is 18 px tall at the top edge.
+    expect(Number(lowered.match(/top: (\d+)px;/)?.[1])).toBeGreaterThanOrEqual(
+      19,
+    );
+  });
+
   it('is not capped to the area', () => {
     expect(block).not.toContain('%');
     expect(block).toMatch(/max-width: \d+px;/);
