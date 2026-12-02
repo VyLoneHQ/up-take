@@ -8,10 +8,14 @@ node_modules
 # because a workspace shares one target directory across all members.
 /target
 
-# Side build folders a session makes beside /target so a running test build
-# does not lock the next one (target-rig, target-fix, target-snip, ...).
-# Unignored, one `git add -A` staged 3,655 of these files on 2026-12-01.
-/target-*/
+# Side build folders a session makes beside /target so that a test build
+# which is still running does not lock the next one. Named one by one, so a
+# real folder that happens to start with "target-" is never hidden. A session
+# that builds into a new side folder adds its name here first.
+/target-rig/
+/target-fix/
+/target-snip/
+/target-m/
 .env
 .env.*
 !.env.example
