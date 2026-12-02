@@ -922,6 +922,14 @@ struct Memory {
     watchers: HashMap<AreaId, Watcher>,
     /// The overlay state and the setting at the last pass.
     last_state: Option<(OverlayState, bool)>,
+    /// Each snapshot area's snapshot and which one it is
+    /// (`Tuning::snapshot`), kept apart from the watchers: they start again
+    /// whenever the overlay state changes or the area is moved or resized,
+    /// and a snapshot that went with them was taken again from whatever the
+    /// area showed next, so the picture the user took was never looked for
+    /// (the founder's rig pass, 2026-12-02). Held in memory only, as decided
+    /// 2026-12-01.
+    snapshots: HashMap<AreaId, (u32, uptake_core::watch::Reference)>,
 }
 
 fn run(app: &AppHandle) {
@@ -947,6 +955,7 @@ fn run(app: &AppHandle) {
 /// next: `None` means until [`wake`] rings.
 fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
     let watchers = &mut memory.watchers;
+    let snapshots = &mut memory.snapshots;
     let (targets, switched_on) = host.look();
     // What UP-TAKE draws over the screen, and whether a reading sees it
     // and leaves it out: a change of either changes every reading
@@ -986,6 +995,11 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
     // frame, or a change settling, cannot wait for the next event.
     let mut soon: Option<Duration> = None;
     watchers.retain(|id, _| Some(*id) != moving && targets.iter().any(|target| target.id == *id));
+    snapshots.retain(|id, _| {
+        targets
+            .iter()
+            .any(|target| target.id == *id && target.watch == Watch::Snapshot)
+    });
     for target in targets {
         // Asked again right before each capture, not only once a pass: a
         // pass reads its areas one after another, each capture taking up
@@ -1155,8 +1169,20 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
         // The area's tolerance (roadmap `1.61`) and, for *Notify when it
         // stops changing*, its calm, as they are now: the panel may have
         // moved them since the last reading.
+        if watcher.detector.wants_snapshot()
+            && let Some((number, kept)) = snapshots.get(&target.id)
+            && *number == target.tuning.snapshot
+        {
+            watcher.detector.restore_snapshot(*number, kept.clone());
+        }
         watcher.detector.tune(target.watch, target.tuning);
-        if let Some(event) = reading.and_then(|reading| watcher.detector.observe_at(reading, at))
+        let event = reading.and_then(|reading| watcher.detector.observe_at(reading, at));
+        if let Some((number, taken)) = watcher.detector.snapshot()
+            && snapshots.get(&target.id).map(|(kept, _)| *kept) != Some(number)
+        {
+            snapshots.insert(target.id, (number, taken.clone()));
+        }
+        if let Some(event) = event
             && target.watch.notifies(event)
             && watcher.gate.admit(target.tuning, at).notifies
         {
@@ -1531,6 +1557,55 @@ mod tests {
             for _ in 0..passes {
                 let _ = pass(fake, memory);
             }
+        }
+
+        /// The founder's rig pass of 2026-12-02: *"The snapshot feature doesn't
+        /// seem to work at all."* The reference lived in the area's watcher,
+        /// and the loop drops every watcher whenever the overlay state or the
+        /// recordings setting changes (and on a resize), so the next reading
+        /// became the new "snapshot": whatever the area showed then. Taken
+        /// with the mark on screen, then the overlay changing state, the
+        /// mark's return was never a match. Through the loop, so it is the
+        /// loop's memory that is under test.
+        #[test]
+        fn a_snapshot_survives_the_watchers_starting_again() {
+            let bounds = Rect::new(100, 100, 300, 200);
+            let mut list = targets_for(&[bounds], Watch::Snapshot);
+            list[0].tuning.snapshot = 1;
+            let mut fake = Fake::new(list);
+            let mark = Rect::new(150, 130, 90, 60);
+            fake.patch = Some((mark, 40));
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "{:?}", fake.notified);
+            // The overlay changes state: every watcher starts again.
+            fake.state = (OverlayState::Living, true);
+            fake.patch = None;
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "{:?}", fake.notified);
+            fake.patch = Some((mark, 40));
+            run(&mut fake, &mut memory, 3);
+            assert_eq!(fake.notified, vec![Event::Matched]);
+        }
+
+        /// The same through a resize: the area made larger keeps its snapshot
+        /// (his decision, 2026-12-02), which is then found at another offset.
+        #[test]
+        fn a_snapshot_survives_the_area_being_made_larger() {
+            let bounds = Rect::new(100, 100, 300, 200);
+            let mut list = targets_for(&[bounds], Watch::Snapshot);
+            list[0].tuning.snapshot = 1;
+            let mut fake = Fake::new(list);
+            fake.patch = Some((Rect::new(150, 130, 90, 60), 40));
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            fake.targets[0].bounds = Rect::new(100, 100, 600, 400);
+            fake.patch = None;
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "{:?}", fake.notified);
+            fake.patch = Some((Rect::new(400, 300, 90, 60), 40));
+            run(&mut fake, &mut memory, 3);
+            assert_eq!(fake.notified, vec![Event::Matched]);
         }
 
         /// Review of `#160`, round 1 (`I-480`): with *Show UP-TAKE in screen
