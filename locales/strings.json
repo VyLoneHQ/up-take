@@ -770,21 +770,6 @@
       "de": "Wie groß die Karten sind.",
       "de_from": "cce6a216"
     },
-    "settings.notice_size.small": {
-      "en": "Small",
-      "de": "Klein",
-      "de_from": "4880662c"
-    },
-    "settings.notice_size.normal": {
-      "en": "Normal",
-      "de": "Normal",
-      "de_from": "58de2772"
-    },
-    "settings.notice_size.large": {
-      "en": "Large",
-      "de": "Groß",
-      "de_from": "f18b9f54"
-    },
     "settings.notice_seconds.name": {
       "en": "Cards stay for",
       "de": "Karten bleiben",

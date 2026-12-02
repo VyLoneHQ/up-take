@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { onMount } from 'svelte';
 import { flip } from 'svelte/animate';
-import { cubicInOut, cubicOut } from 'svelte/easing';
+import { cubicInOut, cubicOut, linear } from 'svelte/easing';
 import { scale } from 'svelte/transition';
 import {
   type Card,
@@ -25,8 +25,32 @@ import { TONES } from '#lib/tones';
 // settings name on its monitor (top centre by default; roadmap 1.72); this
 // page draws the cards and sizes the window to them.
 
-/** How long cards take to move, enter and leave. */
+/** How long cards take to move and enter. */
 const MOVE_MS = 260;
+/** How long a card takes to leave: it fades and drifts first, and its slot
+ * gives its height back as the fade ends. */
+const EXIT_MS = 220;
+
+/** Whether the user asked for no motion. Read per use, so a change in
+ * Windows' setting applies to the next card. */
+function reducedMotion(): boolean {
+  return (
+    typeof matchMedia === 'function' &&
+    matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
+/**
+ * Which way a leaving card drifts: toward the nearest side edge of the
+ * screen it is on, or a little upward when the stack sits in the middle.
+ */
+function exitDrift(): { x: number; y: number } {
+  const left = (screen as Screen & { availLeft?: number }).availLeft ?? 0;
+  const across =
+    (window.screenX + window.outerWidth / 2 - left) / (screen.availWidth || 1);
+  if (Math.abs(across - 0.5) < 0.15) return { x: 0, y: -6 };
+  return { x: across < 0.5 ? -8 : 8, y: 0 };
+}
 
 let stack = $state<Card[]>([]);
 // The look of the card triggered last that is still on the stack (roadmap
@@ -81,30 +105,39 @@ function leave(): void {
 }
 
 /**
- * A card that goes. It fades a little ahead of the rest of the motion and
- * drifts aside, while its slot gives its height back, so the cards below
- * glide up into its place as it leaves rather than jumping once it is gone.
- * The slot clips only while it collapses, so a card's shadow is never cut
- * while it shows.
+ * A card that goes, in two overlapping parts. First it fades and drifts a
+ * few pixels toward its edge, unclipped, so its shadow goes with it rather
+ * than being cut. As the fade ends its slot gives its height back, so the
+ * cards below glide into the place as one motion instead of jumping once it
+ * is gone. The slot clips only while it collapses, by when the card is already
+ * invisible. Nothing moves for a user who asked for less motion.
  */
 function collapse(node: HTMLElement) {
+  if (reducedMotion()) return { duration: 0 };
   const height = node.offsetHeight;
   const gap = Number.parseFloat(getComputedStyle(node).marginBottom) || 0;
+  const drift = exitDrift();
   return {
-    duration: MOVE_MS + 40,
-    easing: cubicInOut,
-    css: (t: number) => `
-      overflow: hidden;
-      opacity: ${t * t};
-      height: ${t * height}px;
-      margin-bottom: ${t * gap}px;
-      transform: translateX(${(1 - t) * 18}px);
-    `,
+    duration: EXIT_MS,
+    easing: linear,
+    css: (t: number) => {
+      const progress = 1 - t;
+      const fade = cubicOut(Math.min(1, progress / 0.6));
+      const fold = cubicInOut(Math.max(0, (progress - 0.4) / 0.6));
+      return `
+        ${fold > 0 ? 'overflow: hidden;' : ''}
+        opacity: ${1 - fade};
+        transform: translate(${drift.x * fade}px, ${drift.y * fade}px) scale(${1 - 0.03 * fade});
+        height: ${(1 - fold) * height}px;
+        margin-bottom: ${(1 - fold) * gap}px;
+      `;
+    },
   };
 }
 
 /** A new card: drops into the top place and fades in. */
 function arrive(_node: HTMLElement) {
+  if (reducedMotion()) return { duration: 0 };
   return {
     duration: MOVE_MS,
     easing: cubicOut,
@@ -128,12 +161,14 @@ function measure(): number {
 }
 // The window is sized for the size the cards are drawn in, so the page says
 // which with every height (roadmap 1.72; review of #198, round 2).
-let sentSize = '';
+let sentSize = 0;
 function send(height: number): void {
   if (height === sent && look.size === sentSize) return;
   sent = height;
   sentSize = look.size;
-  void invoke('notice_resize', { height, size: look.size }).catch(() => {});
+  void invoke('notice_resize', { height, sizePercent: look.size }).catch(
+    () => {},
+  );
 }
 function report(): void {
   cancelAnimationFrame(frame);
@@ -144,7 +179,10 @@ function report(): void {
       send(height);
     } else if (height < sent) {
       clearTimeout(shrink);
-      shrink = setTimeout(() => send(measure()), MOVE_MS + 80);
+      shrink = setTimeout(
+        () => send(measure()),
+        Math.max(MOVE_MS, EXIT_MS) + 80,
+      );
     }
   });
 }
@@ -183,7 +221,7 @@ $effect(() => {
 <div
   class="stack"
   data-theme={look.theme}
-  data-size={look.size}
+  style="--k: {look.size / 100}"
   class:held
   bind:this={list}
   onpointerenter={enter}
@@ -192,7 +230,7 @@ $effect(() => {
   {#each stack as card (card.id)}
     <div
       class="slot"
-      animate:flip={{ duration: MOVE_MS, easing: cubicOut }}
+      animate:flip={{ duration: reducedMotion() ? 0 : MOVE_MS, easing: cubicOut }}
       in:arrive
       out:collapse
     >
@@ -249,7 +287,7 @@ $effect(() => {
 }
 
 .slot {
-  margin-bottom: 8px;
+  margin-bottom: calc(8px * var(--k, 1));
   border-radius: 10px;
 }
 
@@ -258,10 +296,11 @@ $effect(() => {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: calc(10px * var(--k, 1));
   width: 100%;
-  min-height: 46px;
-  padding: 11px 12px 13px 14px;
+  min-height: calc(46px * var(--k, 1));
+  padding: calc(11px * var(--k, 1)) calc(12px * var(--k, 1))
+    calc(13px * var(--k, 1)) calc(14px * var(--k, 1));
   border: 1px solid rgba(var(--tone), 0.45);
   border-radius: 10px;
   background: rgba(22, 24, 28, 0.94);
@@ -269,7 +308,7 @@ $effect(() => {
     0 4px 14px rgba(0, 0, 0, 0.4),
     inset 3px 0 0 rgba(var(--tone), 0.85);
   color: rgba(235, 238, 240, 0.98);
-  font: 13px/1.3 system-ui, sans-serif;
+  font: calc(13px * var(--k, 1)) / 1.3 system-ui, sans-serif;
   text-align: left;
   cursor: pointer;
   overflow: hidden;
@@ -286,7 +325,7 @@ $effect(() => {
 .dot {
   flex: none;
   color: rgba(var(--tone), 1);
-  font-size: 12px;
+  font-size: calc(12px * var(--k, 1));
 }
 
 /* "<name> // <area type> · <event>", on one line: the name is what the eye
@@ -321,13 +360,13 @@ $effect(() => {
 /* How many times this kind fired while its card showed. */
 .count {
   flex: none;
-  min-width: 22px;
-  padding: 2px 8px;
+  min-width: calc(22px * var(--k, 1));
+  padding: 2px calc(8px * var(--k, 1));
   border-radius: 999px;
   background: rgba(var(--tone), 0.16);
   border: 1px solid rgba(var(--tone), 0.5);
   color: rgba(var(--tone), 1);
-  font: 600 12px/1.2 system-ui, sans-serif;
+  font: 600 calc(12px * var(--k, 1)) / 1.2 system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
@@ -361,24 +400,8 @@ $effect(() => {
   }
 }
 
-/* Roadmap 1.72: the size the settings name. Normal is the look above. */
-.stack[data-size='small'] .card {
-  min-height: 40px;
-  padding: 9px 10px 11px 12px;
-  font-size: 11.5px;
-}
-.stack[data-size='small'] .count {
-  font-size: 11px;
-}
-.stack[data-size='large'] .card {
-  min-height: 54px;
-  padding: 13px 14px 15px 16px;
-  font-size: 15.5px;
-}
-.stack[data-size='large'] .count,
-.stack[data-size='large'] .dot {
-  font-size: 14px;
-}
+/* Roadmap 1.72: the size the settings name is the --k above, the percent of
+   the normal card as a factor; 100 % is the look above. */
 
 /* Roadmap 1.72: the light theme, chosen outright or followed from Windows'
    app mode (`system`, the default). Dark is the look above. */

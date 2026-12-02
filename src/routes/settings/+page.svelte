@@ -4,8 +4,10 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { onMount } from 'svelte';
 import { createSaveQueue } from '#lib/save-queue';
 import {
+  coarseValue,
   type Facts,
   languageFor,
+  nudgedValue,
   type Pane,
   type PaneId,
   panes,
@@ -112,6 +114,33 @@ function gridKey(event: KeyboardEvent, at: number): void {
       ? event.currentTarget.parentElement
       : null;
   group?.querySelectorAll<HTMLElement>('[role="radio"]')[next]?.focus();
+}
+
+/**
+ * A slider moves a percent a step, and ten with Ctrl held (the founder's
+ * slider rule; the panel's sliders do the same). Ctrl is read from every
+ * pointer and key event the slider gets, key release included, so it follows
+ * Ctrl pressed or let go in the middle of a drag.
+ */
+let coarse = $state(false);
+function followCtrl(event: PointerEvent | KeyboardEvent): void {
+  coarse = event.ctrlKey;
+}
+function sliderKey(
+  event: KeyboardEvent,
+  row: Extract<Row, { shape: 'slider' }>,
+): void {
+  followCtrl(event);
+  const direction =
+    event.key === 'ArrowRight' || event.key === 'ArrowUp'
+      ? 1
+      : event.key === 'ArrowLeft' || event.key === 'ArrowDown'
+        ? -1
+        : 0;
+  if (direction === 0 || !event.ctrlKey) return;
+  // The browser would move it one step; Ctrl moves it to the next ten.
+  event.preventDefault();
+  commit(row.set(nudgedValue(row.value, direction, true, row.min, row.max)));
 }
 
 async function chooseFolder(row: Extract<Row, { shape: 'folder' }>) {
@@ -303,8 +332,22 @@ onMount(() => {
                         max={row.max}
                         value={row.value}
                         aria-label={row.name}
+                        onkeydown={(event) => sliderKey(event, row)}
                         oninput={(event) =>
-                          commit(row.set(event.currentTarget.valueAsNumber))}
+                          commit(
+                            row.set(
+                              coarse
+                                ? coarseValue(
+                                    event.currentTarget.valueAsNumber,
+                                    row.min,
+                                    row.max,
+                                  )
+                                : event.currentTarget.valueAsNumber,
+                            ),
+                          )}
+                        onpointerdown={followCtrl}
+                        onpointermove={followCtrl}
+                        onkeyup={followCtrl}
                       />
                       <span class="reading">{row.value}%</span>
                     </label>

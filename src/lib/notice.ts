@@ -48,8 +48,8 @@ export interface NoticePayload {
   /** The cards' theme by the setting (roadmap 1.72): `system`, `light`,
    * `dark`. */
   theme: string;
-  /** The cards' size by the setting: `small`, `normal`, `large`. */
-  size: string;
+  /** The cards' size by the setting, in percent of the normal card. */
+  size_percent: number;
   /** How long the card stays after its last event, in ms, by the setting. */
   linger_ms: number;
 }
@@ -124,11 +124,26 @@ export interface Card {
  * decision 5); the setting (roadmap 1.72) sends each card's own. */
 export const LINGER_MS = 6000;
 
+/** The card size, in percent, the settings' slider runs between (Rust's
+ * `NOTICE_SIZE_PERCENT`) and the normal card's. */
+export const SIZE_MIN = 75;
+export const SIZE_MAX = 200;
+export const SIZE_NORMAL = 100;
+
+/** A size kept inside the slider's range; anything that is not a number is
+ * the normal card. */
+export function clampSize(percent: unknown): number {
+  if (typeof percent !== 'number' || !Number.isFinite(percent))
+    return SIZE_NORMAL;
+  return Math.min(SIZE_MAX, Math.max(SIZE_MIN, Math.round(percent)));
+}
+
 /** The look the newest card asks for (roadmap 1.72): the whole stack is drawn
  * in it, since one window holds the stack. */
 export interface Look {
   theme: 'system' | 'light' | 'dark';
-  size: 'small' | 'normal' | 'large';
+  /** The cards' size in percent of the normal card ({@link clampSize}). */
+  size: number;
 }
 
 /** The look the stack is drawn in: the look of the card triggered last that
@@ -139,7 +154,7 @@ export function stackLook(stack: readonly Card[]): Look {
   for (const card of stack) {
     if (!latest || card.triggeredAt > latest.triggeredAt) latest = card;
   }
-  return latest ? latest.look : { theme: 'system', size: 'normal' };
+  return latest ? latest.look : { theme: 'system', size: SIZE_NORMAL };
 }
 
 /** The look a card's payload names, with anything unknown read as the
@@ -149,11 +164,7 @@ export function lookOf(payload: NoticePayload): Look {
     payload.theme === 'light' || payload.theme === 'dark'
       ? payload.theme
       : 'system';
-  const size =
-    payload.size === 'small' || payload.size === 'large'
-      ? payload.size
-      : 'normal';
-  return { theme, size };
+  return { theme, size: clampSize(payload.size_percent) };
 }
 
 /** The kind of the sample card the settings window shows while a card
@@ -182,7 +193,7 @@ export function isNotice(value: unknown): value is NoticePayload {
     typeof card.event === 'string' &&
     typeof card.tone === 'string' &&
     typeof card.theme === 'string' &&
-    typeof card.size === 'string' &&
+    typeof card.size_percent === 'number' &&
     typeof card.linger_ms === 'number' &&
     Number.isFinite(card.linger_ms) &&
     card.linger_ms > 0
