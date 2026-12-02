@@ -1090,7 +1090,8 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
             continue;
         }
         watcher.read_at = Some(at);
-        let reading = match host.capture(target.bounds, state.1) {
+        let reading = match host.capture(target.bounds, state.1 || target.watch == Watch::Snapshot)
+        {
             Ok(None) => {
                 // No frame held yet for a monitor it covers: try again soon.
                 soon = Some(FRESH_WAIT);
@@ -1143,6 +1144,14 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                             let print = print.under_own_window(windowed);
                             if target.watch == Watch::Colour {
                                 print
+                            } else if target.watch == Watch::Snapshot {
+                                // Searched at every pixel offset, not only
+                                // at the cell grid's.
+                                print.without_colour().with_pixels(
+                                    &captured.bitmap,
+                                    captured.rect.size,
+                                    &hidden,
+                                )
                             } else {
                                 print.without_colour()
                             }

@@ -265,6 +265,12 @@ pub struct Fingerprint {
     /// not windows. A bar is never learned from such a reading: it would keep
     /// the window's hole when the window goes (review of `#179`, round 6).
     windowed: bool,
+    /// For [`Watch::Snapshot`] only: the reading's brightness at every pixel,
+    /// so a snapshot is found at any pixel offset and not only where the
+    /// cell grid lines up ([`Self::with_pixels`]). Held in memory for the
+    /// search and dropped with the reading; never a picture that leaves the
+    /// process.
+    pixels: Option<std::sync::Arc<Pixels>>,
 }
 
 impl Fingerprint {
@@ -273,6 +279,23 @@ impl Fingerprint {
     #[must_use]
     pub const fn under_own_window(mut self, windowed: bool) -> Self {
         self.windowed = windowed;
+        self
+    }
+
+    /// This reading with its pixels kept for [`Watch::Snapshot`]'s search,
+    /// when `bitmap` is the region at full size (the GPU's averaged route
+    /// has no pixels to keep, and the search then keeps to the cell grid).
+    /// `hide` is in the bitmap's pixels, as for [`Self::of_region`].
+    #[must_use]
+    pub fn with_pixels(
+        mut self,
+        bitmap: &RgbaBitmap,
+        region: crate::geometry::Size,
+        hide: &[crate::geometry::Rect],
+    ) -> Self {
+        if bitmap.width() >= region.width && bitmap.height() >= region.height {
+            self.pixels = Some(std::sync::Arc::new(Pixels::of(bitmap, hide)));
+        }
         self
     }
 
@@ -419,6 +442,7 @@ impl Fingerprint {
             hidden: vec![false; (columns * rows) as usize],
             edge: (last(region.width, columns), last(region.height, rows)),
             windowed: false,
+            pixels: None,
         })
     }
 
@@ -590,6 +614,9 @@ impl Fingerprint {
     /// unknown gives a reference of nothing.
     #[must_use]
     pub fn as_reference(&self) -> Reference {
+        if let Some(pixels) = &self.pixels {
+            return pixels.reference();
+        }
         let mut known: Vec<(u32, u32, u8, u64)> = Vec::new();
         for (at, (&level, &hidden)) in self.cells.iter().zip(&self.hidden).enumerate() {
             if hidden {
@@ -598,25 +625,7 @@ impl Fingerprint {
             let (column, row) = (at as u32 % self.columns, at as u32 / self.columns);
             known.push((column, row, level, self.weight(at)));
         }
-        // The level most of the picture has: a picture that is mostly one
-        // flat colour is told from the rest by the cells that are not it.
-        let mut levels = [0_u64; 256];
-        for &(_, _, level, weight) in &known {
-            levels[usize::from(level)] += weight;
-        }
-        let background = levels
-            .iter()
-            .enumerate()
-            .max_by_key(|&(level, &weight)| (weight, std::cmp::Reverse(level)))
-            .map_or(0, |(level, _)| level as u8);
-        known.sort_by_key(|&(_, _, level, _)| std::cmp::Reverse(level.abs_diff(background)));
-        let total = known.iter().map(|&(_, _, _, weight)| weight).sum();
-        Reference {
-            columns: self.columns,
-            rows: self.rows,
-            cells: known,
-            total,
-        }
+        Reference::ordered(self.columns, self.rows, known)
     }
 
     /// Whether `reference` is somewhere in this reading: at some position,
@@ -637,6 +646,9 @@ impl Fingerprint {
     /// which is where an area that did not change is found at once.
     #[must_use]
     pub fn holds(&self, reference: &Reference, needed_permille: u16) -> bool {
+        if let Some(pixels) = &self.pixels {
+            return pixels.holds(reference, needed_permille);
+        }
         if reference.cells.is_empty()
             || reference.columns > self.columns
             || reference.rows > self.rows
@@ -699,10 +711,212 @@ pub struct Reference {
 }
 
 impl Reference {
+    /// A reference of `known` cells (column, row, brightness, weight), put in
+    /// the order the search tries them: the most distinctive first.
+    fn ordered(columns: u32, rows: u32, mut known: Vec<(u32, u32, u8, u64)>) -> Self {
+        // The level most of the picture has: a picture that is mostly one
+        // flat colour is told from the rest by the cells that are not it.
+        let mut levels = [0_u64; 256];
+        for &(_, _, level, weight) in &known {
+            levels[usize::from(level)] += weight;
+        }
+        let background = levels
+            .iter()
+            .enumerate()
+            .max_by_key(|&(level, &weight)| (weight, std::cmp::Reverse(level)))
+            .map_or(0, |(level, _)| level as u8);
+        known.sort_by_key(|&(_, _, level, _)| std::cmp::Reverse(level.abs_diff(background)));
+        let total = known.iter().map(|&(_, _, _, weight)| weight).sum();
+        Self {
+            columns,
+            rows,
+            cells: known,
+            total,
+        }
+    }
+
     /// How many cells across and down the reference is.
     #[must_use]
     pub const fn grid(&self) -> (u32, u32) {
         (self.columns, self.rows)
+    }
+}
+
+/// How many of a reference's cells the first look at a position tries.
+const SAMPLE: usize = 64;
+
+/// How many sampled cells over its share a position may miss at the first
+/// look before it is given up. A true match misses its few changed cells
+/// spread over the picture, so it stays far under this.
+const SAMPLE_SLACK: u64 = 4;
+
+/// A reading's brightness at every pixel, as two summed-area tables, so the
+/// average of the [`CELL`]-pixel square at ANY pixel is four reads: a
+/// snapshot is searched for at every pixel offset, not only at the cell
+/// grid's (the founder's rig, 2026-12-02: a picture that came back moved by
+/// a few pixels was never found). The sums wrap, which is exact for the
+/// differences taken from them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Pixels {
+    width: u32,
+    height: u32,
+    /// `(width + 1) * (height + 1)` sums of brightness, row-major.
+    bright: Vec<u32>,
+    /// The same for pixels UP-TAKE's own windows lie over, when any do.
+    hidden: Option<Vec<u32>>,
+}
+
+impl Pixels {
+    fn of(bitmap: &RgbaBitmap, hide: &[crate::geometry::Rect]) -> Self {
+        let (width, height) = (bitmap.width(), bitmap.height());
+        let (w, h) = (width as usize, height as usize);
+        let stride = w + 1;
+        let mut bright = vec![0_u32; stride * (h + 1)];
+        let pixels = bitmap.pixels();
+        for y in 0..h {
+            let mut row = 0_u32;
+            for x in 0..w {
+                let at = (y * w + x) * 4;
+                if let Some(&[r, g, b, _]) = pixels.get(at..at + 4) {
+                    row = row.wrapping_add(u32::from(luma(r, g, b)));
+                }
+                bright[(y + 1) * stride + x + 1] = bright[y * stride + x + 1].wrapping_add(row);
+            }
+        }
+        let whole = crate::geometry::Rect::new(0, 0, width, height);
+        let parts: Vec<_> = hide
+            .iter()
+            .filter_map(|part| part.intersection(whole))
+            .collect();
+        let hidden = (!parts.is_empty()).then(|| {
+            let mut mask = vec![false; w * h];
+            for part in &parts {
+                let (x0, y0) = (part.origin.x.max(0) as usize, part.origin.y.max(0) as usize);
+                for y in y0..y0 + part.size.height as usize {
+                    for x in x0..x0 + part.size.width as usize {
+                        mask[y * w + x] = true;
+                    }
+                }
+            }
+            let mut sums = vec![0_u32; stride * (h + 1)];
+            for y in 0..h {
+                let mut row = 0_u32;
+                for x in 0..w {
+                    row = row.wrapping_add(u32::from(mask[y * w + x]));
+                    sums[(y + 1) * stride + x + 1] = sums[y * stride + x + 1].wrapping_add(row);
+                }
+            }
+            sums
+        });
+        Self {
+            width,
+            height,
+            bright,
+            hidden,
+        }
+    }
+
+    /// The sum over the [`CELL`] square whose top left is `x, y` in `table`.
+    #[inline]
+    fn square(&self, table: &[u32], x: u32, y: u32) -> u32 {
+        let stride = self.width as usize + 1;
+        let (x, y, c) = (x as usize, y as usize, CELL as usize);
+        table[(y + c) * stride + x + c]
+            .wrapping_sub(table[y * stride + x + c])
+            .wrapping_sub(table[(y + c) * stride + x])
+            .wrapping_add(table[y * stride + x])
+    }
+
+    /// The average brightness of the square at `x, y`.
+    #[inline]
+    fn level(&self, x: u32, y: u32) -> u8 {
+        (self.square(&self.bright, x, y) / (CELL * CELL)) as u8
+    }
+
+    #[inline]
+    fn is_hidden(&self, x: u32, y: u32) -> bool {
+        self.hidden
+            .as_ref()
+            .is_some_and(|table| self.square(table, x, y) != 0)
+    }
+
+    /// This picture as a reference: its whole [`CELL`] squares from the top
+    /// left (a part-square at the right or bottom edge is left out), each
+    /// weighing its pixels, with the squares under a window left out.
+    fn reference(&self) -> Reference {
+        let (columns, rows) = (self.width / CELL, self.height / CELL);
+        let mut known = Vec::new();
+        for row in 0..rows {
+            for column in 0..columns {
+                let (x, y) = (column * CELL, row * CELL);
+                if !self.is_hidden(x, y) {
+                    known.push((column, row, self.level(x, y), u64::from(CELL * CELL)));
+                }
+            }
+        }
+        Reference::ordered(columns, rows, known)
+    }
+
+    /// [`Fingerprint::holds`] at every pixel offset. A square of `reference`
+    /// at a pixel is compared with the reading's own square there, so a
+    /// picture that came back shifted by any number of whole pixels reads
+    /// exactly as it did.
+    fn holds(&self, reference: &Reference, needed_permille: u16) -> bool {
+        let (span_x, span_y) = (reference.columns * CELL, reference.rows * CELL);
+        if reference.cells.is_empty() || span_x > self.width || span_y > self.height {
+            return false;
+        }
+        let needed = u64::from(needed_permille.min(1000));
+        let allowed = reference.total * (1000 - needed);
+        // Every pixel offset is some 500,000 positions in a 1080p area, so a
+        // position is first tried on a sample of the reference's cells and
+        // given up when the sample misses clearly more than the share
+        // allows ([`SAMPLE_SLACK`] cells over), which is nearly every wrong
+        // position after a few cells; the rest are tried in full.
+        let step = (reference.cells.len() / SAMPLE).max(1);
+        let sample: Vec<_> = reference.cells.iter().step_by(step).copied().collect();
+        let sample_allowed = sample.len() as u64 * (1000 - needed) + SAMPLE_SLACK * 1000;
+        let promising = |dx: u32, dy: u32| -> bool {
+            let mut missed = 0_u64;
+            for &(column, row, level, _) in &sample {
+                let (x, y) = (dx + column * CELL, dy + row * CELL);
+                if !self.is_hidden(x, y) && self.level(x, y).abs_diff(level) > CELL_DELTA {
+                    missed += 1;
+                    if missed * 1000 > sample_allowed {
+                        return false;
+                    }
+                }
+            }
+            true
+        };
+        let try_at = |dx: u32, dy: u32| -> bool {
+            let (mut known, mut missed) = (0_u64, 0_u64);
+            for &(column, row, level, weight) in &reference.cells {
+                let (x, y) = (dx + column * CELL, dy + row * CELL);
+                if self.is_hidden(x, y) {
+                    continue;
+                }
+                known += weight;
+                if self.level(x, y).abs_diff(level) > CELL_DELTA {
+                    missed += weight;
+                    if missed * 1000 > allowed {
+                        return false;
+                    }
+                }
+            }
+            known > 0 && (known - missed) * 1000 >= known * needed
+        };
+        if try_at(0, 0) {
+            return true;
+        }
+        for dy in 0..=self.height - span_y {
+            for dx in 0..=self.width - span_x {
+                if (dx, dy) != (0, 0) && promising(dx, dy) && try_at(dx, dy) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 }
 
@@ -5903,6 +6117,7 @@ mod real_bars {
                             // The trace did not record the host's word on
                             // its windows: read as none, its hidden cells kept.
                             windowed: false,
+                            pixels: None,
                         },
                     )
                 })
@@ -7870,6 +8085,90 @@ mod snapshot_target {
         );
     }
 
+    /// A reading as the host takes it for a snapshot area: the cells and the
+    /// pixels. `variant` picks one of two pictures with the same outline.
+    fn pixel_reading((width, height): (u32, u32), at: Option<(u32, u32, bool)>) -> Fingerprint {
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let mut value = 255_u8;
+                if let Some((left, top, variant)) = at
+                    && (left..left + 40).contains(&x)
+                    && (top..top + 32).contains(&y)
+                {
+                    let (px, py) = (x - left, y - top);
+                    value = if px < 14 {
+                        10
+                    } else if py < 10 {
+                        230
+                    } else if (px as i32 - 28).pow(2) + (py as i32 - 20).pow(2) < 36 {
+                        90
+                    } else {
+                        160
+                    };
+                    if variant {
+                        value = 255 - value;
+                    }
+                }
+                pixels.extend_from_slice(&[value, value, value, 255]);
+            }
+        }
+        let bitmap = RgbaBitmap::from_pixels(Size::new(width, height), pixels)
+            .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
+        Fingerprint::of(&bitmap)
+            .unwrap_or_else(|| unreachable!("a non-empty bitmap"))
+            .with_pixels(&bitmap, Size::new(width, height), &[])
+    }
+
+    /// The founder's live check, 2026-12-02: a picture that came back moved
+    /// by (+10, +340) pixels was never found, and one moved by a multiple of
+    /// the cell size was. The search covers every pixel offset.
+    #[test]
+    fn the_snapshot_is_found_at_any_pixel_offset() {
+        for (x, y) in [
+            (0, 0),
+            (1, 0),
+            (0, 1),
+            (3, 2),
+            (5, 7),
+            (10, 85),
+            (37, 41),
+            (120, 77),
+            (159, 87),
+        ] {
+            let mut detector = snapshot_detector(Tuning::default());
+            // Taken in an area drawn round the picture.
+            assert_eq!(
+                detector.observe(pixel_reading((40, 32), Some((0, 0, false)))),
+                None
+            );
+            // The area made larger, the picture gone, and back at (x, y).
+            assert_eq!(detector.observe(pixel_reading((200, 120), None)), None);
+            assert_eq!(
+                detector.observe(pixel_reading((200, 120), Some((x, y, false)))),
+                Some(Event::Matched),
+                "back at ({x}, {y})"
+            );
+            assert_eq!(
+                detector.observe(pixel_reading((200, 120), Some((x, y, false)))),
+                None,
+                "once, at ({x}, {y})"
+            );
+            // And not another picture of the same shape, there or elsewhere.
+            let mut other = snapshot_detector(Tuning::default());
+            assert_eq!(
+                other.observe(pixel_reading((40, 32), Some((0, 0, false)))),
+                None
+            );
+            assert_eq!(other.observe(pixel_reading((200, 120), None)), None);
+            assert_eq!(
+                other.observe(pixel_reading((200, 120), Some((x, y, true)))),
+                None,
+                "a different picture at ({x}, {y})"
+            );
+        }
+    }
+
     /// A different picture of the same size is not the snapshot, and a
     /// sprite only partly in view is not either at the default similarity.
     #[test]
@@ -7931,6 +8230,21 @@ mod snapshot_target {
                 (state >> 24) as u8
             }
         }
+        // The reading as the host makes it for a snapshot area: cells and
+        // pixels. The pixel tables are built once per reading, so what that
+        // costs is printed too.
+        let with_pixels = |bitmap: &RgbaBitmap| {
+            let size = Size::new(bitmap.width(), bitmap.height());
+            let start = std::time::Instant::now();
+            let print = Fingerprint::of(bitmap)
+                .unwrap_or_else(|| unreachable!("a non-empty bitmap"))
+                .with_pixels(bitmap, size, &[]);
+            eprintln!(
+                "snapshot reading {size:?} with pixels: {:?}",
+                start.elapsed()
+            );
+            print
+        };
         // 1920 by 1080 pixels is 480 by 270 cells.
         let area = |level: u8, mark: Option<(u32, u32)>, busy: bool| {
             let mut next = noise(7);
@@ -7952,7 +8266,7 @@ mod snapshot_target {
             }
             let bitmap = RgbaBitmap::from_pixels(Size::new(1920, 1080), pixels)
                 .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
-            Fingerprint::of(&bitmap).unwrap_or_else(|| unreachable!("a non-empty bitmap"))
+            with_pixels(&bitmap)
         };
         let timed = |what: &str, reference: &Fingerprint, reading: &Fingerprint| {
             let reference = reference.as_reference();
@@ -7979,7 +8293,7 @@ mod snapshot_target {
             }
             let bitmap = RgbaBitmap::from_pixels(Size::new(960, 540), pixels)
                 .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
-            Fingerprint::of(&bitmap).unwrap_or_else(|| unreachable!("a non-empty bitmap"))
+            with_pixels(&bitmap)
         };
         let other_busy = {
             let mut next = noise(99);
@@ -7990,7 +8304,7 @@ mod snapshot_target {
             }
             let bitmap = RgbaBitmap::from_pixels(Size::new(1920, 1080), pixels)
                 .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
-            Fingerprint::of(&bitmap).unwrap_or_else(|| unreachable!("a non-empty bitmap"))
+            with_pixels(&bitmap)
         };
         let (found, took) = timed("busy, half the area", &half_busy, &other_busy);
         assert!(!found && took < limit);
@@ -8011,7 +8325,7 @@ mod snapshot_target {
             }
             let bitmap = RgbaBitmap::from_pixels(Size::new(960, 540), pixels)
                 .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
-            Fingerprint::of(&bitmap).unwrap_or_else(|| unreachable!("a non-empty bitmap"))
+            with_pixels(&bitmap)
         };
         let flat = area(200, None, false);
         let (found, took) = timed("flat with a mark, half the area", &flat_marked, &flat);
@@ -8030,7 +8344,7 @@ mod snapshot_target {
             }
             let bitmap = RgbaBitmap::from_pixels(Size::new(160, 120), pixels)
                 .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
-            Fingerprint::of(&bitmap).unwrap_or_else(|| unreachable!("a non-empty bitmap"))
+            with_pixels(&bitmap)
         };
         let (found, took) = timed("busy icon, 160x120 px", &small, &busy);
         assert!(!found && took < limit);
