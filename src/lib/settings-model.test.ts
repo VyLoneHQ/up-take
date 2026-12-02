@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { coachCopy } from './coach-copy';
 import {
   allRows,
+  coarseValue,
   type Facts,
   languageFor,
+  nudgedValue,
   PANE_IDS,
   type PaneId,
   panes,
@@ -53,7 +55,7 @@ const INVENTORY: { pane: PaneId; id: string; shape: Row['shape'] }[] = [
   { pane: 'general', id: 'notices-on', shape: 'segmented' },
   { pane: 'general', id: 'notice-position', shape: 'grid' },
   { pane: 'general', id: 'notice-theme', shape: 'segmented' },
-  { pane: 'general', id: 'notice-size', shape: 'segmented' },
+  { pane: 'general', id: 'notice-size', shape: 'slider' },
   { pane: 'general', id: 'notice-seconds', shape: 'segmented' },
   { pane: 'general', id: 'hotkey-summon', shape: 'fact' },
   { pane: 'general', id: 'hotkey-grab', shape: 'fact' },
@@ -78,7 +80,7 @@ const DEFAULTS: Settings = {
   notice_up_down: 'top',
   notice_across: 'centre',
   notice_theme: 'system',
-  notice_size: 'normal',
+  notice_size_percent: 100,
   notice_seconds: 6,
   save_directory: null,
   leave_placing_after_screenshot: false,
@@ -99,6 +101,7 @@ const FACTS: Facts = {
   autostart_registered: false,
   opacity_range: [10, 100],
   filter_range: [5, 60],
+  notice_size_range: [75, 200],
   system_language: 'de',
   acrylic: true,
 };
@@ -299,9 +302,26 @@ describe('a control', () => {
     }
     expect([opacity.min, opacity.max]).toEqual(FACTS.opacity_range);
     expect([filter.min, filter.max]).toEqual(FACTS.filter_range);
+    const size = row('notice-size');
+    if (size.shape !== 'slider') throw new Error('not a slider');
+    expect([size.min, size.max]).toEqual(FACTS.notice_size_range);
+    expect(size.set(120).notice_size_percent).toBe(120);
     // The floor is not zero: an area at 0% has no border to grab and no
     // chrome to right-click, so it could not be recovered outside Placement.
     expect(opacity.min).toBeGreaterThan(0);
+  });
+
+  it('moves a slider ten at a time with Ctrl, to round numbers', () => {
+    expect(coarseValue(77, 75, 200)).toBe(80);
+    expect(coarseValue(74, 75, 200)).toBe(75);
+    expect(coarseValue(197, 75, 200)).toBe(200);
+    expect(coarseValue(10, 75, 200)).toBe(75);
+    expect(nudgedValue(100, 1, false, 75, 200)).toBe(101);
+    expect(nudgedValue(100, 1, true, 75, 200)).toBe(110);
+    expect(nudgedValue(103, -1, true, 75, 200)).toBe(100);
+    expect(nudgedValue(100, -1, true, 75, 200)).toBe(90);
+    expect(nudgedValue(78, -1, true, 75, 200)).toBe(75);
+    expect(nudgedValue(200, 1, true, 75, 200)).toBe(200);
   });
 
   it('offers every wire value Rust accepts, and no other', () => {
@@ -324,10 +344,9 @@ describe('a control', () => {
     expect(segments('ocr-behaviour')).toEqual(['in_place', 'rendered']);
     expect(segments('notices-on')).toEqual(['main_monitor', 'areas_monitor']);
     // Roadmap 1.72 (review of #198, round 3): Rust's `NoticeUpDown`,
-    // `NoticeAcross`, `NoticeTheme` and `NoticeSize`, and the seconds it
+    // `NoticeAcross` and `NoticeTheme`, and the seconds it
     // keeps inside `NOTICE_SECONDS` (2 to 30).
     expect(segments('notice-theme')).toEqual(['system', 'light', 'dark']);
-    expect(segments('notice-size')).toEqual(['small', 'normal', 'large']);
     const seconds = segments('notice-seconds').map(Number);
     expect(seconds).toEqual([3, 6, 15]);
     expect(seconds.every((value) => value >= 2 && value <= 30)).toBe(true);

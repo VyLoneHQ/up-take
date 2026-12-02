@@ -88,8 +88,8 @@ pub struct NoticePayload {
     /// The cards' theme by the setting: `system`, `light` or `dark`
     /// (roadmap `1.72`).
     pub theme: &'static str,
-    /// The cards' size by the setting: `small`, `normal` or `large`.
-    pub size: &'static str,
+    /// The cards' size by the setting, in percent of the normal card.
+    pub size_percent: u8,
     /// How long the card stays after its last event, in ms, by the setting.
     pub linger_ms: u32,
 }
@@ -142,6 +142,15 @@ pub fn kind_of(area: u64, moment: &str) -> String {
     format!("{area}:{moment}")
 }
 
+/// How much wider (and larger) a card is than the normal one, for a size in
+/// percent: kept inside the slider's range, so a stale or hostile value from a
+/// page cannot make a window of no width or of the whole desktop.
+#[must_use]
+pub fn size_factor(size_percent: u8) -> f64 {
+    let (low, high) = crate::settings::NOTICE_SIZE_PERCENT;
+    f64::from(size_percent.clamp(low, high)) / 100.0
+}
+
 /// Where the window goes for a stack `height_logical` tall, at the anchor
 /// the settings name (roadmap `1.72`): along an edge it keeps [`TOP_MARGIN`]
 /// from it, centred it is centred; a stack at the bottom grows upwards. Sized
@@ -152,7 +161,7 @@ pub fn placement(
     monitor: &Monitor,
     height_logical: f64,
     (up_down, across): (crate::settings::NoticeUpDown, crate::settings::NoticeAcross),
-    size: crate::settings::NoticeSize,
+    size_percent: u8,
 ) -> (i32, i32, u32, u32) {
     use crate::settings::{NoticeAcross, NoticeUpDown};
     let scale = if monitor.scale_factor > 0.0 {
@@ -162,7 +171,8 @@ pub fn placement(
     };
     let bounds = monitor.bounds;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let width = ((WIDTH * size.factor() * scale).round() as u32).min(bounds.size.width.max(1));
+    let width =
+        ((WIDTH * size_factor(size_percent) * scale).round() as u32).min(bounds.size.width.max(1));
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let height = ((height_logical.max(0.0) * scale).round() as u32).min(bounds.size.height);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -239,7 +249,7 @@ pub fn payload_of(raised: Raised) -> NoticePayload {
         event: raised.event,
         tone: raised.tone,
         theme: settings.notice_theme.name(),
-        size: settings.notice_size.name(),
+        size_percent: settings.notice_size_percent,
         linger_ms: u32::from(settings.notice_seconds) * 1000,
     }
 }
@@ -380,7 +390,7 @@ fn wake_page(app: &AppHandle, label: &str, monitor: &Monitor) -> Result<(), Stri
                 &window,
                 monitor,
                 0.0,
-                crate::settings::current().notice_size,
+                crate::settings::current().notice_size_percent,
             )?;
             window
         }
@@ -393,7 +403,7 @@ fn wake_page(app: &AppHandle, label: &str, monitor: &Monitor) -> Result<(), Stri
 /// Each shown card window's last stack height and the card size its page
 /// draws, by label, so a change of the anchor in the settings can move a
 /// stack already on screen ([`reposition`], review of `#198`, round 2).
-static SHOWN: Mutex<Option<HashMap<String, (f64, crate::settings::NoticeSize)>>> = Mutex::new(None);
+static SHOWN: Mutex<Option<HashMap<String, (f64, u8)>>> = Mutex::new(None);
 
 /// Sizes and places `window` for a stack `height` logical pixels tall, drawn
 /// at `size` by its page, at the anchor the settings name now; shows it
@@ -402,14 +412,14 @@ fn place(
     window: &tauri::WebviewWindow,
     monitor: &Monitor,
     height: f64,
-    size: crate::settings::NoticeSize,
+    size_percent: u8,
 ) -> Result<(), String> {
     let settings = crate::settings::current();
     let (x, y, width, physical_height) = placement(
         monitor,
         height,
         (settings.notice_up_down, settings.notice_across),
-        size,
+        size_percent,
     );
     {
         let mut shown = SHOWN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -417,7 +427,7 @@ fn place(
         if physical_height == 0 {
             shown.remove(window.label());
         } else {
-            shown.insert(window.label().to_string(), (height, size));
+            shown.insert(window.label().to_string(), (height, size_percent));
         }
     }
     if physical_height == 0 {
@@ -735,15 +745,14 @@ pub fn notice_take(window: tauri::WebviewWindow) -> Vec<NoticePayload> {
 }
 
 /// IPC surface: the page's stack is `height` logical pixels tall now, drawn
-/// at `size` (`small`, `normal` or `large`: the size the page draws its
-/// cards in, so the window is as wide as they are, review of `#198`, round
-/// 2); size the window to it, or hide it at zero. An unknown size is the
-/// setting's.
+/// at `size_percent` (the size the page draws its cards in, so the window is
+/// as wide as they are, review of `#198`, round 2); size the window to it, or
+/// hide it at zero. No size is the setting's.
 #[tauri::command]
 pub fn notice_resize(
     window: tauri::WebviewWindow,
     height: f64,
-    size: Option<String>,
+    size_percent: Option<u8>,
 ) -> Result<(), String> {
     if !window.label().starts_with(LABEL_PREFIX) {
         return Err("not a notice window".to_string());
@@ -752,17 +761,8 @@ pub fn notice_resize(
         // Its monitor is gone: nothing to show it on.
         return hide_shown(&window);
     };
-    let size = size_named(size.as_deref()).unwrap_or(crate::settings::current().notice_size);
-    place(&window, &monitor, height, size)
-}
-
-/// The card size a page names, or `None` for anything else.
-#[must_use]
-pub fn size_named(name: Option<&str>) -> Option<crate::settings::NoticeSize> {
-    use crate::settings::NoticeSize;
-    [NoticeSize::Small, NoticeSize::Normal, NoticeSize::Large]
-        .into_iter()
-        .find(|size| Some(size.name()) == name)
+    let size_percent = size_percent.unwrap_or(crate::settings::current().notice_size_percent);
+    place(&window, &monitor, height, size_percent)
 }
 
 /// Moves every card stack on screen to the anchor the settings name now, at
@@ -770,7 +770,7 @@ pub fn size_named(name: Option<&str>) -> Option<crate::settings::NoticeSize> {
 /// position moves with it rather than at its next card (review of `#198`,
 /// round 2). Called after a settings save, as [`apply_capture_policy`] is.
 pub fn reposition(app: &AppHandle) -> Result<(), String> {
-    let shown: Vec<(String, (f64, crate::settings::NoticeSize))> = SHOWN
+    let shown: Vec<(String, (f64, u8))> = SHOWN
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
@@ -782,12 +782,12 @@ pub fn reposition(app: &AppHandle) -> Result<(), String> {
         })
         .unwrap_or_default();
     let mut failed = Vec::new();
-    for (label, (height, size)) in shown {
+    for (label, (height, size_percent)) in shown {
         let (Some(window), Some(monitor)) = (app.get_webview_window(&label), monitor_of(&label))
         else {
             continue;
         };
-        if let Err(error) = place(&window, &monitor, height, size) {
+        if let Err(error) = place(&window, &monitor, height, size_percent) {
             failed.push(format!("{label}: {error}"));
         }
     }
@@ -805,7 +805,7 @@ mod tests {
         monitor_for, payload_of, placement, sample_raised,
     };
     use crate::payload_keys::{assert_keys, assert_payload_coverage};
-    use crate::settings::{NoticeAcross, NoticeSize, NoticeUpDown};
+    use crate::settings::{NoticeAcross, NoticeUpDown};
     use uptake_core::geometry::{Monitor, Rect};
 
     fn monitor(x: i32, y: i32, width: u32, height: u32, scale: f64) -> Monitor {
@@ -839,7 +839,7 @@ mod tests {
                 event: "changed".to_string(),
                 tone: "watch",
                 theme: "system",
-                size: "normal",
+                size_percent: 100,
                 linger_ms: 6000,
             },
             &[
@@ -849,7 +849,7 @@ mod tests {
                 "event",
                 "tone",
                 "theme",
-                "size",
+                "size_percent",
                 "linger_ms",
             ],
         );
@@ -938,7 +938,7 @@ mod tests {
     /// `ADR-0054` decision 2: top centre of the monitor, sized for its scale.
     #[test]
     fn the_stack_sits_at_the_top_centre_of_its_monitor() {
-        let normal = NoticeSize::Normal;
+        let normal = 100;
         assert_eq!(
             placement(&monitor(0, 0, 1920, 1080, 1.0), 100.0, TOP_CENTRE, normal),
             (764, 12, 392, 100)
@@ -973,7 +973,7 @@ mod tests {
     #[test]
     fn the_stack_sits_at_each_of_the_nine_anchors() {
         let screen = monitor(100, 50, 1920, 1080, 1.0);
-        let at = |up_down, across| placement(&screen, 100.0, (up_down, across), NoticeSize::Normal);
+        let at = |up_down, across| placement(&screen, 100.0, (up_down, across), 100);
         let (left, centre, right) = (100 + 12, 100 + (1920 - 392) / 2, 100 + 1920 - 392 - 12);
         let (top, middle, bottom) = (50 + 12, 50 + (1080 - 100) / 2, 50 + 1080 - 100 - 12);
         for (up_down, y) in [
@@ -999,33 +999,26 @@ mod tests {
                 &screen,
                 300.0,
                 (NoticeUpDown::Bottom, NoticeAcross::Right),
-                NoticeSize::Normal
+                100
             )
             .1,
             50 + 1080 - 300 - 12
         );
     }
 
-    /// The size a card page names reaches the window as that size; anything
-    /// else is left to the setting (review of `#198`, round 2).
-    #[test]
-    fn a_page_names_its_card_size() {
-        assert_eq!(super::size_named(Some("small")), Some(NoticeSize::Small));
-        assert_eq!(super::size_named(Some("normal")), Some(NoticeSize::Normal));
-        assert_eq!(super::size_named(Some("large")), Some(NoticeSize::Large));
-        assert_eq!(super::size_named(Some("huge")), None);
-        assert_eq!(super::size_named(None), None);
-    }
-
-    /// Roadmap `1.72`: the size scales the window's width; the page scales
-    /// the cards inside it.
+    /// Roadmap `1.72`: the size, in percent, scales the window's width; the
+    /// page scales the cards inside it. A value outside the slider's range is
+    /// kept inside it.
     #[test]
     fn the_size_scales_the_width() {
         let screen = monitor(0, 0, 1920, 1080, 1.0);
-        let width = |size| placement(&screen, 100.0, TOP_CENTRE, size).2;
-        assert_eq!(width(NoticeSize::Small), 333);
-        assert_eq!(width(NoticeSize::Normal), 392);
-        assert_eq!(width(NoticeSize::Large), 470);
+        let width = |percent| placement(&screen, 100.0, TOP_CENTRE, percent).2;
+        assert_eq!(width(75), 294);
+        assert_eq!(width(100), 392);
+        assert_eq!(width(120), 470);
+        assert_eq!(width(200), 784);
+        assert_eq!(width(1), width(75), "below the range is its floor");
+        assert_eq!(width(255), width(200), "above the range is its ceiling");
     }
 
     /// The cards go on the monitor that holds most of the area.
@@ -1105,7 +1098,7 @@ mod tests {
                     event: String::new(),
                     tone: "watch",
                     theme: "system",
-                    size: "normal",
+                    size_percent: 100,
                     linger_ms: 6000,
                 },
             );

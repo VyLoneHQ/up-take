@@ -147,38 +147,25 @@ impl NoticeTheme {
     }
 }
 
-/// The cards' size (roadmap `1.72`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum NoticeSize {
-    /// Smaller than normal.
-    Small,
-    /// The size the cards have had since `ADR-0054`. The default.
-    #[default]
-    Normal,
-    /// Larger than normal, for reading from further away.
-    Large,
-}
+/// How large a card is, as a percentage of the normal card: the range the
+/// slider offers and a hand-edited value is kept in (roadmap `1.72`). The
+/// founder's rig, 2026-12-02: *"maybe make the size adjustment more precise
+/// and customizable with a slider."*
+pub const NOTICE_SIZE_PERCENT: (u8, u8) = (75, 200);
 
-impl NoticeSize {
-    /// The name the card page reads.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Small => "small",
-            Self::Normal => "normal",
-            Self::Large => "large",
-        }
-    }
+/// The size a card has by default, and had since `ADR-0054`.
+pub const NOTICE_SIZE_NORMAL: u8 = 100;
 
-    /// How much wider (and larger) a card is than at [`Self::Normal`].
-    #[must_use]
-    pub const fn factor(self) -> f64 {
-        match self {
-            Self::Small => 0.85,
-            Self::Normal => 1.0,
-            Self::Large => 1.2,
-        }
+/// What the three named sizes of the first `1.72` builds mean as a percent,
+/// for a settings file written before the slider: the scales those builds
+/// drew them at. `None` for any other word.
+#[must_use]
+pub fn legacy_notice_size_percent(name: &str) -> Option<u8> {
+    match name {
+        "small" => Some(85),
+        "normal" => Some(NOTICE_SIZE_NORMAL),
+        "large" => Some(120),
+        _ => None,
     }
 }
 
@@ -276,8 +263,14 @@ pub struct Settings {
     pub notice_across: NoticeAcross,
     /// The cards' theme (roadmap `1.72`).
     pub notice_theme: NoticeTheme,
-    /// The cards' size (roadmap `1.72`).
-    pub notice_size: NoticeSize,
+    /// How large a card is, in percent of the normal card (roadmap `1.72`),
+    /// within [`NOTICE_SIZE_PERCENT`].
+    pub notice_size_percent: u8,
+    /// The word the first `1.72` builds stored for the size (`small`,
+    /// `normal`, `large`), read only to carry it over to
+    /// [`Self::notice_size_percent`] and never written or sent again.
+    #[serde(rename = "notice_size", skip_serializing)]
+    pub legacy_notice_size: Option<String>,
     /// How long a card stays after its last event, in seconds (roadmap
     /// `1.72`); six, as since `ADR-0054`, by default.
     pub notice_seconds: u8,
@@ -329,7 +322,8 @@ impl Default for Settings {
             notice_up_down: NoticeUpDown::Top,
             notice_across: NoticeAcross::Centre,
             notice_theme: NoticeTheme::System,
-            notice_size: NoticeSize::Normal,
+            notice_size_percent: NOTICE_SIZE_NORMAL,
+            legacy_notice_size: None,
             notice_seconds: 6,
             save_directory: None,
             leave_placing_after_screenshot: false,
@@ -354,6 +348,18 @@ impl Settings {
     /// clamped to the nearer end rather than reset to the default, so a
     /// hand-edited 200 becomes the maximum rather than jumping back to 40.
     fn clamped(mut self) -> Self {
+        // A file from before the slider names a size in words. It stands in
+        // for the percent only while the percent is still the default, so a
+        // file that has both keeps the number, and a save drops the word.
+        if let Some(word) = self.legacy_notice_size.take()
+            && self.notice_size_percent == NOTICE_SIZE_NORMAL
+            && let Some(percent) = legacy_notice_size_percent(&word)
+        {
+            self.notice_size_percent = percent;
+        }
+        self.notice_size_percent = self
+            .notice_size_percent
+            .clamp(NOTICE_SIZE_PERCENT.0, NOTICE_SIZE_PERCENT.1);
         self.notice_seconds = self
             .notice_seconds
             .clamp(NOTICE_SECONDS.0, NOTICE_SECONDS.1);
@@ -441,8 +447,9 @@ pub fn save(settings: Settings) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        FILTER_RANGE, FreezeCovers, HandLaunchState, HeldPictureQuality, Language, NoticeAcross,
-        NoticeSize, NoticeTheme, NoticeUpDown, NoticesOn, OPACITY_RANGE, OcrBehaviour, Settings,
+        FILTER_RANGE, FreezeCovers, HandLaunchState, HeldPictureQuality, Language,
+        NOTICE_SIZE_PERCENT, NoticeAcross, NoticeTheme, NoticeUpDown, NoticesOn, OPACITY_RANGE,
+        OcrBehaviour, Settings,
     };
     use crate::payload_keys::{assert_keys, assert_payload_coverage};
 
@@ -460,7 +467,7 @@ mod tests {
         assert_eq!(settings.notice_up_down, NoticeUpDown::Top);
         assert_eq!(settings.notice_across, NoticeAcross::Centre);
         assert_eq!(settings.notice_theme, NoticeTheme::System);
-        assert_eq!(settings.notice_size, NoticeSize::Normal);
+        assert_eq!(settings.notice_size_percent, 100);
         assert_eq!(settings.notice_seconds, 6);
         assert_eq!(
             settings.save_directory, None,
@@ -534,7 +541,7 @@ mod tests {
                 "notice_up_down",
                 "notice_across",
                 "notice_theme",
-                "notice_size",
+                "notice_size_percent",
                 "notice_seconds",
                 "save_directory",
                 "leave_placing_after_screenshot",
@@ -578,15 +585,11 @@ mod tests {
             (serde_json::to_string(&NoticeTheme::System), "system"),
             (serde_json::to_string(&NoticeTheme::Light), "light"),
             (serde_json::to_string(&NoticeTheme::Dark), "dark"),
-            (serde_json::to_string(&NoticeSize::Small), "small"),
-            (serde_json::to_string(&NoticeSize::Normal), "normal"),
-            (serde_json::to_string(&NoticeSize::Large), "large"),
         ] {
             assert_eq!(value.unwrap_or_default(), format!("\"{word}\""));
         }
         // And the names the card page reads are the same words.
         assert_eq!(NoticeTheme::Light.name(), "light");
-        assert_eq!(NoticeSize::Large.name(), "large");
         assert_eq!(
             serde_json::to_string(&HeldPictureQuality::Fast).unwrap_or_default(),
             "\"fast\""
@@ -637,10 +640,6 @@ mod tests {
                     "a field of Settings, covered by its key table and its wire-name test",
                 ),
                 (
-                    "NoticeSize",
-                    "a field of Settings, covered by its key table and its wire-name test",
-                ),
-                (
                     "HeldPictureQuality",
                     "a field of Settings, covered by its key table and its wire-name test",
                 ),
@@ -650,5 +649,57 @@ mod tests {
                 ),
             ],
         );
+    }
+
+    #[test]
+    fn the_card_size_is_kept_inside_its_range() {
+        let low = Settings {
+            notice_size_percent: 10,
+            ..Settings::default()
+        }
+        .clamped();
+        let high = Settings {
+            notice_size_percent: 250,
+            ..Settings::default()
+        }
+        .clamped();
+        assert_eq!(low.notice_size_percent, NOTICE_SIZE_PERCENT.0);
+        assert_eq!(high.notice_size_percent, NOTICE_SIZE_PERCENT.1);
+    }
+
+    /// A file written by a build that named the size in words keeps its look:
+    /// the word becomes the percent those builds drew it at, once, and is
+    /// neither sent nor written again.
+    #[test]
+    fn a_size_named_in_words_becomes_its_percent() {
+        for (word, percent) in [("small", 85), ("normal", 100), ("large", 120)] {
+            let read: Settings = toml::from_str(&format!(
+                "notice_size = \"{word}\"
+"
+            ))
+            .unwrap_or_default();
+            assert_eq!(read.legacy_notice_size.as_deref(), Some(word));
+            let carried = read.clamped();
+            assert_eq!(carried.notice_size_percent, percent, "{word}");
+            assert_eq!(carried.legacy_notice_size, None);
+            let written = toml::to_string(&carried).unwrap_or_default();
+            assert!(!written.contains("notice_size ="), "{written}");
+            assert!(written.contains("notice_size_percent"));
+        }
+        // A number that is already there wins over the word; a word nobody
+        // knows changes nothing.
+        let both: Settings = toml::from_str(
+            "notice_size = \"small\"
+notice_size_percent = 150
+",
+        )
+        .unwrap_or_default();
+        assert_eq!(both.clamped().notice_size_percent, 150);
+        let odd: Settings = toml::from_str(
+            "notice_size = \"huge\"
+",
+        )
+        .unwrap_or_default();
+        assert_eq!(odd.clamped().notice_size_percent, 100);
     }
 }

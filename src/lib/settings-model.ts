@@ -73,9 +73,6 @@ export type NoticeAcross = 'left' | 'centre' | 'right';
 /** The cards' theme (roadmap 1.72). Rust's `NoticeTheme`. */
 export type NoticeTheme = 'system' | 'light' | 'dark';
 
-/** The cards' size (roadmap 1.72). Rust's `NoticeSize`. */
-export type NoticeSize = 'small' | 'normal' | 'large';
-
 /** The rows and columns of the card position picker, in reading order. */
 export const NOTICE_UP_DOWN: readonly NoticeUpDown[] = [
   'top',
@@ -134,7 +131,8 @@ export interface Settings {
   notice_up_down: NoticeUpDown;
   notice_across: NoticeAcross;
   notice_theme: NoticeTheme;
-  notice_size: NoticeSize;
+  /** How large a card is, in percent of the normal card. */
+  notice_size_percent: number;
   /** How long a card stays after its last event, in seconds. */
   notice_seconds: number;
   save_directory: string | null;
@@ -157,6 +155,7 @@ export interface Facts {
   autostart_registered: boolean;
   opacity_range: [number, number];
   filter_range: [number, number];
+  notice_size_range: [number, number];
   system_language: string;
   acrylic: boolean;
 }
@@ -409,17 +408,14 @@ export function panes(
               set: (value) => with_({ notice_theme: value as NoticeTheme }),
             },
             {
-              shape: 'segmented',
+              shape: 'slider',
               id: 'notice-size',
               name: say('settings.notice_size.name'),
               about: say('settings.notice_size.about'),
-              value: settings.notice_size,
-              segments: [
-                { value: 'small', label: say('settings.notice_size.small') },
-                { value: 'normal', label: say('settings.notice_size.normal') },
-                { value: 'large', label: say('settings.notice_size.large') },
-              ],
-              set: (value) => with_({ notice_size: value as NoticeSize }),
+              value: settings.notice_size_percent,
+              min: facts.notice_size_range[0],
+              max: facts.notice_size_range[1],
+              set: (value) => with_({ notice_size_percent: value }),
             },
             {
               shape: 'segmented',
@@ -779,4 +775,33 @@ export function allRows(list: Pane[]): Row[] {
   return list.flatMap((pane) =>
     pane.sections.flatMap((section) => section.rows),
   );
+}
+
+/**
+ * A slider's value with Ctrl held: the nearest multiple of ten inside
+ * `min`..`max`, the ten-times step of the founder's slider rule (1 % a step,
+ * 10 % with Ctrl). Rounded to a multiple of ten, not offset from `min`, so a
+ * range that starts at 75 still lands on 80, 90, 100.
+ */
+export function coarseValue(raw: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, Math.round(raw / 10) * 10));
+}
+
+/**
+ * The value an arrow key gives a slider: one step, or with Ctrl the next
+ * multiple of ten in that direction, kept inside `min`..`max`.
+ */
+export function nudgedValue(
+  value: number,
+  direction: 1 | -1,
+  coarse: boolean,
+  min: number,
+  max: number,
+): number {
+  const next = coarse
+    ? direction > 0
+      ? (Math.floor(value / 10) + 1) * 10
+      : (Math.ceil(value / 10) - 1) * 10
+    : value + direction;
+  return Math.min(max, Math.max(min, next));
 }

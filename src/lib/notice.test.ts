@@ -25,7 +25,7 @@ const card = (kind: string): NoticePayload => ({
   event: 'changed',
   tone: 'watch',
   theme: 'system',
-  size: 'normal',
+  size_percent: 100,
   linger_ms: LINGER_MS,
 });
 const kinds = (stack: readonly Card[]) => stack.map((c) => c.kind);
@@ -165,14 +165,15 @@ describe('the card settings (roadmap 1.72)', () => {
     expect(expire(receive([], long, 1_000, 1), 21_001)).toHaveLength(0);
   });
   it('reads the look, and anything unknown as the default', () => {
-    expect(lookOf({ ...card('a'), theme: 'light', size: 'large' })).toEqual({
-      theme: 'light',
-      size: 'large',
-    });
-    expect(lookOf({ ...card('a'), theme: 'pink', size: 'huge' })).toEqual({
-      theme: 'system',
-      size: 'normal',
-    });
+    expect(lookOf({ ...card('a'), theme: 'light', size_percent: 150 })).toEqual(
+      { theme: 'light', size: 150 },
+    );
+    expect(
+      lookOf({ ...card('a'), theme: 'pink', size_percent: Number.NaN }),
+    ).toEqual({ theme: 'system', size: 100 });
+    // Kept inside the slider's range.
+    expect(lookOf({ ...card('a'), size_percent: 5 }).size).toBe(75);
+    expect(lookOf({ ...card('a'), size_percent: 900 }).size).toBe(200);
   });
   it('draws no card whose lifetime is missing or not positive', () => {
     expect(isNotice({ ...card('a'), linger_ms: 0 })).toBe(false);
@@ -186,17 +187,17 @@ describe('the card settings (roadmap 1.72)', () => {
 // with it.
 describe('the stack look (roadmap 1.72)', () => {
   it('follows the card triggered last, and falls back when it goes', () => {
-    const dark = { ...card('a'), theme: 'dark', size: 'large' };
-    const light = { ...card('b'), theme: 'light', size: 'small' };
+    const dark = { ...card('a'), theme: 'dark', size_percent: 120 };
+    const light = { ...card('b'), theme: 'light', size_percent: 85 };
     let stack = receive([], dark, 0, 1);
     stack = receive(stack, light, 1_000, 2);
-    expect(stackLook(stack)).toEqual({ theme: 'light', size: 'small' });
+    expect(stackLook(stack)).toEqual({ theme: 'light', size: 85 });
     stack = dismiss(stack, 2);
-    expect(stackLook(stack)).toEqual({ theme: 'dark', size: 'large' });
+    expect(stackLook(stack)).toEqual({ theme: 'dark', size: 120 });
     // A repeat of the older card makes its look the stack's again.
     stack = receive(receive(stack, light, 2_000, 3), dark, 3_000, 4);
-    expect(stackLook(stack)).toEqual({ theme: 'dark', size: 'large' });
-    expect(stackLook([])).toEqual({ theme: 'system', size: 'normal' });
+    expect(stackLook(stack)).toEqual({ theme: 'dark', size: 120 });
+    expect(stackLook([])).toEqual({ theme: 'system', size: 100 });
   });
   it('orders triggers by arrival, even in the same millisecond', () => {
     const dark = { ...card('a'), theme: 'dark' };
@@ -224,13 +225,13 @@ describe('the sample card', () => {
     expect(kinds(first)).toEqual([SAMPLE_KIND, '1:changed']);
     const second = receive(
       first,
-      sample({ theme: 'dark', size: 'large', linger_ms: 15_000 }),
+      sample({ theme: 'dark', size_percent: 120, linger_ms: 15_000 }),
       20,
       3,
     );
     expect(kinds(second)).toEqual([SAMPLE_KIND, '1:changed']);
     expect(second[0]?.count).toBe(1);
-    expect(second[0]?.look).toEqual({ theme: 'dark', size: 'large' });
+    expect(second[0]?.look).toEqual({ theme: 'dark', size: 120 });
     expect(second[0]?.expiresAt).toBe(15_020);
   });
   it('can be sent away at once by a sample of one millisecond', () => {
