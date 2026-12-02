@@ -107,7 +107,8 @@
 //! seen (review of `#154`, round 24). Not probed on a real screen.
 //!
 //! ⚠️ **With *Show UP-TAKE in screen recordings* on, UP-TAKE's own drawing
-//! is in every reading, and only the border and the mark are left out.**
+//! is in every reading, and only the border, the mark and the close
+//! control with its shadow are left out ([`hover_chrome`]).**
 //! The largest other part, Placement's darkened edges, comes and goes with
 //! the overlay state, so every watcher starts again from a fresh baseline
 //! when the state changes (review of `#154`, round 2). The area's name label
@@ -692,6 +693,10 @@ fn left_out(bounds: Rect, taken: Rect, overlay_in_captures: bool) -> Vec<Rect> {
 /// would still raise the first and last frame. The control is `CLOSE_SPAN` square, so
 /// a real change under it is the only thing this costs, and the rest of the
 /// area still shows it.
+///
+/// The control's own shadow (`.close` is drawn with `0 1px 3px`) reaches past
+/// its rectangle, so the rectangle is grown by [`CLOSE_SHADOW`] on every side
+/// (the independent review of `#200`, finding 1).
 fn hover_chrome(bounds: Rect, taken: Rect) -> Option<Rect> {
     if uptake_core::interaction::chrome_is_outside(bounds) {
         return None;
@@ -699,12 +704,16 @@ fn hover_chrome(bounds: Rect, taken: Rect) -> Option<Rect> {
     // Inside the area the control does not depend on the monitors.
     let close = uptake_core::interaction::close_control(bounds, &[]);
     Some(Rect::new(
-        close.origin.x - taken.origin.x,
-        close.origin.y - taken.origin.y,
-        close.size.width,
-        close.size.height,
+        close.origin.x - taken.origin.x - CLOSE_SHADOW,
+        close.origin.y - taken.origin.y - CLOSE_SHADOW,
+        close.size.width + 2 * CLOSE_SHADOW.unsigned_abs(),
+        close.size.height + 2 * CLOSE_SHADOW.unsigned_abs(),
     ))
 }
+
+/// How far the close control's shadow (`0 1px 3px`: a 3 px blur and a 1 px
+/// drop) reaches past its rectangle, rounded up.
+const CLOSE_SHADOW: i32 = 4;
 
 /// The parts of a reading that lie under UP-TAKE's own windows, in the
 /// reading's pixels: `windows` in desktop pixels, cut to `taken`, the
@@ -1620,7 +1629,16 @@ mod tests {
                 let mut memory = Memory::default();
                 run(&mut fake, &mut memory, 2);
                 // The pointer enters: the control appears. Then it leaves.
-                fake.chrome = Some((close, 30));
+                // The control and its shadow, which reaches 4 px past it.
+                fake.chrome = Some((
+                    Rect::new(
+                        close.origin.x - 4,
+                        close.origin.y - 4,
+                        close.size.width + 8,
+                        close.size.height + 8,
+                    ),
+                    30,
+                ));
                 run(&mut fake, &mut memory, 4);
                 fake.chrome = None;
                 run(&mut fake, &mut memory, 4);
