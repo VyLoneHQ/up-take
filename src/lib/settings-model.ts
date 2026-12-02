@@ -41,7 +41,7 @@
 
 import { coachCopy, type KeyRow, type TypeRow } from './coach-copy';
 import { kindLabels } from './overlay-state';
-import { type Language, type TextKey, text } from './strings';
+import { fill, type Language, type TextKey, text } from './strings';
 
 /**
  * The panes, in the sidebar's order (`UI-UX.md` section 3.2). `ocr` joined the
@@ -63,6 +63,45 @@ export type HandLaunchState = 'placing' | 'hidden';
 
 /** Which monitor the notification cards appear on. Rust's `NoticesOn`. */
 export type NoticesOn = 'main_monitor' | 'areas_monitor';
+
+/** Where the cards sit up and down (roadmap 1.72). Rust's `NoticeUpDown`. */
+export type NoticeUpDown = 'top' | 'middle' | 'bottom';
+
+/** Where the cards sit left and right (roadmap 1.72). Rust's `NoticeAcross`. */
+export type NoticeAcross = 'left' | 'centre' | 'right';
+
+/** The cards' theme (roadmap 1.72). Rust's `NoticeTheme`. */
+export type NoticeTheme = 'system' | 'light' | 'dark';
+
+/** The rows and columns of the card position picker, in reading order. */
+export const NOTICE_UP_DOWN: readonly NoticeUpDown[] = [
+  'top',
+  'middle',
+  'bottom',
+];
+export const NOTICE_ACROSS: readonly NoticeAcross[] = [
+  'left',
+  'centre',
+  'right',
+];
+
+/** The catalogue key of each word, written out so the strings test can see
+ * that each is used. */
+const UP_DOWN_WORDS: Record<NoticeUpDown, TextKey> = {
+  top: 'settings.notice_position.top',
+  middle: 'settings.notice_position.middle',
+  bottom: 'settings.notice_position.bottom',
+};
+const ACROSS_WORDS: Record<NoticeAcross, TextKey> = {
+  left: 'settings.notice_position.left',
+  centre: 'settings.notice_position.centre',
+  right: 'settings.notice_position.right',
+};
+
+/** How long a card stays, in seconds, as the settings offer it (1.72). */
+// Three, as a segmented choice may hold (UI-UX.md section 3.2; review of #198,
+// round 5): short, the 6 s the cards have always had, and long.
+export const NOTICE_SECONDS: readonly number[] = [3, 6, 15];
 
 /** Which monitors a freeze covers. Rust's `FreezeCovers`, on the wire. */
 export type FreezeCovers = 'this_monitor' | 'every_monitor';
@@ -89,6 +128,13 @@ export interface Settings {
   /** UP-TAKE's own notification cards (ADR-0054). */
   notifications: boolean;
   notices_on: NoticesOn;
+  notice_up_down: NoticeUpDown;
+  notice_across: NoticeAcross;
+  notice_theme: NoticeTheme;
+  /** How large a card is, in percent of the normal card. */
+  notice_size_percent: number;
+  /** How long a card stays after its last event, in seconds. */
+  notice_seconds: number;
   save_directory: string | null;
   leave_placing_after_screenshot: boolean;
   auto_save_screenshots: boolean;
@@ -109,6 +155,7 @@ export interface Facts {
   autostart_registered: boolean;
   opacity_range: [number, number];
   filter_range: [number, number];
+  notice_size_range: [number, number];
   system_language: string;
   acrylic: boolean;
 }
@@ -141,6 +188,15 @@ interface Common {
   about: string;
 }
 
+/** One cell of the card position picker. */
+export interface GridCell {
+  up_down: NoticeUpDown;
+  across: NoticeAcross;
+  /** What a screen reader says, "Top, Left". */
+  label: string;
+  on: boolean;
+}
+
 /** A row the user can change, or read. */
 export type Row =
   | (Common & {
@@ -155,6 +211,14 @@ export type Row =
       value: string;
       segments: Segment<string>[];
       set: (value: string) => Settings;
+    })
+  | (Common & {
+      // A 3x3 picker laid out like a monitor (card position, 2026-12-02): one
+      // control that writes two stored settings.
+      shape: 'grid';
+      /** The nine cells in reading order, one of them `on`. */
+      cells: GridCell[];
+      set: (up_down: NoticeUpDown, across: NoticeAcross) => Settings;
     })
   | (Common & {
       shape: 'slider';
@@ -219,6 +283,8 @@ export function panes(
   facts: Facts,
 ): Pane[] {
   const say = (key: TextKey) => text(language, key);
+  const sayWith = (key: TextKey, values: Record<string, string>) =>
+    fill(language, key, values);
   const with_ = (patch: Partial<Settings>): Settings => ({
     ...settings,
     ...patch,
@@ -301,6 +367,69 @@ export function panes(
                 },
               ],
               set: (value) => with_({ notices_on: value as NoticesOn }),
+            },
+            // Roadmap 1.72: nine anchors. The founder's choice of 2026-11-24
+            // was two rows of three; on 2026-12-02 he chose one 3x3 picker
+            // instead, writing the same two settings.
+            {
+              shape: 'grid',
+              id: 'notice-position',
+              name: say('settings.notice_position.name'),
+              about: say('settings.notice_position.about'),
+              cells: NOTICE_UP_DOWN.flatMap((up_down) =>
+                NOTICE_ACROSS.map((across) => ({
+                  up_down,
+                  across,
+                  label: `${say(UP_DOWN_WORDS[up_down])}, ${say(
+                    ACROSS_WORDS[across],
+                  )}`,
+                  on:
+                    settings.notice_up_down === up_down &&
+                    settings.notice_across === across,
+                })),
+              ),
+              set: (up_down, across) =>
+                with_({ notice_up_down: up_down, notice_across: across }),
+            },
+            {
+              shape: 'segmented',
+              id: 'notice-theme',
+              name: say('settings.notice_theme.name'),
+              about: say('settings.notice_theme.about'),
+              value: settings.notice_theme,
+              segments: [
+                {
+                  value: 'system',
+                  label: say('settings.notice_theme.system'),
+                },
+                { value: 'light', label: say('settings.notice_theme.light') },
+                { value: 'dark', label: say('settings.notice_theme.dark') },
+              ],
+              set: (value) => with_({ notice_theme: value as NoticeTheme }),
+            },
+            {
+              shape: 'slider',
+              id: 'notice-size',
+              name: say('settings.notice_size.name'),
+              about: say('settings.notice_size.about'),
+              value: settings.notice_size_percent,
+              min: facts.notice_size_range[0],
+              max: facts.notice_size_range[1],
+              set: (value) => with_({ notice_size_percent: value }),
+            },
+            {
+              shape: 'segmented',
+              id: 'notice-seconds',
+              name: say('settings.notice_seconds.name'),
+              about: say('settings.notice_seconds.about'),
+              value: String(settings.notice_seconds),
+              segments: NOTICE_SECONDS.map((seconds) => ({
+                value: String(seconds),
+                label: sayWith('settings.notice_seconds.value', {
+                  n: String(seconds),
+                }),
+              })),
+              set: (value) => with_({ notice_seconds: Number(value) }),
             },
           ],
         },
@@ -646,4 +775,33 @@ export function allRows(list: Pane[]): Row[] {
   return list.flatMap((pane) =>
     pane.sections.flatMap((section) => section.rows),
   );
+}
+
+/**
+ * A slider's value with Ctrl held: the nearest multiple of ten inside
+ * `min`..`max`, the ten-times step of the founder's slider rule (1 % a step,
+ * 10 % with Ctrl). Rounded to a multiple of ten, not offset from `min`, so a
+ * range that starts at 75 still lands on 80, 90, 100.
+ */
+export function coarseValue(raw: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, Math.round(raw / 10) * 10));
+}
+
+/**
+ * The value an arrow key gives a slider: one step, or with Ctrl the next
+ * multiple of ten in that direction, kept inside `min`..`max`.
+ */
+export function nudgedValue(
+  value: number,
+  direction: 1 | -1,
+  coarse: boolean,
+  min: number,
+  max: number,
+): number {
+  const next = coarse
+    ? direction > 0
+      ? (Math.floor(value / 10) + 1) * 10
+      : (Math.ceil(value / 10) - 1) * 10
+    : value + direction;
+  return Math.min(max, Math.max(min, next));
 }
