@@ -328,6 +328,16 @@ pub fn preview(app: &AppHandle, settings_bounds: Rect) {
     wake_on_main(app, label, monitor);
 }
 
+/// Whether any card waits in `label`'s queue.
+fn has_queued(label: &str) -> bool {
+    QUEUES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .and_then(|queues| queues.get(label))
+        .is_some_and(|queue| !queue.is_empty())
+}
+
 /// Takes the sample card out of `label`'s queue before its page has taken it
 /// (review of `#198`, round 8): a sample queued for a window not yet made
 /// would otherwise make that window when the main thread gets to it, after the
@@ -394,6 +404,9 @@ pub fn show(app: &AppHandle, raised: Raised) {
 fn wake_page(app: &AppHandle, label: &str, monitor: &Monitor) -> Result<(), String> {
     let window = match app.get_webview_window(label) {
         Some(window) => window,
+        // Nothing queued (its sample was taken back, or its card already
+        // taken): no window is made to show nothing.
+        None if !has_queued(label) => return Ok(()),
         None => {
             let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App("notice/".into()))
                 .title("UP-TAKE")
@@ -427,6 +440,30 @@ fn wake_page(app: &AppHandle, label: &str, monitor: &Monitor) -> Result<(), Stri
 /// stack already on screen ([`reposition`], review of `#198`, round 2).
 static SHOWN: Mutex<Option<HashMap<String, (f64, u8)>>> = Mutex::new(None);
 
+/// Records `label` as shown at `at` (stack height and card size), or forgets
+/// it with `None`.
+fn set_shown(label: &str, at: Option<(f64, u8)>) {
+    let mut shown = SHOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    let shown = shown.get_or_insert_with(HashMap::new);
+    match at {
+        Some(at) => {
+            shown.insert(label.to_string(), at);
+        }
+        None => {
+            shown.remove(label);
+        }
+    }
+}
+
+/// Whether `label`'s window is on screen with cards.
+fn is_shown(label: &str) -> bool {
+    SHOWN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|shown| shown.contains_key(label))
+}
+
 /// Sizes and places `window` for a stack `height` logical pixels tall, drawn
 /// at `size` by its page, at the anchor the settings name now; shows it
 /// without focus, or hides it at zero.
@@ -443,14 +480,8 @@ fn place(
         (settings.notice_up_down, settings.notice_across),
         size_percent,
     );
-    {
-        let mut shown = SHOWN.lock().unwrap_or_else(PoisonError::into_inner);
-        let shown = shown.get_or_insert_with(HashMap::new);
-        if physical_height == 0 {
-            shown.remove(window.label());
-        } else {
-            shown.insert(window.label().to_string(), (height, size_percent));
-        }
+    if physical_height != 0 {
+        set_shown(window.label(), Some((height, size_percent)));
     }
     if physical_height == 0 {
         return hide_shown(window);
@@ -522,6 +553,7 @@ fn show_without_focus(hwnd: windows_sys::Win32::Foundation::HWND) {
 /// (`I-478`'s cause, measured by a drill against tao 0.37.1).
 pub(crate) fn hide_shown(window: &tauri::WebviewWindow) -> Result<(), String> {
     own_window_gone(window.label());
+    set_shown(window.label(), None);
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
@@ -740,8 +772,11 @@ pub fn give_focus_back(app: &AppHandle, window: &tauri::Window) {
         FocusBack::Window(_) => {}
         FocusBack::Nothing => {}
     }
+    // Only a window that is showing cards comes back up: a hidden one stays so.
     #[cfg(windows)]
-    if let Ok(hwnd) = window.hwnd() {
+    if is_shown(window.label())
+        && let Ok(hwnd) = window.hwnd()
+    {
         show_without_focus(hwnd.0);
     }
 }
@@ -860,6 +895,55 @@ mod tests {
             .and_then(|queues| queues.get(label))
             .map(|queue| queue.iter().map(|card| card.kind.clone()).collect())
             .unwrap_or_default()
+    }
+
+    /// Every way a card window is hidden forgets it in the shown registry, so
+    /// a later re-anchor cannot show an empty window where a monitor came back
+    /// (review of `#198`, round 9). The hide in `notice_resize` for a monitor
+    /// that is gone does not pass `place`, so the forgetting is in `hide_shown`.
+    #[test]
+    fn hiding_a_card_window_forgets_it_as_shown() {
+        let source = include_str!("notice.rs");
+        let code = source.split("#[cfg(test)]").next().unwrap_or_default();
+        let from = code.find("pub(crate) fn hide_shown(").unwrap_or(usize::MAX);
+        assert!(from < usize::MAX, "`hide_shown` is in notice.rs");
+        let body = &code[from..];
+        let end = body
+            .find(
+                "
+}
+",
+            )
+            .unwrap_or(body.len());
+        assert!(
+            body[..end].contains("set_shown(window.label(), None)"),
+            "`hide_shown` must forget the window in SHOWN"
+        );
+    }
+
+    /// The registry holds a window only while it is shown.
+    #[test]
+    fn the_shown_registry_forgets_a_window_set_to_none() {
+        super::set_shown("notice-test-shown", Some((40.0, 100)));
+        assert!(super::is_shown("notice-test-shown"));
+        super::set_shown("notice-test-shown", None);
+        assert!(!super::is_shown("notice-test-shown"));
+    }
+
+    /// A wake for a window not yet made, with nothing queued, makes none.
+    #[test]
+    fn a_wake_with_nothing_queued_makes_no_window() {
+        assert!(!super::has_queued("notice-test-empty"));
+        super::enqueue(
+            "notice-test-empty",
+            payload_of(sample_raised(Rect::new(0, 0, 1, 1))),
+        );
+        assert!(super::has_queued("notice-test-empty"));
+        assert!(super::drop_queued_sample("notice-test-empty"));
+        assert!(!super::has_queued("notice-test-empty"));
+        let source = include_str!("notice.rs");
+        let code = source.split("#[cfg(test)]").next().unwrap_or_default();
+        assert!(code.contains("None if !has_queued(label) => return Ok(())"));
     }
 
     /// A sample still queued for a monitor it has left (its window not yet
