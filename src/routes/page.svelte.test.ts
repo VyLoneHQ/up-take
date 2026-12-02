@@ -738,6 +738,39 @@ describe('an area renders the badges its state earns and no others', () => {
   });
 
   /**
+   * The founder's rig pass of 2026-12-02: a paused area looks paused. Its
+   * border and glow turn grey and a small label at its top left names it,
+   * `<name> // paused`, or `<type> // paused` when it has no name, so paused
+   * areas can be told apart from each other.
+   */
+  test('a paused area wears the paused look and says which area it is', async () => {
+    const { container } = await mount();
+    await emit('overlay://state', state());
+
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', held: true, name: 'Build bar' })],
+    });
+    expect(container.querySelector('.area')?.classList).toContain('held');
+    expect(container.querySelector('.paused-label')?.textContent?.trim()).toBe(
+      'Build bar // paused',
+    );
+
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', held: true, name: null })],
+    });
+    expect(container.querySelector('.paused-label')?.textContent?.trim()).toBe(
+      'Watch // paused',
+    );
+
+    // Not paused: nothing of it.
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', watching: true, name: 'Build bar' })],
+    });
+    expect(container.querySelector('.area')?.classList).not.toContain('held');
+    expect(container.querySelectorAll('.paused-label')).toHaveLength(0);
+  });
+
+  /**
    * Roadmap 1.58: the page tells Rust which watching marks it can see, by id
    * and the bounds it drew them at, and Rust reads only those (watch.rs
    * `confirm`). jsdom lays nothing out, so the dot's and the badge's boxes are

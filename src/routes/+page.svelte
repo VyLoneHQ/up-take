@@ -74,7 +74,7 @@ import {
 } from '#lib/overlay-state';
 import { type CssRect, isDismissKey } from '#lib/regions';
 import type { Settings } from '#lib/settings-model';
-import { isLanguage, type Language, text } from '#lib/strings';
+import { fill, isLanguage, type Language, text } from '#lib/strings';
 
 // The two appearance settings (roadmap 1.14). Held as percentages, exactly as
 // they are stored and as the settings window shows them; `appearance.ts` turns
@@ -837,6 +837,7 @@ $effect(() => {
           class:pinned={area.layer !== 'auto'}
           class:filter={area.kind === 'filter'}
           class:watch={area.kind === 'watch'}
+          class:held={area.held}
           class:with-status={area.watching || area.held}
           style="transform: translate3d({area.rect.x}px, {area.rect.y}px, 0); width: {area
             .rect.width}px; height: {area.rect.height}px"
@@ -1023,6 +1024,17 @@ $effect(() => {
               aria-label={text(language, 'area.held')}
               title={text(language, 'area.held')}
               ><span class="held-dot"></span></span
+            >
+            <!-- A paused area says which area it is (the founder, 2026-12-02):
+                 its name, or its type when it has none, then the state, so
+                 paused areas can be told apart. The border and glow go grey
+                 with it (`.area.watch.held`). Drawn after the mark, so it is
+                 on the cover list for a later area's mark. -->
+            <span class="paused-label"
+              >{fill(language, 'area.paused.label', {
+                name: area.name || area.label,
+                state: text(language, 'area.held'),
+              })}</span
             >
           {/if}
           <!-- The name the user gave the area (the founder, 2026-11-03), at
@@ -1416,6 +1428,45 @@ $effect(() => {
   .watch-dot {
     animation: none;
   }
+}
+
+/* A paused area (ADR-0053; the founder, 2026-12-02): the border and the outer
+   glow go a neutral grey that reads on a light and on a dark background, in
+   place of the type's colour, and a hovered one a lighter grey. After the
+   type's and the hover's own rules, which have the same specificity. */
+.area.watch.held {
+  border-color: rgba(150, 150, 150, 0.9);
+  box-shadow: 0 0 6px rgba(150, 150, 150, 0.35);
+}
+
+.area.watch.held.hovered {
+  border-color: rgba(190, 190, 190, 1);
+  box-shadow: 0 0 10px rgba(170, 170, 170, 0.5);
+}
+
+/* Its label, at the top left beside the grey ring. A dark pill under light
+   text, so it is legible over any background. */
+.paused-label {
+  position: absolute;
+  left: 12px;
+  top: 1px;
+  max-width: calc(100% - 14px);
+  box-sizing: border-box;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(28, 30, 34, 0.78);
+  font: 600 10px/1.3 system-ui, sans-serif;
+  color: rgba(225, 228, 232, 0.96);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* The depth and sticky marks go below it, so they do not overlap. */
+.area.held .layer-badge,
+.area.held .sticky-badge {
+  top: 17px;
 }
 
 /* The depth and sticky marks sit right of the status dot when the area has
