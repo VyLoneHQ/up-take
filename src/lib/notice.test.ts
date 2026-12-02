@@ -7,6 +7,7 @@ import {
   exitFrame,
   expire,
   hold,
+  holdFor,
   isNotice,
   LINGER_MS,
   lookOf,
@@ -275,5 +276,22 @@ describe('exitFrame', () => {
   });
   it('fades steadily, not in its first frames', () => {
     expect(exitFrame(0.1, 46, 8, drift).opacity).toBeGreaterThan(0.8);
+  });
+});
+
+describe('holdFor', () => {
+  it('does not outlive the cards the pointer was over', () => {
+    expect(holdFor([], true)).toBe(false);
+    const stack = receive([], card('a'), 0, 1, false);
+    expect(holdFor(stack, true)).toBe(true);
+    expect(holdFor(stack, false)).toBe(false);
+  });
+  it('a card after a dismissed one is not held by the old hold', () => {
+    let stack = receive([], card('a'), 0, 1, false);
+    stack = hold(stack, 100);
+    stack = dismiss(stack, 1);
+    // The page never saw a pointer leave; the next card must still expire.
+    const next = receive(stack, card('a'), 200, 2, holdFor(stack, true));
+    expect(next[0]?.remaining).toBeNull();
   });
 });
