@@ -1450,7 +1450,7 @@ $effect(() => {
   position: absolute;
   left: 12px;
   top: 1px;
-  max-width: calc(100% - 14px);
+  max-width: 240px;
   box-sizing: border-box;
   overflow: hidden;
   text-overflow: ellipsis;

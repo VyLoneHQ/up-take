@@ -159,3 +159,19 @@ describe('a paused area is grey', () => {
     );
   });
 });
+
+/**
+ * Review of #200, round 2: a paused area as small as 10 px still says which
+ * area it is. The label sits 12 px from the left, so a width capped to the
+ * area (`100% - 14px`) leaves it no room at all on a small area. It is capped
+ * by a fixed width instead and runs past the area's edge, which nothing clips.
+ * jsdom does no layout, so the rule is pinned in the source.
+ */
+describe('the paused label does not depend on the area being wide', () => {
+  const block = page.match(/\.paused-label \{([^}]*)\}/)?.[1] ?? '';
+
+  it('is not capped to the area', () => {
+    expect(block).not.toContain('%');
+    expect(block).toMatch(/max-width: \d+px;/);
+  });
+});
