@@ -189,6 +189,9 @@ fn open_windows(app: &AppHandle, rects: &[Rect]) -> Result<(), String> {
             WebviewUrl::App(format!("picker/?i={index}").into()),
         )
         .title("UP-TAKE")
+        // Clear until the page has painted its still (`picker_ready`): a
+        // window's first frame is otherwise WebView2's opaque black.
+        .transparent(true)
         .decorations(false)
         .shadow(false)
         .always_on_top(true)

@@ -1321,6 +1321,37 @@ impl Detector {
         }
     }
 
+    /// For [`Watch::Snapshot`]: the snapshot this detector holds and which
+    /// one it is ([`Tuning::snapshot`]), for the host to keep: a detector is
+    /// made again whenever the overlay state changes or the area is moved or
+    /// resized, and the snapshot must outlive that (the founder's rig pass,
+    /// 2026-12-02: *\"The snapshot feature doesn't seem to work at all\"*).
+    #[must_use]
+    pub fn snapshot(&self) -> Option<(u32, &Reference)> {
+        let snapshot = self.snapshot.as_ref()?;
+        Some((snapshot.taken, snapshot.reference.as_ref()?))
+    }
+
+    /// Whether this detector looks for a snapshot and has none yet.
+    #[must_use]
+    pub fn wants_snapshot(&self) -> bool {
+        self.snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.reference.is_none())
+    }
+
+    /// Gives a detector that looks for a snapshot the one the host kept,
+    /// number `taken`. Nothing is reported for it: the first reading says
+    /// whether it is there, as a first reading does.
+    pub fn restore_snapshot(&mut self, taken: u32, reference: Reference) {
+        if let Some(snapshot) = &mut self.snapshot {
+            snapshot.taken = taken;
+            snapshot.reference = Some(reference);
+            snapshot.showing = None;
+            snapshot.searched = None;
+        }
+    }
+
     /// How long until a covered bar that has held still would be learned
     /// again ([`RELEARN_AFTER`], `I-493`), read at `at`: the host wakes then,
     /// since a still screen sends no frame and its idle wait is two seconds
