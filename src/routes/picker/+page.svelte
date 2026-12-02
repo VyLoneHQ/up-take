@@ -37,6 +37,36 @@ function pixelAt(x: number, y: number): { x: number; y: number } {
   };
 }
 
+/** How long to wait for the two frames before showing the window anyway: a
+ * page in a window that is still hidden may be given none. */
+const PAINT_WAIT_MS = 150;
+
+const frame = (): Promise<void> =>
+  new Promise((resolve) => requestAnimationFrame(() => resolve()));
+
+let announced = false;
+
+/** Tells Rust the window may be shown, once the still is on the page's own
+ * surface: decoded (a loaded image is not yet a drawn one) and two frames
+ * painted. Shown any earlier, the window's first frame is WebView2's empty
+ * surface, which is black: every monitor went dark for a moment (the
+ * founder's rig pass, 2026-12-02). */
+async function announce(): Promise<void> {
+  if (announced || !image) return;
+  announced = true;
+  try {
+    await image.decode();
+  } catch {
+    cancel();
+    return;
+  }
+  await Promise.race([
+    frame().then(frame),
+    new Promise((resolve) => setTimeout(resolve, PAINT_WAIT_MS)),
+  ]);
+  void invoke('picker_ready', { index }).catch(() => {});
+}
+
 function cancel(): void {
   void invoke('picker_cancel').catch(() => {});
 }
@@ -117,7 +147,10 @@ onMount(() => {
           return;
         }
         url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
-        if (image) image.src = url;
+        if (image) {
+          image.src = url;
+          void announce();
+        }
       })
       .catch(() => cancel());
   };
@@ -144,12 +177,7 @@ onMount(() => {
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="stage" onpointermove={onMove} onclick={onClick}>
-  <img
-    bind:this={image}
-    alt=""
-    draggable="false"
-    onload={() => void invoke('picker_ready', { index }).catch(() => {})}
-  />
+  <img bind:this={image} alt="" draggable="false" />
   {#if pointer}
     <div class="glass" style="left: {place.left}px; top: {place.top}px">
       <canvas bind:this={canvas} width={SIDE} height={SIDE}></canvas>
@@ -163,7 +191,9 @@ onMount(() => {
 :global(body) {
   margin: 0;
   overflow: hidden;
-  background: #000;
+  /* Clear, not black: until the still is painted the window shows the screen
+   * behind it, which is what the still is a picture of. */
+  background: transparent;
 }
 
 .stage {
