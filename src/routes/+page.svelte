@@ -1030,16 +1030,20 @@ $effect(() => {
                  paused areas can be told apart. The border and glow go grey
                  with it (`.area.watch.held`). Drawn after the mark, so it is
                  on the cover list for a later area's mark. -->
+            {#if renaming?.id !== area.id}
             <span class="paused-label"
               >{fill(language, 'area.paused.label', {
                 name: area.name || area.label,
                 state: text(language, 'area.held'),
               })}</span
             >
+            {/if}
           {/if}
           <!-- The name the user gave the area (the founder, 2026-11-03), at
-               its bottom left, clear of every mark along its top. -->
-          {#if area.name && renaming?.id !== area.id}
+               its bottom left, clear of every mark along its top. Not while
+               paused: the paused label carries the name, and on a small area
+               the two would overlap. -->
+          {#if area.name && !area.held && renaming?.id !== area.id}
             <span class="name-badge">{area.name}</span>
           {/if}
           {#if renaming?.id === area.id}

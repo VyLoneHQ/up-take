@@ -770,6 +770,27 @@ describe('an area renders the badges its state earns and no others', () => {
     expect(container.querySelectorAll('.paused-label')).toHaveLength(0);
   });
 
+  // Review of #200, round 3: on a small area the name badge (bottom left)
+  // lands on the paused label (top left). The label already carries the
+  // name, so a paused area draws only the label.
+  test('a paused named area draws its name once, in the label', async () => {
+    const { container } = await mount();
+    await emit('overlay://state', state());
+
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', held: true, name: 'Build bar' })],
+    });
+    expect(container.querySelectorAll('.name-badge')).toHaveLength(0);
+    expect(container.querySelectorAll('.paused-label')).toHaveLength(1);
+
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', watching: true, name: 'Build bar' })],
+    });
+    expect(container.querySelector('.name-badge')?.textContent).toBe(
+      'Build bar',
+    );
+  });
+
   /**
    * Roadmap 1.58: the page tells Rust which watching marks it can see, by id
    * and the bounds it drew them at, and Rust reads only those (watch.rs
