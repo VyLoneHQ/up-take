@@ -466,6 +466,23 @@ mod tests {
         );
     }
 
+    /// The same for the card page's own window work: sizing and hiding a
+    /// card's window (a click on a card, or its time running out) is not done
+    /// on the event-loop thread, which may be inside a drag of the settings
+    /// window at that moment.
+    #[test]
+    fn notice_resize_does_not_run_on_the_event_loop_thread() {
+        let code = include_str!("notice.rs");
+        let at = code.find("pub fn notice_resize(").unwrap_or(usize::MAX);
+        assert!(at < usize::MAX, "`notice_resize` is in notice.rs");
+        let before = &code[..at];
+        let attribute = before.rfind("#[tauri::command").map(|from| &before[from..]);
+        assert!(
+            attribute.is_some_and(|text| text.starts_with("#[tauri::command(async)]")),
+            "`notice_resize` must be `#[tauri::command(async)]`"
+        );
+    }
+
     #[test]
     fn the_window_is_not_the_overlay() {
         // Two labels, one process. `overlay::overlay_window` looks its window

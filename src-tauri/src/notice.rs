@@ -748,7 +748,10 @@ pub fn notice_take(window: tauri::WebviewWindow) -> Vec<NoticePayload> {
 /// at `size_percent` (the size the page draws its cards in, so the window is
 /// as wide as they are, review of `#198`, round 2); size the window to it, or
 /// hide it at zero. No size is the setting's.
-#[tauri::command]
+/// `async`, so it runs off the event-loop thread: a card's page asks for this
+/// when a card is clicked away or expires, which can happen while the user is
+/// dragging another window of ours in the event loop's own move loop.
+#[tauri::command(async)]
 pub fn notice_resize(
     window: tauri::WebviewWindow,
     height: f64,
