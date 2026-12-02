@@ -105,13 +105,25 @@ onMount(() => {
     })
     .catch(() => {});
   let url = '';
-  void invoke<ArrayBuffer>('picker_still', { index })
-    .then((bytes) => {
-      url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
-      if (image) image.src = url;
-    })
-    .catch(() => cancel());
+  let stopped = false;
+  // The window is built before Rust has taken its picture, so ask until the
+  // picture exists (an empty answer means "not yet").
+  const fetchStill = (): void => {
+    void invoke<ArrayBuffer>('picker_still', { index })
+      .then((bytes) => {
+        if (stopped) return;
+        if (bytes.byteLength === 0) {
+          setTimeout(fetchStill, 25);
+          return;
+        }
+        url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+        if (image) image.src = url;
+      })
+      .catch(() => cancel());
+  };
+  fetchStill();
   return () => {
+    stopped = true;
     if (url) URL.revokeObjectURL(url);
   };
 });

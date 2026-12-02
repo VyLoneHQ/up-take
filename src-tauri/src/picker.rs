@@ -13,8 +13,8 @@
 //!   pixel under the pointer when the pick began, and never one of UP-TAKE's
 //!   own windows. A left click takes the pixel, `Esc` or a right click
 //!   cancels.
-//! * **Area's main colour** ([`panel_area_main_colour`]): the mean colour of
-//!   what is under the area right now.
+//! * **Area's main colour** ([`panel_area_main_colour`]): the most common exact colour
+//!   of what is under the area right now (not an average).
 //!
 //! # Pixels are read here, not in the page
 //!
@@ -24,7 +24,7 @@
 //! reads the colour from the lossless bitmap it holds. A canvas read in the
 //! page would be subject to colour management.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -54,6 +54,10 @@ struct Session {
 }
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+
+/// How many picker windows exist, so a pick that fails before its pictures
+/// are taken still closes them all.
+static WINDOWS: AtomicUsize = AtomicUsize::new(0);
 
 /// Whether a pick is under way.
 #[must_use]
@@ -127,8 +131,28 @@ pub fn panel_pick_colour(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Hides the panel, captures every monitor and opens the pickers.
+/// Opens the pickers, then hides the panel and captures every monitor.
+///
+/// The order is the fix for the glitch the founder saw (his rig pass,
+/// 2026-12-02: *"the screen 'glitches' a bit before the color picker and the
+/// loop appears"*). It used to hide the panel, capture each monitor in turn
+/// (every capture took the overlay's drawing out of the picture and put it
+/// back, so area frames blinked once per monitor), and only then build the
+/// picker windows, so the screen sat bare while WebView2 started. Now the
+/// windows are built hidden and start loading first, the drawing steps aside
+/// once for all monitors, and the pages take their pictures the moment they
+/// exist. Nothing is visible until a picture is decoded.
 fn begin(app: &AppHandle, area: AreaId) -> Result<(), String> {
+    let monitors: Vec<Rect> = crate::overlay::monitors_cached()
+        .iter()
+        .map(|monitor| monitor.bounds)
+        .collect();
+    if monitors.is_empty() {
+        return Err("no monitor to pick from".into());
+    }
+    let built = app.clone();
+    let rects = monitors.clone();
+    on_main(app, move || open_windows(&built, &rects))??;
     let hidden = app.clone();
     on_main(app, move || {
         if let Some(window) = hidden.get_webview_window(crate::panel::LABEL) {
@@ -137,30 +161,27 @@ fn begin(app: &AppHandle, area: AreaId) -> Result<(), String> {
     })?;
     // Let the compositor take the panel off the screen before the capture.
     crate::freeze::present_frames();
-    let mut shots = Vec::new();
-    for monitor in crate::overlay::monitors_cached() {
-        let rect = monitor.bounds;
-        let captured = crate::overlay::capture_aside(app, rect, || {
-            uptake_capture::capture_region(rect).map_err(|error| error.to_string())
-        })?;
-        let png = crate::output::encode_png(&captured.bitmap)?;
-        shots.push(Shot {
-            rect: captured.rect,
-            bitmap: captured.bitmap,
-            png,
-        });
-    }
-    if shots.is_empty() {
-        return Err("no monitor to pick from".into());
-    }
-    let rects: Vec<Rect> = shots.iter().map(|shot| shot.rect).collect();
+    let shots = crate::overlay::capture_aside_many(app, monitors.clone(), || {
+        let mut shots = Vec::new();
+        for rect in &monitors {
+            let captured =
+                uptake_capture::capture_region(*rect).map_err(|error| error.to_string())?;
+            let png = crate::output::encode_png(&captured.bitmap)?;
+            shots.push(Shot {
+                rect: captured.rect,
+                bitmap: captured.bitmap,
+                png,
+            });
+        }
+        Ok(shots)
+    })?;
     *SESSION.lock().unwrap_or_else(PoisonError::into_inner) = Some(Session { area, shots });
-    let built = app.clone();
-    on_main(app, move || open_windows(&built, &rects))?
+    Ok(())
 }
 
 /// One window per monitor, hidden until its page has the picture.
 fn open_windows(app: &AppHandle, rects: &[Rect]) -> Result<(), String> {
+    WINDOWS.store(0, Ordering::SeqCst);
     for (index, rect) in rects.iter().enumerate() {
         let window = WebviewWindowBuilder::new(
             app,
@@ -177,9 +198,11 @@ fn open_windows(app: &AppHandle, rects: &[Rect]) -> Result<(), String> {
         .visible(false)
         .build()
         .map_err(|error| format!("could not make a picker window: {error}"))?;
+        WINDOWS.store(index + 1, Ordering::SeqCst);
         // Moved onto its monitor before it is sized, so the size is read at
         // that monitor's scale; and placed again after, as moving a window
-        // across scales can nudge it.
+        // across scales can nudge it. The window is hidden, so none of this
+        // is seen.
         let at = tauri::PhysicalPosition::new(rect.origin.x, rect.origin.y);
         let size = tauri::PhysicalSize::new(rect.size.width, rect.size.height);
         window
@@ -236,20 +259,25 @@ pub fn picker_focus(app: AppHandle, index: usize) {
     });
 }
 
-/// IPC surface: the picture of monitor `index`, a PNG.
+/// IPC surface: the picture of monitor `index`, a PNG. **Empty** while the
+/// pictures are still being taken (the windows load first, so the page asks
+/// again shortly).
 ///
 /// # Errors
 ///
 /// When no pick is under way or the monitor is unknown.
 #[tauri::command]
 pub fn picker_still(index: usize) -> Result<tauri::ipc::Response, String> {
-    SESSION
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        .and_then(|session| session.shots.get(index))
-        .map(|shot| tauri::ipc::Response::new(shot.png.clone()))
-        .ok_or_else(|| "no picture to pick from".to_owned())
+    let session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
+    match session.as_ref() {
+        Some(session) => session
+            .shots
+            .get(index)
+            .map(|shot| tauri::ipc::Response::new(shot.png.clone()))
+            .ok_or_else(|| "no picture to pick from".to_owned()),
+        None if is_active() => Ok(tauri::ipc::Response::new(Vec::<u8>::new())),
+        None => Err("no picture to pick from".to_owned()),
+    }
 }
 
 /// The colour at pixel (`x`, `y`) of monitor `index`'s picture.
@@ -284,7 +312,7 @@ fn finish(app: &AppHandle, colour: Option<[u8; 3]>) {
         .unwrap_or_else(PoisonError::into_inner)
         .take();
     let closing = app.clone();
-    let count = session.as_ref().map_or(0, |session| session.shots.len());
+    let count = WINDOWS.swap(0, Ordering::SeqCst);
     let closed = on_main(app, move || {
         for index in 0..count {
             crate::notice::own_window_gone(&label(index));
@@ -324,7 +352,7 @@ pub fn panel_area_main_colour(app: AppHandle) -> Result<(), String> {
             let read = crate::overlay::capture_aside(&app, bounds, || {
                 uptake_capture::capture_region(bounds).map_err(|error| error.to_string())
             });
-            match read.map(|captured| captured.bitmap.average_colour()) {
+            match read.map(|captured| captured.bitmap.main_colour()) {
                 Ok(Some(colour)) => apply(&app, area, colour, true),
                 Ok(None) => {}
                 Err(error) => crate::diagnostics::trouble("picker: main colour not read", &error),
