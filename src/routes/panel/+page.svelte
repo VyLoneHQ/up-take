@@ -186,12 +186,14 @@ function set(command: string, args: Record<string, unknown>): void {
   done();
 }
 
+// The buttons under the row's "Notify when" label: only what follows it. The
+// right-click menu keeps the full sentences (`menu.watch.*`).
 const watchLabel: Record<PanelWatch, TextKey> = {
-  changes: 'menu.watch.changes',
-  settles: 'menu.watch.settles',
-  fills: 'menu.watch.fills',
-  colour: 'menu.watch.colour',
-  snapshot: 'menu.watch.snapshot',
+  changes: 'panel.watch.mode.changes',
+  settles: 'panel.watch.mode.settles',
+  fills: 'panel.watch.mode.fills',
+  colour: 'panel.watch.mode.colour',
+  snapshot: 'panel.watch.mode.snapshot',
 };
 
 const directionLabel: Record<PanelDirection, TextKey> = {
@@ -384,7 +386,7 @@ onMount(() => {
 
     {#if view.watch}
       <div class="field">
-        <span class="label">{text(language, 'menu.watch')}</span>
+        <span class="label">{text(language, 'panel.watch.mode')}</span>
         <div class="choice wrap" role="radiogroup">
           {#each WATCHES as watch}
             <button
@@ -1041,8 +1043,16 @@ input[type='range']:focus-visible::-webkit-slider-thumb {
   flex-wrap: wrap;
 }
 
+/* The whole text always shows: a long one wraps inside its button, and is
+   never clipped or cut short with an ellipsis. */
 .choice.wrap button {
   flex: 0 1 auto;
+  max-width: 100%;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 
 /* One row however long the words: each button as wide as its text. */

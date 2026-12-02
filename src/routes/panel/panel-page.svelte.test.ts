@@ -295,13 +295,36 @@ test('each of the four sliders takes Ctrl, pressed and let go', async () => {
   }
 });
 
+// His rig pass of 2026-12-02: the mode buttons each began with "Notify when"
+// and, wrapped, read as five identical cut-off buttons. The row says it once
+// and each button says only what follows.
+test('the watch modes sit under one "Notify when" label', async () => {
+  render(Page);
+  await settle();
+  const label = [...document.querySelectorAll('.label')].find(
+    (candidate) => candidate.textContent?.trim() === 'Notify when',
+  );
+  expect(label).toBeDefined();
+  const names = [
+    'It changes',
+    'It stops changing',
+    'The bar is full',
+    'A colour appears',
+    'It looks like a snapshot',
+  ];
+  for (const name of names) expect(button(name)).toBeDefined();
+  const group = button('It changes').parentElement;
+  const radios = [...(group?.querySelectorAll('[role="radio"]') ?? [])];
+  expect(radios.map((radio) => radio.textContent?.trim())).toEqual(names);
+});
+
 // Roadmap 1.61, the bar mode on his design of 2026-11-10: a direction, and
 // percentages to be told at on the way, each sent in the area's tuning; the
 // tolerance slider, which the bar does not use, is not shown.
 test('the bar mode shows its direction and its percentages', async () => {
   render(Page);
   await settle();
-  button('Notify when the bar is full').click();
+  button('The bar is full').click();
   expect(lastSet()).toEqual(['panel_set_watch', { watch: 'fills' }]);
   expect(document.body.textContent).not.toContain('Fills from');
   replies.set('panel_view', { ...WATCH, watch: 'fills' });
@@ -349,7 +372,7 @@ test('the bar mode shows its direction and its percentages', async () => {
 test('the colour mode shows its colour, its closeness and its share', async () => {
   render(Page);
   await settle();
-  button('Notify when a colour appears').click();
+  button('A colour appears').click();
   expect(lastSet()).toEqual(['panel_set_watch', { watch: 'colour' }]);
   replies.set('panel_view', { ...WATCH, watch: 'colour' });
   handlers.get('panel://changed')?.();
@@ -411,7 +434,7 @@ test('the colour mode shows its colour, its closeness and its share', async () =
 test('the snapshot mode shows its similarity and takes a new snapshot', async () => {
   render(Page);
   await settle();
-  button('Notify when it looks like a snapshot').click();
+  button('It looks like a snapshot').click();
   expect(lastSet()).toEqual(['panel_set_watch', { watch: 'snapshot' }]);
   replies.set('panel_view', { ...WATCH, watch: 'snapshot' });
   handlers.get('panel://changed')?.();
@@ -479,7 +502,7 @@ test('a type shows only its own rows', async () => {
   });
   render(Page);
   await settle();
-  expect(document.body.textContent).not.toContain('Notify when it changes');
+  expect(document.body.textContent).not.toContain('Notify when');
   expect(document.body.textContent).not.toContain('Pause');
   expect(document.body.textContent).not.toContain('Sampling rate');
   button('Keep top left').click();
@@ -569,7 +592,7 @@ test('using a control gives the keyboard back, typing a name does not', async ()
   expect(returns()).toBe(0);
   button('Always on top').click();
   expect(returns()).toBe(1);
-  button('Notify when it stops changing').click();
+  button('It stops changing').click();
   expect(returns()).toBe(2);
   switchNamed('Click-through').click();
   expect(returns()).toBe(3);

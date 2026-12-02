@@ -95,6 +95,36 @@
       "de": "Fortsetzen",
       "de_from": "454d1d8a"
     },
+    "panel.watch.mode": {
+      "en": "Notify when",
+      "de": "Melden, wenn",
+      "de_from": "63637874"
+    },
+    "panel.watch.mode.changes": {
+      "en": "It changes",
+      "de": "sich etwas ändert",
+      "de_from": "1027db21"
+    },
+    "panel.watch.mode.settles": {
+      "en": "It stops changing",
+      "de": "es zur Ruhe kommt",
+      "de_from": "7bc91f40"
+    },
+    "panel.watch.mode.fills": {
+      "en": "The bar is full",
+      "de": "der Balken voll ist",
+      "de_from": "bf9aeaac"
+    },
+    "panel.watch.mode.colour": {
+      "en": "A colour appears",
+      "de": "eine Farbe erscheint",
+      "de_from": "70dfdf86"
+    },
+    "panel.watch.mode.snapshot": {
+      "en": "It looks like a snapshot",
+      "de": "es wie ein Schnappschuss aussieht",
+      "de_from": "80b8fa9c"
+    },
     "menu.watch.changes": {
       "en": "Notify when it changes",
       "de": "Melden, wenn sich etwas ändert",
