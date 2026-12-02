@@ -48,9 +48,9 @@ let announced = false;
 
 /** Tells Rust the window may be shown, once the still is on the page's own
  * surface: decoded (a loaded image is not yet a drawn one) and two frames
- * painted. Shown any earlier, the window's first frame is WebView2's empty
- * surface, which is black: every monitor went dark for a moment (the
- * founder's rig pass, 2026-12-02). */
+ * painted. Shown on the image's load event, as before, every monitor went
+ * dark for a moment on the founder's rig (2026-12-02); waiting for the
+ * decode and two frames is the remedy, which his rig pass is to confirm. */
 async function announce(): Promise<void> {
   if (announced || !image) return;
   announced = true;
