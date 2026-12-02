@@ -205,6 +205,26 @@
       "de": "Beliebig wenig",
       "de_from": "ebc3bd93"
     },
+    "menu.watch.snapshot": {
+      "en": "Notify when it looks like a snapshot",
+      "de": "Melden, wenn es wie ein Schnappschuss aussieht",
+      "de_from": "6d46e281"
+    },
+    "notice.event.matched": {
+      "en": "looks like the snapshot",
+      "de": "sieht wie der Schnappschuss aus",
+      "de_from": "aa0c4efb"
+    },
+    "panel.watch.similarity": {
+      "en": "How alike",
+      "de": "Wie gleich",
+      "de_from": "b90903e9"
+    },
+    "panel.watch.snapshot.take": {
+      "en": "Take a new snapshot",
+      "de": "Neuen Schnappschuss nehmen",
+      "de_from": "478593d1"
+    },
     "panel.watch.share.percent": {
       "en": "{n}% of the area",
       "de": "{n} % der Fläche",

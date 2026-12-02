@@ -831,6 +831,8 @@ mod tests {
                 "marks",
                 "colour",
                 "closeness_permille",
+                "similarity_permille",
+                "snapshot",
                 "colour_from_area",
             ],
         );
