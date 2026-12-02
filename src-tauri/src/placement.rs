@@ -2407,6 +2407,9 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             };
             let key = match mode() {
                 _ if was_taken => None,
+                // Picking a colour from the screen has the keyboard: `Esc` is
+                // the picker's, and no key is placing's while it is up.
+                _ if crate::picker::is_active() => None,
                 Mode::Placement => {
                     let (ctrl, alt, win) = modifiers();
                     // Only a bare key can arm, so only a bare key needs the layout.

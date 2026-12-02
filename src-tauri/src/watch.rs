@@ -2446,16 +2446,21 @@ mod tests {
             // its defaults, and the mode and its fields cross whole.
             let old: Result<Tuning, _> = serde_json::from_str(r#"{"notify":"each"}"#);
             assert_eq!(
-                old.ok()
-                    .map(|tuning| (tuning.colour, tuning.closeness_permille)),
+                old.ok().map(|tuning| (
+                    tuning.colour,
+                    tuning.closeness_permille,
+                    tuning.colour_from_area
+                )),
                 Some((
                     uptake_core::watch::COLOUR_DEFAULT,
-                    uptake_core::watch::CLOSENESS_PERMILLE_DEFAULT
+                    uptake_core::watch::CLOSENESS_PERMILLE_DEFAULT,
+                    false
                 ))
             );
             let colour = Tuning {
                 colour: [12, 34, 56],
                 closeness_permille: 250,
+                colour_from_area: true,
                 ..Tuning::default()
             };
             let snapshot = Tuning {
