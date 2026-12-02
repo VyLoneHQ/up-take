@@ -156,6 +156,15 @@ pub const NOTICE_SIZE_PERCENT: (u8, u8) = (75, 200);
 /// The size a card has by default, and had since `ADR-0054`.
 pub const NOTICE_SIZE_NORMAL: u8 = 100;
 
+/// What a settings file with no `notice_size_percent` key reads as, outside
+/// [`NOTICE_SIZE_PERCENT`] so it cannot be a number anyone wrote. `clamped`
+/// turns it into the legacy word's percent, or the normal size.
+const NOTICE_SIZE_UNSET: u8 = 0;
+
+fn notice_size_unset() -> u8 {
+    NOTICE_SIZE_UNSET
+}
+
 /// What the three named sizes of the first `1.72` builds mean as a percent,
 /// for a settings file written before the slider: the scales those builds
 /// drew them at. `None` for any other word.
@@ -265,6 +274,9 @@ pub struct Settings {
     pub notice_theme: NoticeTheme,
     /// How large a card is, in percent of the normal card (roadmap `1.72`),
     /// within [`NOTICE_SIZE_PERCENT`].
+    /// A file with no such key reads as [`NOTICE_SIZE_UNSET`] until
+    /// `clamped` settles it, so an explicit 100 can be told from an absent one.
+    #[serde(default = "notice_size_unset")]
     pub notice_size_percent: u8,
     /// The word the first `1.72` builds stored for the size (`small`,
     /// `normal`, `large`), read only to carry it over to
@@ -349,13 +361,14 @@ impl Settings {
     /// hand-edited 200 becomes the maximum rather than jumping back to 40.
     fn clamped(mut self) -> Self {
         // A file from before the slider names a size in words. It stands in
-        // for the percent only while the percent is still the default, so a
-        // file that has both keeps the number, and a save drops the word.
-        if let Some(word) = self.legacy_notice_size.take()
-            && self.notice_size_percent == NOTICE_SIZE_NORMAL
-            && let Some(percent) = legacy_notice_size_percent(&word)
-        {
-            self.notice_size_percent = percent;
+        // for the percent only when no percent was written, so a file that
+        // has both keeps the number (even 100), and a save drops the word.
+        let word = self
+            .legacy_notice_size
+            .take()
+            .and_then(|word| legacy_notice_size_percent(&word));
+        if self.notice_size_percent == NOTICE_SIZE_UNSET {
+            self.notice_size_percent = word.unwrap_or(NOTICE_SIZE_NORMAL);
         }
         self.notice_size_percent = self
             .notice_size_percent
@@ -701,5 +714,27 @@ notice_size_percent = 150
         )
         .unwrap_or_default();
         assert_eq!(odd.clamped().notice_size_percent, 100);
+    }
+
+    /// An explicit 100 % is a number the user wrote, and beats the word an
+    /// older build left beside it (review of `#198`, round 7): the word stands
+    /// in only when no percent was ever written.
+    #[test]
+    fn an_explicit_normal_percent_beats_the_legacy_word() {
+        let explicit: Settings = toml::from_str(
+            "notice_size = \"small\"
+notice_size_percent = 100
+",
+        )
+        .unwrap_or_default();
+        assert_eq!(explicit.clamped().notice_size_percent, 100);
+        let absent: Settings = toml::from_str(
+            "notice_size = \"small\"
+",
+        )
+        .unwrap_or_default();
+        assert_eq!(absent.clamped().notice_size_percent, 85);
+        let neither: Settings = toml::from_str("").unwrap_or_default();
+        assert_eq!(neither.clamped().notice_size_percent, 100);
     }
 }
