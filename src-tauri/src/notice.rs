@@ -464,6 +464,16 @@ fn retire(list: &mut [OwnWindow], label: &str, now: std::time::Instant) {
     }
 }
 
+/// Where UP-TAKE's own windows are on screen right now: [`own_windows`]
+/// without the ones that have just gone.
+pub fn own_windows_on_screen() -> Vec<Rect> {
+    let list = OWN_WINDOWS.lock().unwrap_or_else(PoisonError::into_inner);
+    list.iter()
+        .filter(|own| own.gone_at.is_none())
+        .map(|own| own.rect)
+        .collect()
+}
+
 /// [`own_windows`]'s rule: drops what has been gone for [`GONE_GRACE`].
 fn listed(list: &mut Vec<OwnWindow>, now: std::time::Instant) -> Vec<Rect> {
     list.retain(|own| {
