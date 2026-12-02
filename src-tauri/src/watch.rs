@@ -1,7 +1,7 @@
 //! The host half of watch areas (roadmap `1.58`, `ADR-0048`): reading each
 //! watching area's region when its screen changes and raising UP-TAKE's own notification
 //! card (`ADR-0054`, `crate::notice`) when what it shows changes, stops
-//! changing, or, over a progress bar, is full and reaches the area's own
+//! changing, shows a colour the user chose, or, over a progress bar, is full and reaches the area's own
 //! percentages (roadmap `1.61`).
 //!
 //! The rule for *what counts* as a change is `uptake_core::watch`, which needs
@@ -1105,7 +1105,9 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                 // black down both ends would never fill: for the bar mode
                 // UP-TAKE's own drawing is unknown, not black (roadmap
                 // `1.61`). Every other choice compares it black, as before.
-                if target.watch == Watch::Fills {
+                // The colour mode likewise: a black border would read as a
+                // black colour appearing.
+                if matches!(target.watch, Watch::Fills | Watch::Colour) {
                     hidden.extend(own);
                 } else {
                     leave_out(&mut captured.bitmap, &own);
@@ -1118,9 +1120,20 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                 watcher.picture = Some(size);
                 // The region's own size: the GPU route reads it averaged down
                 // to one texel per cell, and the cells are the region's.
+                // Colour is kept only by an area that looks for one; every
+                // other reading is greyscale, as the privacy note says
+                // (`uptake_core::watch`, roadmap `1.61`).
                 let fingerprint =
-                    Fingerprint::of_region(&captured.bitmap, captured.rect.size, &hidden)
-                        .map(|print| print.under_own_window(windowed));
+                    Fingerprint::of_region(&captured.bitmap, captured.rect.size, &hidden).map(
+                        |print| {
+                            let print = print.under_own_window(windowed);
+                            if target.watch == Watch::Colour {
+                                print
+                            } else {
+                                print.without_colour()
+                            }
+                        },
+                    );
                 if switched {
                     // Another route: re-anchored, not compared (round 6).
                     if let Some(fingerprint) = fingerprint {
@@ -1235,6 +1248,7 @@ fn card_moment(event: Event) -> (String, String) {
             format!("reached-{percent}"),
             crate::strings::fill(Text::NoticeReached, &[("n", &percent.to_string())]),
         ),
+        Event::Appeared => ("appeared".into(), text(Text::NoticeAppeared).into()),
     }
 }
 
@@ -2427,6 +2441,31 @@ mod tests {
                 old.ok().map(|tuning| (tuning.direction, tuning.marks)),
                 Some((Direction::Auto, [0; MARKS]))
             );
+            // Roadmap 1.61's colour mode: a tuning saved before it reads with
+            // its defaults, and the mode and its fields cross whole.
+            let old: Result<Tuning, _> = serde_json::from_str(r#"{"notify":"each"}"#);
+            assert_eq!(
+                old.ok().map(|tuning| (
+                    tuning.colour,
+                    tuning.closeness_permille,
+                    tuning.colour_from_area
+                )),
+                Some((
+                    uptake_core::watch::COLOUR_DEFAULT,
+                    uptake_core::watch::CLOSENESS_PERMILLE_DEFAULT,
+                    false
+                ))
+            );
+            let colour = Tuning {
+                colour: [12, 34, 56],
+                closeness_permille: 250,
+                colour_from_area: true,
+                ..Tuning::default()
+            };
+            let json = serde_json::to_string(&(Watch::Colour, colour)).unwrap_or_default();
+            assert!(json.contains(r#""colour""#), "{json}");
+            let back: Result<(Watch, Tuning), _> = serde_json::from_str(&json);
+            assert_eq!(back.ok(), Some((Watch::Colour, colour)));
         }
 
         /// Roadmap `1.65`: an area with a sampling rate of one reading a

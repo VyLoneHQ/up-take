@@ -6,10 +6,15 @@
  */
 
 /** What a watch area tells the user about. */
-export type PanelWatch = 'changes' | 'settles' | 'fills';
+export type PanelWatch = 'changes' | 'settles' | 'fills' | 'colour';
 
 /** The watch choices, in the order the panel shows them (the menu's). */
-export const WATCHES: readonly PanelWatch[] = ['changes', 'settles', 'fills'];
+export const WATCHES: readonly PanelWatch[] = [
+  'changes',
+  'settles',
+  'fills',
+  'colour',
+];
 
 /** Which end a bar fills from, for "fills" (roadmap 1.61). */
 export type PanelDirection =
@@ -57,6 +62,14 @@ export interface PanelTuning {
   /** For "fills": the percentages it also notifies at, 1 to 99; 0 is an
    * unused slot. Always {@link MARKS} long. */
   marks: number[];
+  /** For "colour": the colour to look for, red, green and blue, 0 to 255. */
+  colour: number[];
+  /** For "colour": how close a cell must be, in thousandths of the largest
+   * distance, 10 to 1000 (Rust's `CLOSENESS_PERMILLE`). */
+  closeness_permille: number;
+  /** For "colour": the colour was taken with *Area's main colour*, so the
+   * first reading is a baseline (Rust's `Tuning::colour_from_area`). */
+  colour_from_area: boolean;
 }
 
 /** The minimum gaps the panel offers, in ms: none, 0.1 s, 1 s, 10 s, 1 min. */
@@ -126,6 +139,31 @@ export const SETTLE_RANGE: SliderRange = {
  * bar itself, which always notifies. */
 export const MARK_RANGE: SliderRange = { min: 0, max: 99, step: 1 };
 
+/** The closeness slider, for "colour" (roadmap 1.61), in thousandths of the
+ * largest distance: 1 % on the left to the whole distance on the right, 1 %
+ * a step (Rust's `CLOSENESS_PERMILLE`). */
+export const CLOSENESS_RANGE: SliderRange = { min: 10, max: 1_000, step: 10 };
+
+/** `#rrggbb` for a colour as Rust sends it. */
+export function toHex(colour: readonly number[]): string {
+  return `#${[0, 1, 2]
+    .map((at) =>
+      Math.min(255, Math.max(0, Math.round(colour[at] ?? 0)))
+        .toString(16)
+        .padStart(2, '0'),
+    )
+    .join('')}`;
+}
+
+/** The colour `#rrggbb` names, as Rust takes it; `null` for anything else. */
+export function fromHex(hex: string): number[] | null {
+  const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+  if (!match) return null;
+  return [match[1], match[2], match[3]].map((part) =>
+    Number.parseInt(part ?? '0', 16),
+  );
+}
+
 /** Which of a bar's percentage sliders the panel shows: the first always,
  * and each further one once the one before it, or itself, is set, so the
  * unused slots are one slider and not four. */
@@ -183,6 +221,11 @@ export function fraction(range: SliderRange, value: number): number {
 const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 0;
 
+/** Whether a value from Rust is a whole number inside `range`, as Rust clamps
+ * it. */
+const inRange = (value: unknown, range: SliderRange): value is number =>
+  isCount(value) && value >= range.min && value <= range.max;
+
 /** Whether a value from Rust is a watch area's tuning. */
 export function isPanelTuning(value: unknown): value is PanelTuning {
   if (typeof value !== 'object' || value === null) return false;
@@ -199,7 +242,12 @@ export function isPanelTuning(value: unknown): value is PanelTuning {
     (DIRECTIONS as readonly string[]).includes(tuning.direction) &&
     Array.isArray(tuning.marks) &&
     tuning.marks.length === MARKS &&
-    tuning.marks.every((mark) => isCount(mark) && mark <= 99)
+    tuning.marks.every((mark) => isCount(mark) && mark <= 99) &&
+    Array.isArray(tuning.colour) &&
+    tuning.colour.length === 3 &&
+    tuning.colour.every((channel) => isCount(channel) && channel <= 255) &&
+    inRange(tuning.closeness_permille, CLOSENESS_RANGE) &&
+    typeof tuning.colour_from_area === 'boolean'
   );
 }
 

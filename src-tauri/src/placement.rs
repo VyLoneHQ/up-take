@@ -2407,6 +2407,9 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             };
             let key = match mode() {
                 _ if was_taken => None,
+                // Picking a colour from the screen has the keyboard: `Esc` is
+                // the picker's, and no key is placing's while it is up.
+                _ if crate::picker::is_active() => None,
                 Mode::Placement => {
                     let (ctrl, alt, win) = modifiers();
                     // Only a bare key can arm, so only a bare key needs the layout.
@@ -4728,6 +4731,7 @@ fn menu_rows(area: &overlay::AreaSummary) -> Vec<MenuRow> {
                 (Watch::Changes, Text::MenuWatchChanges),
                 (Watch::Settles, Text::MenuWatchSettles),
                 (Watch::Fills, Text::MenuWatchFills),
+                (Watch::Colour, Text::MenuWatchColour),
             ]
             .into_iter()
             .map(|(watch, label)| {
@@ -6656,7 +6660,7 @@ mod tests {
             let rows = menu_rows(&summary(kind, Layer::Auto, Input::Interactive));
             assert_eq!(list(&rows).is_some(), kind == AreaType::Watch, "{kind:?}");
         }
-        for watch in [Watch::Changes, Watch::Settles, Watch::Fills] {
+        for watch in [Watch::Changes, Watch::Settles, Watch::Fills, Watch::Colour] {
             let area = crate::overlay::AreaSummary {
                 watch,
                 ..summary(AreaType::Watch, Layer::Auto, Input::PassThrough)
@@ -6681,6 +6685,11 @@ mod tests {
                         "Notify when the bar is full",
                         MenuAction::SetWatch(Watch::Fills),
                         watch == Watch::Fills
+                    ),
+                    (
+                        "Notify when a colour appears",
+                        MenuAction::SetWatch(Watch::Colour),
+                        watch == Watch::Colour
                     ),
                 ],
                 "{watch:?}"
