@@ -3,6 +3,8 @@ import {
   type Card,
   cardText,
   dismiss,
+  EXIT_FADE_END,
+  exitFrame,
   expire,
   hold,
   isNotice,
@@ -247,5 +249,31 @@ describe('the sample card', () => {
         event: '',
       }),
     ).toBe('Sample card // This is how your cards will look.');
+  });
+});
+
+describe('exitFrame', () => {
+  const drift = { x: 8, y: 0 };
+  it('never crops a card that is still visible', () => {
+    for (let i = 0; i <= 400; i += 1) {
+      const f = exitFrame(i / 400, 46, 8, drift);
+      if (f.opacity > 0) {
+        expect(f.clip).toBe(false);
+        expect(f.height).toBe(46);
+        expect(f.gap).toBe(8);
+      }
+    }
+  });
+  it('fades whole, then folds its slot shut', () => {
+    const start = exitFrame(0, 46, 8, drift);
+    expect(start).toMatchObject({ opacity: 1, height: 46, scale: 1 });
+    const mid = exitFrame(EXIT_FADE_END, 46, 8, drift);
+    expect(mid.opacity).toBe(0);
+    expect(mid.height).toBe(46);
+    const end = exitFrame(1, 46, 8, drift);
+    expect(end).toMatchObject({ opacity: 0, height: 0, gap: 0 });
+  });
+  it('fades steadily, not in its first frames', () => {
+    expect(exitFrame(0.1, 46, 8, drift).opacity).toBeGreaterThan(0.8);
   });
 });

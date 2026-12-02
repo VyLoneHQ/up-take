@@ -310,3 +310,45 @@ export function nextExpiry(stack: readonly Card[]): number | null {
   }
   return next;
 }
+
+/** Where in a leaving card's progress its fade ends and its slot starts to fold. */
+export const EXIT_FADE_END = 0.5;
+
+/**
+ * How a leaving card looks at `progress` (0 at the start of its exit, 1 at
+ * the end), in two parts that never overlap: it fades and drifts, whole and
+ * unclipped, and only once it is fully invisible does its slot (the card's
+ * `height` and bottom `gap`) fold shut so the cards below glide up. Folding
+ * while the card was still visible cropped its bottom and left a strip of its
+ * top fading (the founder's rig, 2026-12-02).
+ */
+export function exitFrame(
+  progress: number,
+  height: number,
+  gap: number,
+  drift: { x: number; y: number },
+): {
+  opacity: number;
+  dx: number;
+  dy: number;
+  scale: number;
+  height: number;
+  gap: number;
+  clip: boolean;
+} {
+  const ease = (x: number) =>
+    x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2;
+  const fade = ease(Math.min(1, Math.max(0, progress / EXIT_FADE_END)));
+  const fold = ease(
+    Math.min(1, Math.max(0, (progress - EXIT_FADE_END) / (1 - EXIT_FADE_END))),
+  );
+  return {
+    opacity: 1 - fade,
+    dx: drift.x * fade,
+    dy: drift.y * fade,
+    scale: 1 - 0.03 * fade,
+    height: (1 - fold) * height,
+    gap: (1 - fold) * gap,
+    clip: progress > EXIT_FADE_END,
+  };
+}

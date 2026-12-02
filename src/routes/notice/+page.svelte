@@ -3,12 +3,13 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { onMount } from 'svelte';
 import { flip } from 'svelte/animate';
-import { cubicInOut, cubicOut, linear } from 'svelte/easing';
+import { cubicOut, linear } from 'svelte/easing';
 import { scale } from 'svelte/transition';
 import {
   type Card,
   cardText,
   dismiss,
+  exitFrame,
   expire,
   hold,
   isNotice,
@@ -27,9 +28,9 @@ import { TONES } from '#lib/tones';
 
 /** How long cards take to move and enter. */
 const MOVE_MS = 260;
-/** How long a card takes to leave: it fades and drifts first, and its slot
- * gives its height back as the fade ends. */
-const EXIT_MS = 220;
+/** How long a card takes to leave: it fades and drifts for the first half,
+ * and its slot folds shut in the second. */
+const EXIT_MS = 400;
 
 /** Whether the user asked for no motion. Read per use, so a change in
  * Windows' setting applies to the next card. */
@@ -105,12 +106,11 @@ function leave(): void {
 }
 
 /**
- * A card that goes, in two overlapping parts. First it fades and drifts a
- * few pixels toward its edge, unclipped, so its shadow goes with it rather
- * than being cut. As the fade ends its slot gives its height back, so the
- * cards below glide into the place as one motion instead of jumping once it
- * is gone. The slot clips only while it collapses, by when the card is already
- * invisible. Nothing moves for a user who asked for less motion.
+ * A card that goes, in two parts that do not overlap ({@link exitFrame}).
+ * First it fades and drifts a few pixels toward its edge, whole and unclipped,
+ * so its shadow goes with it rather than being cut. Only once it is invisible
+ * does its slot give its height back, so the cards below glide into the place
+ * as one motion. Nothing moves for a user who asked for less motion.
  */
 function collapse(node: HTMLElement) {
   if (reducedMotion()) return { duration: 0 };
@@ -121,15 +121,13 @@ function collapse(node: HTMLElement) {
     duration: EXIT_MS,
     easing: linear,
     css: (t: number) => {
-      const progress = 1 - t;
-      const fade = cubicOut(Math.min(1, progress / 0.6));
-      const fold = cubicInOut(Math.max(0, (progress - 0.4) / 0.6));
+      const f = exitFrame(1 - t, height, gap, drift);
       return `
-        ${fold > 0 ? 'overflow: hidden;' : ''}
-        opacity: ${1 - fade};
-        transform: translate(${drift.x * fade}px, ${drift.y * fade}px) scale(${1 - 0.03 * fade});
-        height: ${(1 - fold) * height}px;
-        margin-bottom: ${(1 - fold) * gap}px;
+        ${f.clip ? 'overflow: hidden;' : ''}
+        opacity: ${f.opacity};
+        transform: translate(${f.dx}px, ${f.dy}px) scale(${f.scale});
+        height: ${f.height}px;
+        margin-bottom: ${f.gap}px;
       `;
     },
   };
