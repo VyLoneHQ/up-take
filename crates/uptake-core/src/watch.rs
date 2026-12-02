@@ -2,8 +2,9 @@
 //! `ADR-0048`).
 //!
 //! A watch area reads its own region every few seconds and tells the user when
-//! what it shows changes, when it stops changing, or, over a progress bar,
-//! when the bar is full (roadmap `1.61`). This module is the part of that
+//! what it shows changes, when it stops changing, when a colour the user
+//! chose appears, or, over a progress bar, when the bar is full (roadmap
+//! `1.61`). This module is the part of that
 //! which needs no screen: what the user asked the area to watch for
 //! ([`Watch`]), a small summary of one reading ([`Fingerprint`]), and the rule
 //! that turns a run of readings into the moments worth a notification

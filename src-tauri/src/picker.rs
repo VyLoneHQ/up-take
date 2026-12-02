@@ -21,8 +21,8 @@
 //! The page sends which monitor and which pixel (in that monitor's own
 //! physical pixels, worked out from the still's size and the window's, so a
 //! different scale factor on each monitor cannot move it) and this module
-//! reads the colour from the lossless bitmap it holds. A canvas read in the
-//! page would be subject to colour management.
+//! reads the colour from the lossless bitmap it holds, so the colour is the
+//! screen's own pixel and not whatever the page's canvas makes of it.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -165,7 +165,10 @@ fn begin(app: &AppHandle, area: AreaId) -> Result<(), String> {
     })?;
     // Let the compositor take the panel off the screen before the capture.
     crate::freeze::present_frames();
-    let own = crate::notice::own_windows_on_screen();
+    let own = own_to_leave_out(
+        crate::settings::current().show_in_screen_recordings,
+        crate::notice::own_windows_on_screen(),
+    );
     let shots = crate::overlay::capture_aside_many(app, monitors.clone(), || {
         let mut shots = Vec::new();
         for rect in &monitors {
@@ -299,6 +302,15 @@ fn colour_of(index: usize, x: u32, y: u32) -> Option<[u8; 3]> {
         .and_then(|shot| shot.bitmap.colour_at(x, y))
 }
 
+/// The windows of UP-TAKE's own whose pixels a colour is not taken from:
+/// only when *Show UP-TAKE in screen recordings* is on, since only then are
+/// they in the capture. With it off they are left out of the capture, and
+/// what the picture shows under them is the screen's own (review of `#194`,
+/// round 2, finding 1).
+fn own_to_leave_out(in_captures: bool, own: Vec<Rect>) -> Vec<Rect> {
+    if in_captures { own } else { Vec::new() }
+}
+
 /// Whether pixel (`x`, `y`) of monitor `index`'s picture lies under one of
 /// UP-TAKE's own windows that was on screen when it was taken.
 fn under_own_window(index: usize, x: u32, y: u32) -> bool {
@@ -392,17 +404,20 @@ pub fn panel_area_main_colour(app: AppHandle) -> Result<(), String> {
             // The panel and any card on screen, in the picture's own pixels:
             // the area's colour is what lies under them (review of `#194`,
             // finding 1).
-            let own: Vec<Rect> = crate::notice::own_windows_on_screen()
-                .iter()
-                .map(|window| {
-                    Rect::new(
-                        window.origin.x - bounds.origin.x,
-                        window.origin.y - bounds.origin.y,
-                        window.size.width,
-                        window.size.height,
-                    )
-                })
-                .collect();
+            let own: Vec<Rect> = own_to_leave_out(
+                crate::settings::current().show_in_screen_recordings,
+                crate::notice::own_windows_on_screen(),
+            )
+            .iter()
+            .map(|window| {
+                Rect::new(
+                    window.origin.x - bounds.origin.x,
+                    window.origin.y - bounds.origin.y,
+                    window.size.width,
+                    window.size.height,
+                )
+            })
+            .collect();
             let read = crate::overlay::capture_aside(&app, bounds, || {
                 uptake_capture::capture_region(bounds).map_err(|error| error.to_string())
             });
@@ -417,7 +432,7 @@ pub fn panel_area_main_colour(app: AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::covered;
+    use super::{covered, own_to_leave_out};
     use uptake_core::geometry::Rect;
 
     /// Review of `#194`, finding 1: a pixel under a card that was on screen
@@ -430,5 +445,15 @@ mod tests {
         assert!(!covered(&[card], monitor, 400, 120));
         assert!(!covered(&[card], monitor, 100, 300));
         assert!(!covered(&[], monitor, 100, 120));
+    }
+
+    /// Review of `#194`, round 2, finding 1: with UP-TAKE left out of
+    /// captures its windows are not in the picture, so nothing is left out
+    /// for them; with it in captures they are.
+    #[test]
+    fn own_windows_are_left_out_only_when_they_are_in_the_capture() {
+        let card = Rect::new(2000, 100, 300, 80);
+        assert!(own_to_leave_out(false, vec![card]).is_empty());
+        assert_eq!(own_to_leave_out(true, vec![card]), vec![card]);
     }
 }

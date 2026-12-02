@@ -561,9 +561,9 @@
       "de_from": "7fb331a9"
     },
     "coach.types.watch": {
-      "en": "Tells you when it changes, stops changing, or a progress bar fills.",
-      "de": "Meldet, wenn sich etwas ändert, zur Ruhe kommt oder ein Balken voll ist.",
-      "de_from": "a972bb44"
+      "en": "Tells you when it changes, stops changing, a colour appears, or a progress bar fills.",
+      "de": "Meldet, wenn sich etwas ändert, zur Ruhe kommt, eine Farbe erscheint oder ein Balken voll ist.",
+      "de_from": "bd9ae773"
     },
     "coach.types.footer": {
       "en": "Drag with no key held and you get a plain area.",
