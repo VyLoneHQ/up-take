@@ -84,6 +84,12 @@ fn open_now() -> Option<Open> {
     *OPEN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The area the open panel is for.
+#[must_use]
+pub(crate) fn open_area() -> Option<AreaId> {
+    open_now().map(|open| open.area)
+}
+
 /// Where a panel `size` (physical) goes for an area at `area` on `monitor`:
 /// beside the area on the side with the most room that fits it, else inside
 /// the area in the corner nearest `pointer`. Always within the monitor.
@@ -271,7 +277,7 @@ fn view(store: &AreaStore, id: AreaId, can_stick: bool, on_resize: OnResize) -> 
 /// the maintainer's rig, 2026-11-05, a right-click inside a watch area in
 /// Living. Posting from a short-lived thread queues the work as an event, so
 /// the hook returns first.
-fn later(app: &AppHandle, work: impl FnOnce() + Send + 'static) {
+pub(crate) fn later(app: &AppHandle, work: impl FnOnce() + Send + 'static) {
     let app = app.clone();
     let posted = std::thread::Builder::new()
         .name("uptake-panel-post".into())
@@ -409,7 +415,7 @@ fn present(app: &AppHandle) -> Result<(), String> {
 /// Shows the window above the overlay without activating it. Unlike a card
 /// it may be activated by a click, so its name field can take typing.
 #[cfg(windows)]
-fn show_on_top(hwnd: windows_sys::Win32::Foundation::HWND) {
+pub(crate) fn show_on_top(hwnd: windows_sys::Win32::Foundation::HWND) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
         SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_TOOLWINDOW,
@@ -507,6 +513,11 @@ pub fn raise(app: &AppHandle) {
 /// then does nothing else (`placement::classify_press`), and elsewhere it
 /// goes on to whatever it landed on (`placement`'s hook).
 pub fn close_on_press(app: &AppHandle, point: Point) -> bool {
+    // Picking a colour from the screen is a press anywhere, and the panel
+    // is waiting behind it.
+    if crate::picker::is_active() {
+        return false;
+    }
     match open_now() {
         Some(open) if !open.rect.contains(point) => {
             close(app);
@@ -820,6 +831,7 @@ mod tests {
                 "marks",
                 "colour",
                 "closeness_permille",
+                "colour_from_area",
             ],
         );
         assert_payload_coverage("panel.rs", include_str!("panel.rs"), &["PanelView"], &[]);

@@ -382,7 +382,7 @@ onMount(() => {
     {#if view.watch}
       <div class="field">
         <span class="label">{text(language, 'menu.watch')}</span>
-        <div class="choice" role="radiogroup">
+        <div class="choice wrap" role="radiogroup">
           {#each WATCHES as watch}
             <button
               type="button"
@@ -491,11 +491,23 @@ onMount(() => {
             value={toHex(tuning.colour)}
             oninput={(event) => {
               const colour = fromHex(event.currentTarget.value);
-              if (colour) setTuning({ colour });
+              if (colour) setTuning({ colour, colour_from_area: false });
             }}
             onchange={done}
           />
         </label>
+        <div class="choice wrap">
+          <button
+            type="button"
+            onclick={() => set('panel_pick_colour', {})}
+            >{text(language, 'panel.watch.colour.pick')}</button
+          >
+          <button
+            type="button"
+            onclick={() => set('panel_area_main_colour', {})}
+            >{text(language, 'panel.watch.colour.average')}</button
+          >
+        </div>
         <label class="field">
           <span class="label"
             >{text(language, 'panel.watch.closeness')}

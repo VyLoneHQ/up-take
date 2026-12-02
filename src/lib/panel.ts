@@ -67,6 +67,9 @@ export interface PanelTuning {
   /** For "colour": how close a cell must be, in thousandths of the largest
    * distance, 10 to 1000 (Rust's `CLOSENESS_PERMILLE`). */
   closeness_permille: number;
+  /** For "colour": the colour was taken with *Area's main colour*, so the
+   * first reading is a baseline (Rust's `Tuning::colour_from_area`). */
+  colour_from_area: boolean;
 }
 
 /** The minimum gaps the panel offers, in ms: none, 0.1 s, 1 s, 10 s, 1 min. */
@@ -243,7 +246,8 @@ export function isPanelTuning(value: unknown): value is PanelTuning {
     Array.isArray(tuning.colour) &&
     tuning.colour.length === 3 &&
     tuning.colour.every((channel) => isCount(channel) && channel <= 255) &&
-    inRange(tuning.closeness_permille, CLOSENESS_RANGE)
+    inRange(tuning.closeness_permille, CLOSENESS_RANGE) &&
+    typeof tuning.colour_from_area === 'boolean'
   );
 }
 

@@ -170,6 +170,21 @@
       "de": "Farbe",
       "de_from": "2ecca61d"
     },
+    "panel.watch.colour.pick": {
+      "en": "Pick from screen",
+      "de": "Vom Bildschirm wählen",
+      "de_from": "2609551c"
+    },
+    "panel.watch.colour.average": {
+      "en": "Area's main colour",
+      "de": "Hauptfarbe des Bereichs",
+      "de_from": "87bdebb1"
+    },
+    "picker.hint": {
+      "en": "Click to pick, Esc to cancel",
+      "de": "Klicken zum Wählen, Esc zum Abbrechen",
+      "de_from": "9f89696f"
+    },
     "panel.watch.closeness": {
       "en": "How close",
       "de": "Wie ähnlich",

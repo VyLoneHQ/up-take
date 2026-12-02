@@ -649,6 +649,14 @@ pub struct Tuning {
     /// [`Self::colour`] to count, in thousandths of the largest possible
     /// distance (black to white), [`CLOSENESS_PERMILLE`]'s range.
     pub closeness_permille: u16,
+    /// For [`Watch::Colour`]: whether [`Self::colour`] was taken with the
+    /// panel's *Area's main colour* button (the founder, 2026-12-02: *"Notify
+    /// at start too, unless the get closest (average) color below area mode
+    /// is selected, with it enabled it only notifies after it appears
+    /// again"*). Set by that button, cleared whenever the colour is set by
+    /// the colour box or *Pick from screen*. It decides the start rule: see
+    /// [`ColourWatch`]. Saved layouts from before it read as `false`.
+    pub colour_from_area: bool,
 }
 
 /// Which end a progress bar fills from, for [`Watch::Fills`].
@@ -694,6 +702,7 @@ impl Default for Tuning {
             marks: [0; MARKS],
             colour: COLOUR_DEFAULT,
             closeness_permille: CLOSENESS_PERMILLE_DEFAULT,
+            colour_from_area: false,
         }
     }
 }
@@ -751,6 +760,7 @@ impl Tuning {
             closeness_permille: self
                 .closeness_permille
                 .clamp(CLOSENESS_PERMILLE.0, CLOSENESS_PERMILLE.1),
+            colour_from_area: self.colour_from_area,
         }
     }
 
@@ -890,14 +900,20 @@ pub struct Detector {
 /// [`Watch::Colour`]'s state. **The rule** (roadmap `1.61`'s match rules):
 /// the target fires once when its condition becomes true and re-arms only
 /// after a reading where it is false. The first reading after the area is
-/// made, or after the colour or its closeness changed, only says whether the
-/// colour is there: a colour already showing when the user placed the area
-/// has not *appeared*, as the first reading of *Notify when it changes* has
-/// not changed.
+/// made, or after the colour or its closeness changed, **notifies when the
+/// colour is already showing** (the founder, 2026-12-02: *"Notify at start
+/// too"*), and then follows the rule above. **Except for a colour taken with
+/// *Area's main colour*** ([`Tuning::colour_from_area`]): that colour is by
+/// construction what the area shows right now, so notifying for it at the
+/// start would fire on every use of the button. Its first reading only says
+/// whether the colour is there, as the first reading of *Notify when it
+/// changes* does, and it notifies only after it appears again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ColourWatch {
     colour: [u8; 3],
     closeness_permille: u16,
+    /// [`Tuning::colour_from_area`]: the first reading is a baseline.
+    from_area: bool,
     /// Whether the last reading showed the colour; `None` before the first.
     showing: Option<bool>,
 }
@@ -907,16 +923,24 @@ impl ColourWatch {
         Self {
             colour: COLOUR_DEFAULT,
             closeness_permille: CLOSENESS_PERMILLE_DEFAULT,
+            from_area: false,
             showing: None,
         }
     }
 
-    /// Takes the area's colour and closeness; a change to either starts the
-    /// rule again from the next reading.
+    /// Takes the area's colour, closeness and where the colour came from; a
+    /// change to any starts the rule again from the next reading.
     fn tune(&mut self, tuning: Tuning) {
-        if (self.colour, self.closeness_permille) != (tuning.colour, tuning.closeness_permille) {
+        if (self.colour, self.closeness_permille, self.from_area)
+            != (
+                tuning.colour,
+                tuning.closeness_permille,
+                tuning.colour_from_area,
+            )
+        {
             self.colour = tuning.colour;
             self.closeness_permille = tuning.closeness_permille;
+            self.from_area = tuning.colour_from_area;
             self.showing = None;
         }
     }
@@ -924,7 +948,13 @@ impl ColourWatch {
     fn observe(&mut self, reading: &Fingerprint, share_permille: u16) -> Option<Event> {
         let now = reading.shows_colour(self.colour, self.closeness_permille, share_permille);
         let was = self.showing.replace(now);
-        (was == Some(false) && now).then_some(Event::Appeared)
+        let appeared = match was {
+            Some(was) => !was && now,
+            // The first reading: a colour already showing notifies, unless it
+            // was taken from what the area shows.
+            None => now && !self.from_area,
+        };
+        appeared.then_some(Event::Appeared)
     }
 }
 
@@ -4053,6 +4083,7 @@ mod tuning_tests {
             marks: [0, 1, 99, u8::MAX],
             colour: [1, 2, 3],
             closeness_permille: u16::MAX,
+            colour_from_area: true,
         }
         .clamped();
         assert_eq!(wild.colour, [1, 2, 3]);
@@ -7102,12 +7133,46 @@ mod colour_target {
         );
     }
 
-    /// A colour already there when the area was placed has not appeared.
+    /// A colour already there when the area was placed notifies once at the
+    /// first reading (the founder, 2026-12-02: *"Notify at start too"*), and
+    /// then follows the re-arm rule.
     #[test]
-    fn a_colour_showing_at_the_first_reading_is_not_reported() {
+    fn a_colour_showing_at_the_first_reading_is_reported_once() {
         let mut detector = colour_detector(green());
+        assert_eq!(detector.observe(lit(GREEN)), Some(Event::Appeared));
+        assert_eq!(detector.observe(lit(GREEN)), None);
+        assert_eq!(detector.observe(page()), None);
+        assert_eq!(detector.observe(lit(GREEN)), Some(Event::Appeared));
+    }
+
+    /// A colour taken with *Area's main colour* is what the area shows, so
+    /// its first reading is a baseline and it notifies only after it
+    /// appears again.
+    #[test]
+    fn a_colour_from_the_area_is_not_reported_at_the_first_reading() {
+        let mut detector = colour_detector(Tuning {
+            colour_from_area: true,
+            ..green()
+        });
         assert_eq!(detector.observe(lit(GREEN)), None);
         assert_eq!(detector.observe(lit(GREEN)), None);
+        assert_eq!(detector.observe(page()), None);
+        assert_eq!(detector.observe(lit(GREEN)), Some(Event::Appeared));
+    }
+
+    /// Setting the flag starts the rule again, as a new colour does.
+    #[test]
+    fn a_change_of_where_the_colour_came_from_starts_again() {
+        let mut detector = colour_detector(green());
+        assert_eq!(detector.observe(lit(GREEN)), Some(Event::Appeared));
+        detector.tune(
+            Watch::Colour,
+            Tuning {
+                colour_from_area: true,
+                ..green()
+            },
+        );
+        assert_eq!(detector.observe(lit(GREEN)), None, "now a baseline");
     }
 
     /// Closeness: a near green counts at the default 10 %, a far one does not;
@@ -7154,9 +7219,9 @@ mod colour_target {
     }
 
     /// A new colour or closeness starts the rule again: a colour already
-    /// showing when the user picks it is not reported as appearing.
+    /// showing when the user picks it notifies once, as at the start.
     #[test]
-    fn a_new_colour_starts_again_without_a_report() {
+    fn a_new_colour_starts_again() {
         let red = [220, 30, 30];
         let mut detector = colour_detector(green());
         assert_eq!(detector.observe(lit(red)), None);
@@ -7170,9 +7235,10 @@ mod colour_target {
         );
         assert_eq!(
             detector.observe(lit(red)),
-            None,
+            Some(Event::Appeared),
             "already there when picked"
         );
+        assert_eq!(detector.observe(lit(red)), None);
         assert_eq!(detector.observe(page()), None);
         assert_eq!(detector.observe(lit(red)), Some(Event::Appeared));
     }
