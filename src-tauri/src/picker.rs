@@ -46,6 +46,10 @@ struct Shot {
     rect: Rect,
     bitmap: RgbaBitmap,
     png: Vec<u8>,
+    /// Where UP-TAKE's own windows (notification cards) were on screen when
+    /// this was taken, desktop pixels: what lies under them is the window's,
+    /// not the screen's, and is never picked (review of `#194`, finding 1).
+    own: Vec<Rect>,
 }
 
 struct Session {
@@ -161,6 +165,7 @@ fn begin(app: &AppHandle, area: AreaId) -> Result<(), String> {
     })?;
     // Let the compositor take the panel off the screen before the capture.
     crate::freeze::present_frames();
+    let own = crate::notice::own_windows_on_screen();
     let shots = crate::overlay::capture_aside_many(app, monitors.clone(), || {
         let mut shots = Vec::new();
         for rect in &monitors {
@@ -171,6 +176,7 @@ fn begin(app: &AppHandle, area: AreaId) -> Result<(), String> {
                 rect: captured.rect,
                 bitmap: captured.bitmap,
                 png,
+                own: own.clone(),
             });
         }
         Ok(shots)
@@ -293,10 +299,41 @@ fn colour_of(index: usize, x: u32, y: u32) -> Option<[u8; 3]> {
         .and_then(|shot| shot.bitmap.colour_at(x, y))
 }
 
+/// Whether pixel (`x`, `y`) of monitor `index`'s picture lies under one of
+/// UP-TAKE's own windows that was on screen when it was taken.
+fn under_own_window(index: usize, x: u32, y: u32) -> bool {
+    SESSION
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .and_then(|session| session.shots.get(index))
+        .is_some_and(|shot| covered(&shot.own, shot.rect, x, y))
+}
+
+/// Whether the monitor pixel (`x`, `y`), in a picture of `monitor`, is inside
+/// any of `own` (desktop pixels).
+fn covered(own: &[Rect], monitor: Rect, x: u32, y: u32) -> bool {
+    let (desktop_x, desktop_y) = (
+        i64::from(monitor.origin.x) + i64::from(x),
+        i64::from(monitor.origin.y) + i64::from(y),
+    );
+    own.iter().any(|part| {
+        (i64::from(part.origin.x)..i64::from(part.origin.x) + i64::from(part.size.width))
+            .contains(&desktop_x)
+            && (i64::from(part.origin.y)..i64::from(part.origin.y) + i64::from(part.size.height))
+                .contains(&desktop_y)
+    })
+}
+
 /// IPC surface: the user clicked pixel (`x`, `y`) of monitor `index`'s
-/// picture. Takes its colour, and ends the pick.
+/// picture. Takes its colour, and ends the pick. A click on a part of the
+/// picture that was UP-TAKE's own window (a card) does nothing: that colour
+/// is not the screen's.
 #[tauri::command]
 pub fn picker_pick(app: AppHandle, index: usize, x: u32, y: u32) {
+    if under_own_window(index, x, y) {
+        return;
+    }
     let colour = colour_of(index, x, y);
     std::thread::spawn(move || finish(&app, colour));
 }
@@ -352,14 +389,46 @@ pub fn panel_area_main_colour(app: AppHandle) -> Result<(), String> {
             let Some(bounds) = crate::overlay::area_bounds(&app, area) else {
                 return;
             };
+            // The panel and any card on screen, in the picture's own pixels:
+            // the area's colour is what lies under them (review of `#194`,
+            // finding 1).
+            let own: Vec<Rect> = crate::notice::own_windows_on_screen()
+                .iter()
+                .map(|window| {
+                    Rect::new(
+                        window.origin.x - bounds.origin.x,
+                        window.origin.y - bounds.origin.y,
+                        window.size.width,
+                        window.size.height,
+                    )
+                })
+                .collect();
             let read = crate::overlay::capture_aside(&app, bounds, || {
                 uptake_capture::capture_region(bounds).map_err(|error| error.to_string())
             });
-            match read.map(|captured| captured.bitmap.main_colour()) {
+            match read.map(|captured| captured.bitmap.main_colour_outside(&own)) {
                 Ok(Some(colour)) => apply(&app, area, colour, true),
                 Ok(None) => {}
                 Err(error) => crate::diagnostics::trouble("picker: main colour not read", &error),
             }
         });
     started.map(|_| ()).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::covered;
+    use uptake_core::geometry::Rect;
+
+    /// Review of `#194`, finding 1: a pixel under a card that was on screen
+    /// when the monitor was captured is not the screen's, on any monitor.
+    #[test]
+    fn a_pixel_under_a_card_is_not_pickable() {
+        let monitor = Rect::new(1920, 0, 1920, 1080);
+        let card = Rect::new(2000, 100, 300, 80);
+        assert!(covered(&[card], monitor, 100, 120));
+        assert!(!covered(&[card], monitor, 400, 120));
+        assert!(!covered(&[card], monitor, 100, 300));
+        assert!(!covered(&[], monitor, 100, 120));
+    }
 }

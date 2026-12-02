@@ -1597,6 +1597,33 @@ mod tests {
             assert_eq!(fake.notified, vec![Event::Matched]);
         }
 
+        /// The founder's live check of 2026-12-02 (`104129e`): with UP-TAKE in
+        /// captures its own border and mark are left out of every reading,
+        /// and the snapshot must still be found at the original spot and at
+        /// other pixel offsets of the larger area.
+        #[test]
+        fn a_snapshot_is_found_with_the_overlay_in_captures() {
+            for (dx, dy) in [(0, 0), (10, 320), (60, 133)] {
+                let bounds = Rect::new(100, 100, 168, 168);
+                let mut list = targets_for(&[bounds], Watch::Snapshot);
+                list[0].tuning.snapshot = 1;
+                let mut fake = Fake::new(list);
+                fake.state = (OverlayState::Living, true);
+                let mark = Rect::new(104, 104, 160, 160);
+                fake.patch = Some((mark, 40));
+                let mut memory = Memory::default();
+                run(&mut fake, &mut memory, 4);
+                fake.targets[0].bounds = Rect::new(100, 100, 250, 520);
+                fake.patch = None;
+                run(&mut fake, &mut memory, 4);
+                assert!(fake.notified.is_empty(), "{:?}", fake.notified);
+                let back = Rect::new(104 + dx, 104 + dy, 160, 160);
+                fake.patch = Some((back, 40));
+                run(&mut fake, &mut memory, 3);
+                assert_eq!(fake.notified, vec![Event::Matched], "back at +{dx},+{dy}");
+            }
+        }
+
         /// The same through a resize: the area made larger keeps its snapshot
         /// (his decision, 2026-12-02), which is then found at another offset.
         #[test]

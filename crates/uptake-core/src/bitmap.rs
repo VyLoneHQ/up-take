@@ -113,8 +113,27 @@ impl RgbaBitmap {
     /// bitmap with no pixels.
     #[must_use]
     pub fn main_colour(&self) -> Option<[u8; 3]> {
+        self.main_colour_outside(&[])
+    }
+
+    /// [`Self::main_colour`] over the pixels outside `skip` (in this bitmap's
+    /// own pixels): what UP-TAKE's own windows lie over is not the screen's
+    /// colour (review of `#194`, finding 1).
+    #[must_use]
+    pub fn main_colour_outside(&self, skip: &[crate::geometry::Rect]) -> Option<[u8; 3]> {
         let mut counts: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
-        for pixel in self.pixels.chunks_exact(BYTES_PER_PIXEL) {
+        let width = self.width() as usize;
+        for (at, pixel) in self.pixels.chunks_exact(BYTES_PER_PIXEL).enumerate() {
+            let (x, y) = ((at % width.max(1)) as i64, (at / width.max(1)) as i64);
+            if skip.iter().any(|part| {
+                (i64::from(part.origin.x)..i64::from(part.origin.x) + i64::from(part.size.width))
+                    .contains(&x)
+                    && (i64::from(part.origin.y)
+                        ..i64::from(part.origin.y) + i64::from(part.size.height))
+                        .contains(&y)
+            }) {
+                continue;
+            }
             let key = u32::from(pixel[0]) << 16 | u32::from(pixel[1]) << 8 | u32::from(pixel[2]);
             *counts.entry(key).or_insert(0) += 1;
         }
@@ -263,6 +282,24 @@ mod tests {
         if let Some(empty) = empty {
             assert_eq!(empty.main_colour(), None);
         }
+    }
+
+    /// The pixels under UP-TAKE's own windows take no part in the main colour.
+    #[test]
+    fn main_colour_leaves_out_the_parts_it_is_told_to() {
+        use crate::geometry::{Rect, Size};
+        // Four pixels of 10,20,30 and six of 200,0,0 (a window over them).
+        let mut pixels = Vec::new();
+        for at in 0..10 {
+            let rgb: [u8; 3] = if at < 4 { [10, 20, 30] } else { [200, 0, 0] };
+            pixels.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+        }
+        let bitmap = RgbaBitmap::from_pixels(Size::new(10, 1), pixels).unwrap();
+        assert_eq!(bitmap.main_colour(), Some([200, 0, 0]));
+        assert_eq!(
+            bitmap.main_colour_outside(&[Rect::new(4, 0, 6, 1)]),
+            Some([10, 20, 30])
+        );
     }
 
     /// A monitor-sized area is quick.
