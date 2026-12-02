@@ -1033,8 +1033,9 @@ impl SnapshotWatch {
 /// [`Watch::Colour`]'s state. **The rule** (roadmap `1.61`'s match rules):
 /// the target fires once when its condition becomes true and re-arms only
 /// after a reading where it is false. The first reading after the area is
-/// made, or after the colour or its closeness changed, **notifies when the
-/// colour is already showing** (the founder, 2026-12-02: *"Notify at start
+/// made, or after the colour changed (not its closeness, and not the share
+/// slider: those only change what a reading is measured against), **notifies
+/// when the colour is already showing** (the founder, 2026-12-02: *"Notify at start
 /// too"*), and then follows the rule above. **Except for a colour taken with
 /// *Area's main colour*** ([`Tuning::colour_from_area`]): that colour is by
 /// construction what the area shows right now, so notifying for it at the
@@ -1061,21 +1062,20 @@ impl ColourWatch {
         }
     }
 
-    /// Takes the area's colour, closeness and where the colour came from; a
-    /// change to any starts the rule again from the next reading.
+    /// Takes the area's colour, closeness and where the colour came from. A
+    /// change of the **colour itself** (the box, a pick, the area's main
+    /// colour) starts the rule again from the next reading. A change of the
+    /// **closeness** does not (the founder, 2026-12-02: *"A card appears
+    /// after every step/adjustment, which shouldn't be the case"*): it only
+    /// changes what the next reading is measured against, and the usual
+    /// fire-once-then-re-arm rule decides whether that is a notification.
     fn tune(&mut self, tuning: Tuning) {
-        if (self.colour, self.closeness_permille, self.from_area)
-            != (
-                tuning.colour,
-                tuning.closeness_permille,
-                tuning.colour_from_area,
-            )
-        {
+        if (self.colour, self.from_area) != (tuning.colour, tuning.colour_from_area) {
             self.colour = tuning.colour;
-            self.closeness_permille = tuning.closeness_permille;
             self.from_area = tuning.colour_from_area;
             self.showing = None;
         }
+        self.closeness_permille = tuning.closeness_permille;
     }
 
     fn observe(&mut self, reading: &Fingerprint, share_permille: u16) -> Option<Event> {
@@ -7375,8 +7375,8 @@ mod colour_target {
         assert_eq!(detector.observe(half), Some(Event::Appeared));
     }
 
-    /// A new colour or closeness starts the rule again: a colour already
-    /// showing when the user picks it notifies once, as at the start.
+    /// A new colour starts the rule again: a colour already showing when the
+    /// user picks it notifies once, as at the start.
     #[test]
     fn a_new_colour_starts_again() {
         let red = [220, 30, 30];
@@ -7398,6 +7398,49 @@ mod colour_target {
         assert_eq!(detector.observe(lit(red)), None);
         assert_eq!(detector.observe(page()), None);
         assert_eq!(detector.observe(lit(red)), Some(Event::Appeared));
+    }
+
+    /// Moving the closeness slider is not a new start (the founder's rig
+    /// pass, 2026-12-02): every step used to send a card for a colour already
+    /// showing. The usual rule decides: a card only when the colour was not
+    /// counted and now is.
+    #[test]
+    fn a_closeness_step_is_not_a_new_start() {
+        let near = [GREEN[0].saturating_add(20), GREEN[1], GREEN[2]];
+        let mut detector = colour_detector(green());
+        assert_eq!(
+            detector.observe(lit(GREEN)),
+            Some(Event::Appeared),
+            "at start"
+        );
+        let steps = [100, 90, 80, 70, 60, 120, 150];
+        for permille in steps {
+            detector.tune(
+                Watch::Colour,
+                Tuning {
+                    closeness_permille: permille,
+                    ..green()
+                },
+            );
+            assert_eq!(
+                detector.observe(lit(GREEN)),
+                None,
+                "closeness {permille} sends no card for what is already showing"
+            );
+        }
+        // Narrowed until a slightly different colour no longer counts, then
+        // widened again: it was not showing and now is, so one card.
+        detector.tune(
+            Watch::Colour,
+            Tuning {
+                closeness_permille: 10,
+                ..Tuning::default()
+            },
+        );
+        assert_eq!(detector.observe(lit(near)), None);
+        detector.tune(Watch::Colour, green());
+        assert_eq!(detector.observe(lit(near)), Some(Event::Appeared));
+        assert_eq!(detector.observe(lit(near)), None);
     }
 
     /// A route switch re-anchors without a report: the colour already showing
