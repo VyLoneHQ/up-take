@@ -78,6 +78,9 @@ export interface PanelTuning {
   similarity_permille: number;
   /** For "snapshot": which snapshot; counting it up asks for a new one. */
   snapshot: number;
+  /** For "colour": the colour was taken with *Area's main colour*, so the
+   * first reading is a baseline (Rust's `Tuning::colour_from_area`). */
+  colour_from_area: boolean;
 }
 
 /** The minimum gaps the panel offers, in ms: none, 0.1 s, 1 s, 10 s, 1 min. */
@@ -275,7 +278,8 @@ export function isPanelTuning(value: unknown): value is PanelTuning {
     inRange(tuning.closeness_permille, CLOSENESS_RANGE) &&
     inRange(tuning.similarity_permille, SIMILARITY_RANGE) &&
     isCount(tuning.snapshot) &&
-    tuning.snapshot <= U32_MAX
+    tuning.snapshot <= U32_MAX &&
+    typeof tuning.colour_from_area === 'boolean'
   );
 }
 

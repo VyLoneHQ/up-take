@@ -100,6 +100,7 @@ const WATCH = {
     closeness_permille: 100,
     similarity_permille: 950,
     snapshot: 0,
+    colour_from_area: false,
   },
   kinds: ['default', 'screenshot', 'filter', 'upscale', 'ocr', 'watch'],
   ocr: null,
@@ -366,8 +367,20 @@ test('the colour mode shows its colour, its closeness and its share', async () =
   picker.dispatchEvent(new Event('input', { bubbles: true }));
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { tuning: { ...WATCH.tuning, colour: [255, 128, 0] } },
+    {
+      tuning: {
+        ...WATCH.tuning,
+        colour: [255, 128, 0],
+        colour_from_area: false,
+      },
+    },
   ]);
+  // Pick from screen and Area's main colour are Rust's to run; the page
+  // only asks.
+  button('Pick from screen').click();
+  expect(lastSet()).toEqual(['panel_pick_colour', {}]);
+  button("Area's main colour").click();
+  expect(lastSet()).toEqual(['panel_area_main_colour', {}]);
   // The closeness slider comes first among the sliders.
   const closeness = document.querySelector<HTMLInputElement>(
     'input[type="range"]',
@@ -383,6 +396,7 @@ test('the colour mode shows its colour, its closeness and its share', async () =
       tuning: {
         ...WATCH.tuning,
         colour: [255, 128, 0],
+        colour_from_area: false,
         closeness_permille: 250,
       },
     },

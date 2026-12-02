@@ -92,6 +92,37 @@ impl RgbaBitmap {
         &mut self.pixels
     }
 
+    /// The colour at pixel (`x`, `y`): red, green and blue. `None` outside
+    /// the bitmap.
+    #[must_use]
+    pub fn colour_at(&self, x: u32, y: u32) -> Option<[u8; 3]> {
+        if x >= self.width() || y >= self.height() {
+            return None;
+        }
+        let start = (y as usize * self.width() as usize + x as usize) * BYTES_PER_PIXEL;
+        let pixel = self.pixels.get(start..start + 3)?;
+        Some([pixel[0], pixel[1], pixel[2]])
+    }
+
+    /// The mean colour of every pixel, each weighing the same, rounded to
+    /// the nearest level; alpha is ignored (a capture is opaque). `None` for
+    /// a bitmap with no pixels.
+    #[must_use]
+    pub fn average_colour(&self) -> Option<[u8; 3]> {
+        let count = self.pixels.len() / BYTES_PER_PIXEL;
+        if count == 0 {
+            return None;
+        }
+        let mut sums = [0_u64; 3];
+        for pixel in self.pixels.chunks_exact(BYTES_PER_PIXEL) {
+            for (sum, &channel) in sums.iter_mut().zip(pixel) {
+                *sum += u64::from(channel);
+            }
+        }
+        let count = count as u64;
+        Some(sums.map(|sum| u8::try_from((sum + count / 2) / count).unwrap_or(u8::MAX)))
+    }
+
     /// Consumes the bitmap, returning its pixel bytes.
     #[must_use]
     pub fn into_pixels(self) -> Vec<u8> {
@@ -194,6 +225,19 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn colour_at_and_average_colour_read_the_pixels() {
+        use crate::geometry::Size;
+        // Two pixels, red and blue: the mean is the level between them.
+        let bitmap =
+            RgbaBitmap::from_pixels(Size::new(2, 1), vec![255, 0, 0, 255, 0, 0, 255, 255]).unwrap();
+        assert_eq!(bitmap.colour_at(0, 0), Some([255, 0, 0]));
+        assert_eq!(bitmap.colour_at(1, 0), Some([0, 0, 255]));
+        assert_eq!(bitmap.colour_at(2, 0), None);
+        assert_eq!(bitmap.colour_at(0, 1), None);
+        assert_eq!(bitmap.average_colour(), Some([128, 0, 128]));
+    }
     use crate::geometry::Rect;
 
     #[test]
