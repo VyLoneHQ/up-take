@@ -309,16 +309,38 @@ pub fn preview(app: &AppHandle, settings_bounds: Rect) {
         .replace((label.clone(), ends));
     if let Some((old, old_ends)) = previous
         && old != label
-        && old_ends > std::time::Instant::now()
-        && let (Some(_), Some(old_monitor)) = (app.get_webview_window(&old), monitor_of(&old))
     {
-        let mut gone = card.clone();
-        gone.linger_ms = 1;
-        enqueue(&old, gone);
-        wake_on_main(app, old, old_monitor);
+        // Still queued there: take it out, so the window it was for shows
+        // nothing, however the calls interleave with the main thread. Already
+        // taken by its page: send it away with a one-millisecond card.
+        let queued = drop_queued_sample(&old);
+        if !queued
+            && old_ends > std::time::Instant::now()
+            && let (Some(_), Some(old_monitor)) = (app.get_webview_window(&old), monitor_of(&old))
+        {
+            let mut gone = card.clone();
+            gone.linger_ms = 1;
+            enqueue(&old, gone);
+            wake_on_main(app, old, old_monitor);
+        }
     }
     enqueue(&label, card);
     wake_on_main(app, label, monitor);
+}
+
+/// Takes the sample card out of `label`'s queue before its page has taken it
+/// (review of `#198`, round 8): a sample queued for a window not yet made
+/// would otherwise make that window when the main thread gets to it, after the
+/// sample has moved to another monitor.
+fn drop_queued_sample(label: &str) -> bool {
+    let sample = kind_of(SAMPLE_AREA, SAMPLE_MOMENT);
+    let mut queues = QUEUES.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(queue) = queues.as_mut().and_then(|queues| queues.get_mut(label)) else {
+        return false;
+    };
+    let before = queue.len();
+    queue.retain(|card| card.kind != sample);
+    queue.len() != before
 }
 
 /// Window work belongs on the main thread; callers may be on any.
@@ -828,6 +850,32 @@ mod tests {
         assert!(!card.area_type.is_empty());
         // A real area's id is never 0, so no real card is of this kind.
         assert_ne!(kind_of(1, SAMPLE_MOMENT), card.kind);
+    }
+
+    fn queued_kinds(label: &str) -> Vec<String> {
+        super::QUEUES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|queues| queues.get(label))
+            .map(|queue| queue.iter().map(|card| card.kind.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// A sample still queued for a monitor it has left (its window not yet
+    /// made) is removed, so it can never show there (review of `#198`, round 8).
+    #[test]
+    fn a_sample_that_moved_away_is_not_left_queued_on_the_old_monitor() {
+        let label = "notice-test-moved-away";
+        let sample = payload_of(sample_raised(Rect::new(0, 0, 10, 10)));
+        let mut real = sample.clone();
+        real.kind = kind_of(7, "moment");
+        super::enqueue(label, sample);
+        super::enqueue(label, real);
+        assert!(super::drop_queued_sample(label));
+        assert!(!super::drop_queued_sample(label));
+        let left = queued_kinds(label);
+        assert_eq!(left, vec![kind_of(7, "moment")]);
     }
 
     /// The cards cross IPC to their page, so their keys are pinned (`I-67`).
