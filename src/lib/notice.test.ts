@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import rust from '../../src-tauri/src/notice.rs?raw';
 import {
   type Card,
   cardText,
@@ -293,5 +294,15 @@ describe('holdFor', () => {
     // The page never saw a pointer leave; the next card must still expire.
     const next = receive(stack, card('a'), 200, 2, holdFor(stack, true));
     expect(next[0]?.remaining).toBeNull();
+  });
+});
+
+describe('the sample card kind', () => {
+  it('is the kind Rust makes from its own two constants', () => {
+    const area = /const SAMPLE_AREA: u64 = (\d+);/.exec(rust)?.[1];
+    const moment = /const SAMPLE_MOMENT: &str = "([^"]*)";/.exec(rust)?.[1];
+    expect(area).toBeDefined();
+    expect(moment).toBeDefined();
+    expect(SAMPLE_KIND).toBe(`${area}:${moment}`);
   });
 });
