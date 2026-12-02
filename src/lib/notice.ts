@@ -68,7 +68,11 @@ export function cardLine(card: {
   areaType: string;
   event: string;
 }): CardLine {
-  return { name: card.name, what: `${card.areaType} · ${card.event}` };
+  // The sample card has no event, so it has no separator either.
+  return {
+    name: card.name,
+    what: card.event ? `${card.areaType} · ${card.event}` : card.areaType,
+  };
 }
 
 /** The same line as plain text, as it reads. */
@@ -152,6 +156,12 @@ export function lookOf(payload: NoticePayload): Look {
   return { theme, size };
 }
 
+/** The kind of the sample card the settings window shows while a card
+ * setting changes (`SAMPLE_AREA` and `SAMPLE_MOMENT` in `notice.rs`): no real
+ * area has id 0. A sample replaces the one on show, in place, rather than
+ * counting up. */
+export const SAMPLE_KIND = '0:sample';
+
 /** How many cards show at once. */
 export const MAX_CARDS = 5;
 
@@ -198,7 +208,8 @@ export function receive(
         ? {
             ...card,
             ...fields(payload),
-            count: card.count + 1,
+            // The sample card is replaced in place, never counted up.
+            count: payload.kind === SAMPLE_KIND ? card.count : card.count + 1,
             expiresAt: now + payload.linger_ms,
             lifetime: payload.linger_ms,
             remaining: held ? payload.linger_ms : null,

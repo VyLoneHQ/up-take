@@ -14,6 +14,7 @@ import {
   RELEASE_FLOOR_MS,
   receive,
   release,
+  SAMPLE_KIND,
   stackLook,
 } from './notice';
 
@@ -204,5 +205,46 @@ describe('the stack look (roadmap 1.72)', () => {
     expect(stackLook(stack).theme).toBe('light');
     const again = receive(stack, dark, 5_000, 3);
     expect(stackLook(again).theme).toBe('dark');
+  });
+});
+
+// The sample card the settings window shows while a card setting changes.
+describe('the sample card', () => {
+  const sample = (over: Partial<NoticePayload> = {}): NoticePayload => ({
+    ...card(SAMPLE_KIND),
+    name: 'Sample card',
+    area_type: 'This is how your cards will look.',
+    event: '',
+    tone: 'accent',
+    ...over,
+  });
+  it('is replaced in place by the next one, never counted up', () => {
+    const real = receive([], card('1:changed'), 0, 1);
+    const first = receive(real, sample(), 10, 2);
+    expect(kinds(first)).toEqual([SAMPLE_KIND, '1:changed']);
+    const second = receive(
+      first,
+      sample({ theme: 'dark', size: 'large', linger_ms: 15_000 }),
+      20,
+      3,
+    );
+    expect(kinds(second)).toEqual([SAMPLE_KIND, '1:changed']);
+    expect(second[0]?.count).toBe(1);
+    expect(second[0]?.look).toEqual({ theme: 'dark', size: 'large' });
+    expect(second[0]?.expiresAt).toBe(15_020);
+  });
+  it('can be sent away at once by a sample of one millisecond', () => {
+    const shown = receive([], sample(), 0, 1);
+    const gone = receive(shown, sample({ linger_ms: 1 }), 100, 2);
+    expect(expire(gone, 102)).toHaveLength(0);
+  });
+  it('reads without a separator when it has no event', () => {
+    expect(
+      cardText({
+        name: 'Sample card',
+        areaType: 'This is how your cards will look.',
+        event: '',
+      }),
+    ).toBe('Sample card // This is how your cards will look.');
   });
 });

@@ -210,9 +210,9 @@ $effect(() => {
           {#if card.name}<span class="name">{card.name}</span><span
               class="sep"
               aria-hidden="true">//</span
-            >{/if}<span class="what">{card.areaType}<span class="dot-sep"
-              >·</span
-            >{card.event}</span>
+            >{/if}<span class="what">{card.areaType}{#if card.event}<span
+                class="dot-sep">·</span
+              >{card.event}{/if}</span>
         </span>
         {#if card.count > 1}
           {#key card.count}
