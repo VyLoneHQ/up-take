@@ -695,52 +695,42 @@
       "de": "Benachrichtigungen anzeigen",
       "de_from": "fae48728"
     },
-    "settings.notice_up_down.name": {
-      "en": "Cards, up and down",
-      "de": "Karten, oben und unten",
-      "de_from": "e09d7394"
+    "settings.notice_position.name": {
+      "en": "Card position",
+      "de": "Kartenposition",
+      "de_from": "4169cbe2"
     },
-    "settings.notice_up_down.about": {
-      "en": "Whether the cards appear at the top, in the middle or at the bottom of the monitor.",
-      "de": "Ob die Karten oben, in der Mitte oder unten auf dem Bildschirm erscheinen.",
-      "de_from": "c68036a9"
+    "settings.notice_position.about": {
+      "en": "Where on the monitor the cards appear.",
+      "de": "Wo auf dem Bildschirm die Karten erscheinen.",
+      "de_from": "f9b013b1"
     },
-    "settings.notice_up_down.top": {
+    "settings.notice_position.top": {
       "en": "Top",
       "de": "Oben",
       "de_from": "099b73dc"
     },
-    "settings.notice_up_down.middle": {
+    "settings.notice_position.middle": {
       "en": "Middle",
       "de": "Mitte",
       "de_from": "9d92c238"
     },
-    "settings.notice_up_down.bottom": {
+    "settings.notice_position.bottom": {
       "en": "Bottom",
       "de": "Unten",
       "de_from": "22b5f34a"
     },
-    "settings.notice_across.name": {
-      "en": "Cards, left and right",
-      "de": "Karten, links und rechts",
-      "de_from": "bf6c591e"
-    },
-    "settings.notice_across.about": {
-      "en": "Whether the cards appear on the left, in the centre or on the right of the monitor.",
-      "de": "Ob die Karten links, in der Mitte oder rechts auf dem Bildschirm erscheinen.",
-      "de_from": "0a2dfba2"
-    },
-    "settings.notice_across.left": {
+    "settings.notice_position.left": {
       "en": "Left",
       "de": "Links",
       "de_from": "92773890"
     },
-    "settings.notice_across.centre": {
+    "settings.notice_position.centre": {
       "en": "Centre",
       "de": "Mitte",
       "de_from": "2acee8e6"
     },
-    "settings.notice_across.right": {
+    "settings.notice_position.right": {
       "en": "Right",
       "de": "Rechts",
       "de_from": "1e9e9f85"
@@ -869,6 +859,16 @@
       "en": "reached {n}%",
       "de": "{n} % erreicht",
       "de_from": "f9796b10"
+    },
+    "notice.sample.name": {
+      "en": "Sample card",
+      "de": "Beispielkarte",
+      "de_from": "0cdca83f"
+    },
+    "notice.sample.body": {
+      "en": "This is how your cards will look.",
+      "de": "So sehen Ihre Karten aus.",
+      "de_from": "1c9435d2"
     },
     "menu.settings": {
       "en": "Settings…",

@@ -33,6 +33,7 @@ use tauri::window::Effect;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::settings::{FILTER_RANGE, OPACITY_RANGE, Settings};
+use uptake_core::geometry::Rect;
 
 /// The settings window's Tauri label.
 pub const WINDOW_LABEL: &str = "settings";
@@ -331,6 +332,28 @@ pub fn settings_write(app: AppHandle, settings: Settings) -> Result<(), String> 
         && let Err(error) = crate::notice::reposition(&app)
     {
         fail(error);
+    }
+
+    // The user is choosing how the cards look: show a sample card as the new
+    // settings would draw a real one, in place of the one already showing.
+    if (
+        settings.notices_on,
+        settings.notice_up_down,
+        settings.notice_across,
+        settings.notice_theme,
+        settings.notice_size,
+        settings.notice_seconds,
+    ) != (
+        previous.notices_on,
+        previous.notice_up_down,
+        previous.notice_across,
+        previous.notice_theme,
+        previous.notice_size,
+        previous.notice_seconds,
+    ) && let Some(window) = app.get_webview_window(WINDOW_LABEL)
+        && let (Ok(at), Ok(size)) = (window.outer_position(), window.outer_size())
+    {
+        crate::notice::preview(&app, Rect::new(at.x, at.y, size.width, size.height));
     }
 
     // The overlay repaints on this: opacity and the Filter wash are CSS

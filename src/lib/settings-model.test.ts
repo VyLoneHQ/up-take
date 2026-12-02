@@ -51,8 +51,7 @@ const INVENTORY: { pane: PaneId; id: string; shape: Row['shape'] }[] = [
   { pane: 'general', id: 'hand-launch-state', shape: 'segmented' },
   { pane: 'general', id: 'notifications', shape: 'toggle' },
   { pane: 'general', id: 'notices-on', shape: 'segmented' },
-  { pane: 'general', id: 'notice-up-down', shape: 'segmented' },
-  { pane: 'general', id: 'notice-across', shape: 'segmented' },
+  { pane: 'general', id: 'notice-position', shape: 'grid' },
   { pane: 'general', id: 'notice-theme', shape: 'segmented' },
   { pane: 'general', id: 'notice-size', shape: 'segmented' },
   { pane: 'general', id: 'notice-seconds', shape: 'segmented' },
@@ -327,8 +326,6 @@ describe('a control', () => {
     // Roadmap 1.72 (review of #198, round 3): Rust's `NoticeUpDown`,
     // `NoticeAcross`, `NoticeTheme` and `NoticeSize`, and the seconds it
     // keeps inside `NOTICE_SECONDS` (2 to 30).
-    expect(segments('notice-up-down')).toEqual(['top', 'middle', 'bottom']);
-    expect(segments('notice-across')).toEqual(['left', 'centre', 'right']);
     expect(segments('notice-theme')).toEqual(['system', 'light', 'dark']);
     expect(segments('notice-size')).toEqual(['small', 'normal', 'large']);
     const seconds = segments('notice-seconds').map(Number);
@@ -337,6 +334,40 @@ describe('a control', () => {
     const stay = row('notice-seconds');
     if (stay.shape !== 'segmented') throw new Error('not segmented');
     expect(stay.set('15').notice_seconds).toBe(15);
+  });
+
+  it('writes the card position as the same two stored settings', () => {
+    const grid = row('notice-position');
+    if (grid.shape !== 'grid') throw new Error('not a grid');
+    // Rust's `NoticeUpDown` and `NoticeAcross`, on the wire, in reading order.
+    expect(grid.cells.map((cell) => [cell.up_down, cell.across])).toEqual([
+      ['top', 'left'],
+      ['top', 'centre'],
+      ['top', 'right'],
+      ['middle', 'left'],
+      ['middle', 'centre'],
+      ['middle', 'right'],
+      ['bottom', 'left'],
+      ['bottom', 'centre'],
+      ['bottom', 'right'],
+    ]);
+    // Exactly one is chosen, and it is the stored pair.
+    expect(grid.cells.filter((cell) => cell.on)).toHaveLength(1);
+    expect(grid.cells.find((cell) => cell.on)).toMatchObject({
+      up_down: 'top',
+      across: 'centre',
+    });
+    const moved = grid.set('bottom', 'right');
+    expect(moved.notice_up_down).toBe('bottom');
+    expect(moved.notice_across).toBe('right');
+    // Nothing else changes with it.
+    expect({
+      ...moved,
+      notice_up_down: 'top',
+      notice_across: 'centre',
+    }).toEqual(DEFAULTS);
+    // Every cell has its own spoken name.
+    expect(new Set(grid.cells.map((cell) => cell.label)).size).toBe(9);
   });
 
   it('empties the save folder back to the default rather than to a path', () => {

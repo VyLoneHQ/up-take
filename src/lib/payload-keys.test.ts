@@ -115,6 +115,9 @@ const PAIRS_EXEMPT: Record<string, string> = {
     'settings-model.ts. A group of settings rows with a label, built on this ' +
     'side from the settings and facts that DID arrive; nothing sends it.',
   Pane: 'settings-model.ts. Built on this side, like Section.',
+  GridCell:
+    'settings-model.ts. One cell of the card position picker, built on this ' +
+    'side from the two position settings that DID arrive; nothing sends it.',
   AppearanceVars:
     'appearance.ts. The CSS custom properties computed from two settings ' +
     'that arrived as percentages; a style attribute, not a wire shape.',

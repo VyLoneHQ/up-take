@@ -244,6 +244,86 @@ pub fn payload_of(raised: Raised) -> NoticePayload {
     }
 }
 
+/// The area id and moment of the sample card the settings window shows
+/// while a card setting changes ([`preview`]). No real area has id 0, so no
+/// real card is ever "the same kind" as the sample; the page replaces the
+/// sample in place instead of counting it up (`SAMPLE_KIND` in
+/// `src/lib/notice.ts`).
+const SAMPLE_AREA: u64 = 0;
+const SAMPLE_MOMENT: &str = "sample";
+
+/// Where the last sample card went and when it goes, so the next one can take
+/// it away if it is going to another monitor.
+static SAMPLE_ON: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
+
+/// The sample card, made by the path a real card is made by ([`payload_of`]),
+/// so its look cannot drift from a real card's.
+#[must_use]
+fn sample_raised(bounds: Rect) -> Raised {
+    Raised {
+        area: SAMPLE_AREA,
+        bounds,
+        name: Some(crate::strings::text(crate::strings::Text::NoticeSampleName).to_string()),
+        area_type: crate::strings::text(crate::strings::Text::NoticeSampleBody),
+        tone: "accent",
+        moment: SAMPLE_MOMENT.to_string(),
+        event: String::new(),
+    }
+}
+
+/// Shows a sample card as the settings now say a real one would look and
+/// where it would sit, replacing the sample already on show; it goes by itself
+/// after the chosen time. `settings_bounds` is where the settings window is,
+/// for *Show cards on* "the area's monitor". It goes through the queue and
+/// the window a real card does, and nothing a real event does: no sound, no
+/// history, no counter. Shown whether or not *Show notifications* is on,
+/// because the user is choosing how the cards will look.
+pub fn preview(app: &AppHandle, settings_bounds: Rect) {
+    let settings = crate::settings::current();
+    let Some(monitor) = card_monitor(
+        settings_bounds,
+        &crate::overlay::monitors_cached(),
+        settings.notices_on,
+    ) else {
+        return;
+    };
+    let label = label_for(monitor.bounds);
+    let card = payload_of(sample_raised(settings_bounds));
+    let ends =
+        std::time::Instant::now() + std::time::Duration::from_millis(u64::from(card.linger_ms));
+    // A sample left on another monitor (the choice of monitor changed) is
+    // sent away at once, so there is never one on each.
+    let previous = SAMPLE_ON
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .replace((label.clone(), ends));
+    if let Some((old, old_ends)) = previous
+        && old != label
+        && old_ends > std::time::Instant::now()
+        && let (Some(_), Some(old_monitor)) = (app.get_webview_window(&old), monitor_of(&old))
+    {
+        let mut gone = card.clone();
+        gone.linger_ms = 1;
+        enqueue(&old, gone);
+        wake_on_main(app, old, old_monitor);
+    }
+    enqueue(&label, card);
+    wake_on_main(app, label, monitor);
+}
+
+/// Window work belongs on the main thread; callers may be on any.
+fn wake_on_main(app: &AppHandle, label: String, monitor: Monitor) {
+    let app_for_main = app.clone();
+    let scheduled = app.run_on_main_thread(move || {
+        if let Err(error) = wake_page(&app_for_main, &label, &monitor) {
+            crate::diagnostics::trouble("notice: the card could not be shown", &error);
+        }
+    });
+    if let Err(error) = scheduled {
+        crate::diagnostics::trouble("notice: the card could not be scheduled", &error);
+    }
+}
+
 /// Adds `card` to `label`'s queue, dropping the oldest past [`QUEUE_LIMIT`].
 fn enqueue(label: &str, card: NoticePayload) {
     let mut queues = QUEUES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -273,16 +353,8 @@ pub fn show(app: &AppHandle, raised: Raised) {
     };
     let label = label_for(monitor.bounds);
     enqueue(&label, payload_of(raised));
-    // Window work belongs on the main thread; the watcher calls from its own.
-    let app_for_main = app.clone();
-    let scheduled = app.run_on_main_thread(move || {
-        if let Err(error) = wake_page(&app_for_main, &label, &monitor) {
-            crate::diagnostics::trouble("notice: the card could not be shown", &error);
-        }
-    });
-    if let Err(error) = scheduled {
-        crate::diagnostics::trouble("notice: the card could not be scheduled", &error);
-    }
+    // The watcher calls from its own thread.
+    wake_on_main(app, label, monitor);
 }
 
 /// Makes `label`'s window if it is not there yet (hidden: its page shows it
@@ -729,7 +801,8 @@ pub fn reposition(app: &AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        LABEL_PREFIX, NoticePayload, QUEUE_LIMIT, kind_of, label_for, monitor_for, placement,
+        LABEL_PREFIX, NoticePayload, QUEUE_LIMIT, SAMPLE_AREA, SAMPLE_MOMENT, kind_of, label_for,
+        monitor_for, payload_of, placement, sample_raised,
     };
     use crate::payload_keys::{assert_keys, assert_payload_coverage};
     use crate::settings::{NoticeAcross, NoticeSize, NoticeUpDown};
@@ -737,6 +810,21 @@ mod tests {
 
     fn monitor(x: i32, y: i32, width: u32, height: u32, scale: f64) -> Monitor {
         Monitor::new(Rect::new(x, y, width, height), scale)
+    }
+
+    /// The sample card is a card by the real path, of a kind no real card has
+    /// (the page keeps `SAMPLE_KIND` in step: `src/lib/notice.ts`), with no
+    /// event so the page draws no separator after its body.
+    #[test]
+    fn the_sample_card_is_of_its_own_kind_and_says_it_is_a_sample() {
+        let card = payload_of(sample_raised(Rect::new(0, 0, 10, 10)));
+        assert_eq!(card.kind, "0:sample");
+        assert_eq!(card.kind, kind_of(SAMPLE_AREA, SAMPLE_MOMENT));
+        assert_eq!(card.event, "");
+        assert!(card.name.is_some_and(|name| !name.is_empty()));
+        assert!(!card.area_type.is_empty());
+        // A real area's id is never 0, so no real card is of this kind.
+        assert_ne!(kind_of(1, SAMPLE_MOMENT), card.kind);
     }
 
     /// The cards cross IPC to their page, so their keys are pinned (`I-67`).

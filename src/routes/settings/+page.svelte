@@ -85,6 +85,35 @@ function commit(next: Settings): void {
   save(next);
 }
 
+/**
+ * The card position picker (3x3, laid out like a monitor): a radiogroup with
+ * one tab stop. Arrow keys move the focus between cells and Enter or Space
+ * chooses the focused one, as a click does; choosing writes the two stored
+ * settings and so shows a sample card (`notice::preview`), which is why moving
+ * the focus alone does not choose.
+ */
+let gridFocus = $state<number | null>(null);
+function gridKey(event: KeyboardEvent, at: number): void {
+  const step: Record<string, [number, number]> = {
+    ArrowLeft: [0, -1],
+    ArrowRight: [0, 1],
+    ArrowUp: [-1, 0],
+    ArrowDown: [1, 0],
+  };
+  const move = step[event.key];
+  if (!move) return;
+  event.preventDefault();
+  const row = Math.min(2, Math.max(0, Math.floor(at / 3) + move[0]));
+  const column = Math.min(2, Math.max(0, (at % 3) + move[1]));
+  const next = row * 3 + column;
+  gridFocus = next;
+  const group =
+    event.currentTarget instanceof HTMLElement
+      ? event.currentTarget.parentElement
+      : null;
+  group?.querySelectorAll<HTMLElement>('[role="radio"]')[next]?.focus();
+}
+
 async function chooseFolder(row: Extract<Row, { shape: 'folder' }>) {
   // The picker is opened Rust-side. `lib.rs` notes that no frontend capability
   // grants the dialog plugin, so the WebView cannot open dialogs -- keeping it
@@ -238,6 +267,32 @@ onMount(() => {
                           onclick={() => commit(row.set(segment.value))}
                           >{segment.label}</button
                         >
+                      {/each}
+                    </div>
+                  {:else if row.shape === 'grid'}
+                    <div
+                      class="position"
+                      role="radiogroup"
+                      aria-label={row.name}
+                    >
+                      {#each row.cells as cell, at (at)}
+                        {@const chosen = row.cells.findIndex((each) => each.on)}
+                        <button
+                          type="button"
+                          role="radio"
+                          class="cell"
+                          class:on={cell.on}
+                          aria-checked={cell.on}
+                          aria-label={cell.label}
+                          title={cell.label}
+                          tabindex={at === (gridFocus ?? chosen) ? 0 : -1}
+                          onfocus={() => {
+                            gridFocus = at;
+                          }}
+                          onkeydown={(event) => gridKey(event, at)}
+                          onclick={() =>
+                            commit(row.set(cell.up_down, cell.across))}
+                        ></button>
                       {/each}
                     </div>
                   {:else if row.shape === 'slider'}
@@ -596,6 +651,31 @@ onMount(() => {
   color: var(--accent-bright);
 }
 
+/* The card position picker: a small monitor of nine cells. */
+.position {
+  display: grid;
+  grid-template-columns: repeat(3, 26px);
+  grid-template-rows: repeat(3, 18px);
+  gap: 4px;
+  padding: 5px;
+  border: 1px solid var(--hairline);
+  border-radius: 4px;
+}
+.cell {
+  padding: 0;
+  border: 1px solid var(--hairline);
+  border-radius: 3px;
+  background: transparent;
+  cursor: pointer;
+}
+.cell:hover {
+  border-color: var(--muted);
+}
+.cell.on {
+  background: rgba(120, 180, 255, 0.45);
+  border-color: var(--accent-bright);
+}
+
 .slider {
   display: flex;
   align-items: center;
@@ -773,6 +853,7 @@ kbd {
 .tab:focus-visible,
 .quiet:focus-visible,
 .segment:focus-visible,
+.cell:focus-visible,
 .toggle:focus-visible,
 .close:focus-visible,
 .slider input:focus-visible {

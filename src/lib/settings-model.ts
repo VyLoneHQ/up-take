@@ -76,6 +76,31 @@ export type NoticeTheme = 'system' | 'light' | 'dark';
 /** The cards' size (roadmap 1.72). Rust's `NoticeSize`. */
 export type NoticeSize = 'small' | 'normal' | 'large';
 
+/** The rows and columns of the card position picker, in reading order. */
+export const NOTICE_UP_DOWN: readonly NoticeUpDown[] = [
+  'top',
+  'middle',
+  'bottom',
+];
+export const NOTICE_ACROSS: readonly NoticeAcross[] = [
+  'left',
+  'centre',
+  'right',
+];
+
+/** The catalogue key of each word, written out so the strings test can see
+ * that each is used. */
+const UP_DOWN_WORDS: Record<NoticeUpDown, TextKey> = {
+  top: 'settings.notice_position.top',
+  middle: 'settings.notice_position.middle',
+  bottom: 'settings.notice_position.bottom',
+};
+const ACROSS_WORDS: Record<NoticeAcross, TextKey> = {
+  left: 'settings.notice_position.left',
+  centre: 'settings.notice_position.centre',
+  right: 'settings.notice_position.right',
+};
+
 /** How long a card stays, in seconds, as the settings offer it (1.72). */
 // Three, as a segmented choice may hold (UI-UX.md section 3.2; review of #198,
 // round 5): short, the 6 s the cards have always had, and long.
@@ -164,6 +189,15 @@ interface Common {
   about: string;
 }
 
+/** One cell of the card position picker. */
+export interface GridCell {
+  up_down: NoticeUpDown;
+  across: NoticeAcross;
+  /** What a screen reader says, "Top, Left". */
+  label: string;
+  on: boolean;
+}
+
 /** A row the user can change, or read. */
 export type Row =
   | (Common & {
@@ -178,6 +212,14 @@ export type Row =
       value: string;
       segments: Segment<string>[];
       set: (value: string) => Settings;
+    })
+  | (Common & {
+      // A 3x3 picker laid out like a monitor (card position, 2026-12-02): one
+      // control that writes two stored settings.
+      shape: 'grid';
+      /** The nine cells in reading order, one of them `on`. */
+      cells: GridCell[];
+      set: (up_down: NoticeUpDown, across: NoticeAcross) => Settings;
     })
   | (Common & {
       shape: 'slider';
@@ -327,45 +369,28 @@ export function panes(
               ],
               set: (value) => with_({ notices_on: value as NoticesOn }),
             },
-            // Roadmap 1.72, the founder's choice of 2026-11-24: nine anchors,
-            // as two rows of three (up and down, left and right).
+            // Roadmap 1.72: nine anchors. The founder's choice of 2026-11-24
+            // was two rows of three; on 2026-12-02 he chose one 3x3 picker
+            // instead, writing the same two settings.
             {
-              shape: 'segmented',
-              id: 'notice-up-down',
-              name: say('settings.notice_up_down.name'),
-              about: say('settings.notice_up_down.about'),
-              value: settings.notice_up_down,
-              segments: [
-                { value: 'top', label: say('settings.notice_up_down.top') },
-                {
-                  value: 'middle',
-                  label: say('settings.notice_up_down.middle'),
-                },
-                {
-                  value: 'bottom',
-                  label: say('settings.notice_up_down.bottom'),
-                },
-              ],
-              set: (value) => with_({ notice_up_down: value as NoticeUpDown }),
-            },
-            {
-              shape: 'segmented',
-              id: 'notice-across',
-              name: say('settings.notice_across.name'),
-              about: say('settings.notice_across.about'),
-              value: settings.notice_across,
-              segments: [
-                { value: 'left', label: say('settings.notice_across.left') },
-                {
-                  value: 'centre',
-                  label: say('settings.notice_across.centre'),
-                },
-                {
-                  value: 'right',
-                  label: say('settings.notice_across.right'),
-                },
-              ],
-              set: (value) => with_({ notice_across: value as NoticeAcross }),
+              shape: 'grid',
+              id: 'notice-position',
+              name: say('settings.notice_position.name'),
+              about: say('settings.notice_position.about'),
+              cells: NOTICE_UP_DOWN.flatMap((up_down) =>
+                NOTICE_ACROSS.map((across) => ({
+                  up_down,
+                  across,
+                  label: `${say(UP_DOWN_WORDS[up_down])}, ${say(
+                    ACROSS_WORDS[across],
+                  )}`,
+                  on:
+                    settings.notice_up_down === up_down &&
+                    settings.notice_across === across,
+                })),
+              ),
+              set: (up_down, across) =>
+                with_({ notice_up_down: up_down, notice_across: across }),
             },
             {
               shape: 'segmented',
