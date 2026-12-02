@@ -340,21 +340,8 @@ pub fn settings_write(app: AppHandle, settings: Settings) -> Result<(), String> 
 
     // The user is choosing how the cards look: show a sample card as the new
     // settings would draw a real one, in place of the one already showing.
-    if (
-        settings.notices_on,
-        settings.notice_up_down,
-        settings.notice_across,
-        settings.notice_theme,
-        settings.notice_size_percent,
-        settings.notice_seconds,
-    ) != (
-        previous.notices_on,
-        previous.notice_up_down,
-        previous.notice_across,
-        previous.notice_theme,
-        previous.notice_size_percent,
-        previous.notice_seconds,
-    ) && let Some(window) = app.get_webview_window(WINDOW_LABEL)
+    if card_look(&settings) != card_look(&previous)
+        && let Some(window) = app.get_webview_window(WINDOW_LABEL)
         && let (Ok(at), Ok(size)) = (window.outer_position(), window.outer_size())
     {
         crate::notice::preview(&app, Rect::new(at.x, at.y, size.width, size.height));
@@ -442,10 +429,49 @@ pub fn settings_close(app: AppHandle) {
     }
 }
 
+/// Every setting that changes how a card looks or where it shows, so a change
+/// to any of them shows the sample card. *Show notifications* is one: the
+/// sample is shown with it off too, so toggling it is a card change (review of
+/// `#198`, round 6).
+fn card_look(
+    settings: &crate::settings::Settings,
+) -> (
+    bool,
+    crate::settings::NoticesOn,
+    crate::settings::NoticeUpDown,
+    crate::settings::NoticeAcross,
+    crate::settings::NoticeTheme,
+    u8,
+    u8,
+) {
+    (
+        settings.notifications,
+        settings.notices_on,
+        settings.notice_up_down,
+        settings.notice_across,
+        settings.notice_theme,
+        settings.notice_size_percent,
+        settings.notice_seconds,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Facts, MINIMUM_SIZE, SIZE, WINDOW_LABEL};
     use crate::payload_keys::{assert_keys, assert_payload_coverage};
+
+    /// Toggling *Show notifications* alone is a card change and shows the
+    /// sample (review of `#198`, round 6, finding 1).
+    #[test]
+    fn toggling_show_notifications_alone_changes_the_card_look() {
+        let on = crate::settings::Settings::default();
+        let off = crate::settings::Settings {
+            notifications: !on.notifications,
+            ..on.clone()
+        };
+        assert_ne!(super::card_look(&on), super::card_look(&off));
+        assert_eq!(super::card_look(&on), super::card_look(&on.clone()));
+    }
 
     /// `settings_write` may make a card window (the sample card), and a
     /// synchronous Tauri command runs on the event-loop thread, where making a
