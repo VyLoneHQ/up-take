@@ -12,6 +12,7 @@ import {
   exitFrame,
   expire,
   hold,
+  holdFor,
   isNotice,
   NOTICE_EVENT,
   nextExpiry,
@@ -70,6 +71,9 @@ async function take(): Promise<void> {
     return;
   }
   if (!Array.isArray(cards)) return;
+  // A hold from a pointer that was over cards now gone does not carry over to
+  // these (the window hid under a still pointer, so no leave arrived).
+  if (!holdFor(stack, held)) held = false;
   let next = stack;
   for (const card of cards) {
     if (!isNotice(card)) continue;
@@ -78,6 +82,12 @@ async function take(): Promise<void> {
   }
   stack = next;
 }
+
+// The window hides or empties under a pointer that has not moved, and then
+// no leave comes: drop the hold with the last card.
+$effect(() => {
+  if (!holdFor(stack, held)) held = false;
+});
 
 // Lets each card go at its time: one timer, for the next card due.
 $effect(() => {

@@ -352,3 +352,15 @@ export function exitFrame(
     clip: progress > EXIT_FADE_END,
   };
 }
+
+/**
+ * Whether the pointer's hold still stands. It is set when the pointer enters
+ * the stack and cleared when it leaves, but a window that hides or empties
+ * under a still pointer gets no leave, so a card that arrived later was held
+ * for as long as the pointer stayed where the old card was, and never went
+ * (the founder's rig, 2026-12-02). A hold only means something while a card is
+ * there for the pointer to be over, so an empty stack has none.
+ */
+export function holdFor(stack: readonly Card[], held: boolean): boolean {
+  return held && stack.length > 0;
+}
