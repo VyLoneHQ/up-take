@@ -74,7 +74,7 @@ import {
 } from '#lib/overlay-state';
 import { type CssRect, isDismissKey } from '#lib/regions';
 import type { Settings } from '#lib/settings-model';
-import { isLanguage, type Language, text } from '#lib/strings';
+import { fill, isLanguage, type Language, text } from '#lib/strings';
 
 // The two appearance settings (roadmap 1.14). Held as percentages, exactly as
 // they are stored and as the settings window shows them; `appearance.ts` turns
@@ -298,6 +298,21 @@ const NAME_LIMIT = 40;
 let renaming = $state<{ id: number } | null>(null);
 let renameText = $state('');
 let renameField: HTMLInputElement | undefined = $state();
+
+/**
+ * Whether an area's close control is drawn inside it (an area of 50 physical
+ * px or more, top right) and not beside it. Read from the rectangles Rust sent,
+ * the ones that are drawn and hit-tested, so it cannot disagree with them.
+ */
+function closeIsInside(area: { rect: CssRect; close: CssRect }): boolean {
+  const { rect, close } = area;
+  return (
+    close.x >= rect.x &&
+    close.y >= rect.y &&
+    close.x + close.width <= rect.x + rect.width &&
+    close.y + close.height <= rect.y + rect.height
+  );
+}
 
 function finishRenaming(cancel: boolean): void {
   if (!renaming) return;
@@ -837,6 +852,8 @@ $effect(() => {
           class:pinned={area.layer !== 'auto'}
           class:filter={area.kind === 'filter'}
           class:watch={area.kind === 'watch'}
+          class:held={area.held}
+          class:label-low={area.held && closeIsInside(area)}
           class:with-status={area.watching || area.held}
           style="transform: translate3d({area.rect.x}px, {area.rect.y}px, 0); width: {area
             .rect.width}px; height: {area.rect.height}px"
@@ -1024,10 +1041,25 @@ $effect(() => {
               title={text(language, 'area.held')}
               ><span class="held-dot"></span></span
             >
+            <!-- A paused area says which area it is (the founder, 2026-12-02):
+                 its name, or its type when it has none, then the state, so
+                 paused areas can be told apart. The border and glow go grey
+                 with it (`.area.watch.held`). Drawn after the mark, so it is
+                 on the cover list for a later area's mark. -->
+            {#if renaming?.id !== area.id}
+            <span class="paused-label" class:below-close={closeIsInside(area)}
+              >{fill(language, 'area.paused.label', {
+                name: area.name || area.label,
+                state: text(language, 'area.held'),
+              })}</span
+            >
+            {/if}
           {/if}
           <!-- The name the user gave the area (the founder, 2026-11-03), at
-               its bottom left, clear of every mark along its top. -->
-          {#if area.name && renaming?.id !== area.id}
+               its bottom left, clear of every mark along its top. Not while
+               paused: the paused label carries the name, and on a small area
+               the two would overlap. -->
+          {#if area.name && !area.held && renaming?.id !== area.id}
             <span class="name-badge">{area.name}</span>
           {/if}
           {#if renaming?.id === area.id}
@@ -1416,6 +1448,58 @@ $effect(() => {
   .watch-dot {
     animation: none;
   }
+}
+
+/* A paused area (ADR-0053; the founder, 2026-12-02): the border and the outer
+   glow go a neutral grey that reads on a light and on a dark background, in
+   place of the type's colour, and a hovered one a lighter grey. After the
+   type's and the hover's own rules, which have the same specificity. */
+.area.watch.held {
+  border-color: rgba(150, 150, 150, 0.9);
+  box-shadow: 0 0 6px rgba(150, 150, 150, 0.35);
+}
+
+.area.watch.held.hovered {
+  border-color: rgba(190, 190, 190, 1);
+  box-shadow: 0 0 10px rgba(170, 170, 170, 0.5);
+}
+
+/* Its label, at the top left beside the grey ring. A dark pill under light
+   text, so it is legible over any background. */
+.paused-label {
+  position: absolute;
+  left: 12px;
+  top: 1px;
+  max-width: 240px;
+  box-sizing: border-box;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(28, 30, 34, 0.78);
+  font: 600 10px/1.3 system-ui, sans-serif;
+  color: rgba(225, 228, 232, 0.96);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* The hover draws the close control in the area's top right corner, 18 px
+   tall, over the label's row on an area large enough to carry it inside, so
+   the label drops to the row below it (review of #200, round 4). */
+.paused-label.below-close {
+  left: 4px;
+  top: 20px;
+}
+
+/* The depth and sticky marks go below it, so they do not overlap. */
+.area.held .layer-badge,
+.area.held .sticky-badge {
+  top: 17px;
+}
+
+.area.held.label-low .layer-badge,
+.area.held.label-low .sticky-badge {
+  top: 38px;
 }
 
 /* The depth and sticky marks sit right of the status dot when the area has

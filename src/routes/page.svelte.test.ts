@@ -738,6 +738,83 @@ describe('an area renders the badges its state earns and no others', () => {
   });
 
   /**
+   * The founder's rig pass of 2026-12-02: a paused area looks paused. Its
+   * border and glow turn grey and a small label at its top left names it,
+   * `<name> // paused`, or `<type> // paused` when it has no name, so paused
+   * areas can be told apart from each other.
+   */
+  test('a paused area wears the paused look and says which area it is', async () => {
+    const { container } = await mount();
+    await emit('overlay://state', state());
+
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', held: true, name: 'Build bar' })],
+    });
+    expect(container.querySelector('.area')?.classList).toContain('held');
+    expect(container.querySelector('.paused-label')?.textContent?.trim()).toBe(
+      'Build bar // paused',
+    );
+
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', held: true, name: null })],
+    });
+    expect(container.querySelector('.paused-label')?.textContent?.trim()).toBe(
+      'Watch // paused',
+    );
+
+    // Not paused: nothing of it.
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', watching: true, name: 'Build bar' })],
+    });
+    expect(container.querySelector('.area')?.classList).not.toContain('held');
+    expect(container.querySelectorAll('.paused-label')).toHaveLength(0);
+  });
+
+  // Review of #200, round 4: on an area large enough to carry the close
+  // control inside (top right), the hover draws it over the label's row, so
+  // the label drops to a row below it. A small area's control is outside it
+  // and the label keeps the top row.
+  test('the paused label sits below an inside close control', async () => {
+    const { container } = await mount();
+    await emit('overlay://state', state());
+
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', held: true, close: [482, 100, 18, 18] })],
+    });
+    expect(container.querySelector('.paused-label')?.classList).toContain(
+      'below-close',
+    );
+
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', held: true })],
+    });
+    expect(container.querySelector('.paused-label')?.classList).not.toContain(
+      'below-close',
+    );
+  });
+
+  // Review of #200, round 3: on a small area the name badge (bottom left)
+  // lands on the paused label (top left). The label already carries the
+  // name, so a paused area draws only the label.
+  test('a paused named area draws its name once, in the label', async () => {
+    const { container } = await mount();
+    await emit('overlay://state', state());
+
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', held: true, name: 'Build bar' })],
+    });
+    expect(container.querySelectorAll('.name-badge')).toHaveLength(0);
+    expect(container.querySelectorAll('.paused-label')).toHaveLength(1);
+
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', watching: true, name: 'Build bar' })],
+    });
+    expect(container.querySelector('.name-badge')?.textContent).toBe(
+      'Build bar',
+    );
+  });
+
+  /**
    * Roadmap 1.58: the page tells Rust which watching marks it can see, by id
    * and the bounds it drew them at, and Rust reads only those (watch.rs
    * `confirm`). jsdom lays nothing out, so the dot's and the badge's boxes are
