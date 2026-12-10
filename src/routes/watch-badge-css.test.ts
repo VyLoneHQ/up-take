@@ -170,27 +170,6 @@ describe('a paused area is grey', () => {
 describe('the paused label does not depend on the area being wide', () => {
   const block = page.match(/\.paused-label \{([^}]*)\}/)?.[1] ?? '';
 
-  it('drops below the close control when that is inside the area', () => {
-    const lowered =
-      page.match(/\.paused-label\.below-close \{([^}]*)\}/)?.[1] ?? '';
-    // The control is 18 px tall at the top edge.
-    expect(Number(lowered.match(/top: (\d+)px;/)?.[1])).toBeGreaterThanOrEqual(
-      19,
-    );
-  });
-
-  it('leaves the marks at the top when it is above the area', () => {
-    const above =
-      page.match(
-        /\.area\.held\.label-above \.layer-badge,\s*\.area\.held\.label-above \.sticky-badge \{([^}]*)\}/,
-      )?.[1] ?? '';
-    expect(above).toMatch(/top: 2px;/);
-    // Later than the rules that move them down, which it overrides.
-    expect(page.indexOf('.area.held.label-above .layer-badge')).toBeGreaterThan(
-      page.indexOf('.area.held.label-low .layer-badge'),
-    );
-  });
-
   it('is placed from the same box the CSS draws', () => {
     // pausedLabelPlace keeps the label on its monitor from these numbers.
     expect(block).toMatch(/left: 12px;/);
@@ -199,7 +178,7 @@ describe('the paused label does not depend on the area being wide', () => {
     expect(block).toMatch(/font: 600 10px\/1\.3/);
     expect(block).toMatch(/padding: 1px 5px;/);
     expect(page).toMatch(
-      /const PAUSED_LABEL = \{\s*left: 12,\s*maxWidth: 240,\s*height: 15,\s*top: 1,\s*topBelowClose: 20,?\s*\}/,
+      /const PAUSED_LABEL = \{\s*left: 12,\s*maxWidth: 240,\s*height: 15,\s*top: 1,?\s*\}/,
     );
   });
 

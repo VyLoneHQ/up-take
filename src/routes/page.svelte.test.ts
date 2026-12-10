@@ -770,35 +770,12 @@ describe('an area renders the badges its state earns and no others', () => {
     expect(container.querySelectorAll('.paused-label')).toHaveLength(0);
   });
 
-  // Review of #200, round 4: on an area large enough to carry the close
-  // control inside (top right), the hover draws it over the label's row, so
-  // the label drops to a row below it. A small area's control is outside it
-  // and the label keeps the top row.
-  test('the paused label sits below an inside close control', async () => {
-    const { container } = await mount();
-    await emit('overlay://state', state());
-
-    await emit('overlay://areas', {
-      areas: [area({ kind: 'watch', held: true, close: [482, 100, 18, 18] })],
-    });
-    expect(container.querySelector('.paused-label')?.classList).toContain(
-      'below-close',
-    );
-
-    await emit('overlay://areas', {
-      areas: [area({ kind: 'watch', held: true })],
-    });
-    expect(container.querySelector('.paused-label')?.classList).not.toContain(
-      'below-close',
-    );
-  });
-
-  // Review of #200, round 5: a small area carries its hover chrome outside,
-  // and its right resize handle and close control land on the label's row and
-  // are drawn over it. While that chrome shows, the label is not drawn; it is
-  // back once the pointer leaves. A large area's label stays (below its
-  // inside close control).
-  test('a small paused area hides its label while its hover chrome shows', async () => {
+  // Review of #210, rounds 1 to 4, on the founder's choice of 2026-12-10:
+  // while an area's hover chrome is out (its close control, grab bar or
+  // outside handles, on a small or a large area), its paused label is not
+  // drawn, so no chrome is ever drawn over it; it is back once the pointer
+  // leaves.
+  test('a paused area hides its label while its hover chrome shows', async () => {
     const { container } = await mount();
     await emit('overlay://state', state());
     const small = area({
@@ -814,21 +791,55 @@ describe('an area renders the badges its state earns and no others', () => {
         [110, 96, 18, 18],
       ],
     });
-    await emit('overlay://areas', { areas: [small] });
-    expect(container.querySelectorAll('.paused-label')).toHaveLength(1);
-
-    await emit('overlay://hover', { id: 1, chromeOnly: false });
-    expect(container.querySelector('.outside-handle')).not.toBeNull();
-    expect(container.querySelectorAll('.paused-label')).toHaveLength(0);
-
-    await emit('overlay://hover', { id: null, chromeOnly: false });
-    expect(container.querySelectorAll('.paused-label')).toHaveLength(1);
-
-    await emit('overlay://areas', {
-      areas: [area({ kind: 'watch', held: true, close: [482, 100, 18, 18] })],
+    const large = area({
+      kind: 'watch',
+      held: true,
+      close: [482, 100, 18, 18],
+      bar: [100, 82, 400, 18],
     });
-    await emit('overlay://hover', { id: 1, chromeOnly: false });
-    expect(container.querySelectorAll('.paused-label')).toHaveLength(1);
+    for (const shape of [small, large]) {
+      await emit('overlay://areas', { areas: [shape] });
+      await emit('overlay://hover', { id: null, chromeOnly: false });
+      expect(container.querySelectorAll('.paused-label')).toHaveLength(1);
+      await emit('overlay://hover', { id: 1, chromeOnly: false });
+      expect(container.querySelector('.close, .grab-bar')).not.toBeNull();
+      expect(container.querySelectorAll('.paused-label')).toHaveLength(0);
+      await emit('overlay://hover', { id: null, chromeOnly: false });
+      expect(container.querySelectorAll('.paused-label')).toHaveLength(1);
+    }
+  });
+
+  // The same choice: a paused area draws no depth or sticky mark, whose
+  // place kept moving around the label onto other chrome or off the screen.
+  test('a paused area draws no depth or sticky mark', async () => {
+    const { container } = await mount();
+    await emit('overlay://state', state());
+    await emit('overlay://areas', {
+      areas: [
+        area({
+          kind: 'watch',
+          held: true,
+          layer: 'front',
+          sticky: 'following',
+        }),
+      ],
+    });
+    expect(
+      container.querySelectorAll('.layer-badge, .sticky-badge'),
+    ).toHaveLength(0);
+    await emit('overlay://areas', {
+      areas: [
+        area({
+          kind: 'watch',
+          held: false,
+          layer: 'front',
+          sticky: 'following',
+        }),
+      ],
+    });
+    expect(
+      container.querySelectorAll('.layer-badge, .sticky-badge'),
+    ).toHaveLength(2);
   });
 
   // Review of #210, round 1, finding 3: a small area at its monitor's right
@@ -852,9 +863,8 @@ describe('an area renders the badges its state earns and no others', () => {
   });
 
   // Review of #210, round 2: a small area at its monitor's bottom edge would
-  // put the label below the screen, at 100 % and at 200 % (under an inside
-  // close control), so it is drawn above the area. Away from the edge it
-  // stays inside the area.
+  // put the label below the screen, at 100 % and at 200 %, so it is drawn
+  // above the area. Away from the edge it stays inside the area.
   test('a paused label near the bottom of its monitor goes above the area', async () => {
     const { container } = await mount();
     await emit('overlay://state', state());
@@ -877,48 +887,10 @@ describe('an area renders the badges its state earns and no others', () => {
     });
     await emit('overlay://state', state());
     await emit('overlay://areas', {
-      areas: [
-        area({
-          kind: 'watch',
-          held: true,
-          rect: [200, 1390, 50, 50],
-          close: [232, 1390, 18, 18],
-        }),
-      ],
-    });
-    const label = container.querySelector('.paused-label');
-    expect(label?.classList).toContain('below-close');
-    expect(label?.classList).toContain('raised');
-    // Review of #210, round 3: its depth and sticky marks stay at the top,
-    // which the label no longer uses (the rule is pinned in
-    // watch-badge-css.test.ts).
-    expect(container.querySelector('.area')?.classList).toContain(
-      'label-above',
-    );
-  });
-
-  // Review of #210, round 1, finding 2: at 125 % an inside close control
-  // Rust placed flush with the area's right edge converts a rounding error
-  // past it; it still counts as inside.
-  test('an inside close control counts as inside at a fractional ratio', async () => {
-    const { container } = await mount();
-    Object.defineProperty(window, 'devicePixelRatio', {
-      value: 1.25,
-      configurable: true,
-    });
-    await emit('overlay://state', state());
-    await emit('overlay://areas', {
-      areas: [
-        area({
-          kind: 'watch',
-          held: true,
-          rect: [1, 100, 100, 100],
-          close: [83, 100, 18, 18],
-        }),
-      ],
+      areas: [area({ kind: 'watch', held: true, rect: [200, 1412, 50, 50] })],
     });
     expect(container.querySelector('.paused-label')?.classList).toContain(
-      'below-close',
+      'raised',
     );
   });
 

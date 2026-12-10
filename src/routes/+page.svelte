@@ -300,37 +300,11 @@ let renameText = $state('');
 let renameField: HTMLInputElement | undefined = $state();
 
 /**
- * Whether an area's close control is drawn inside it (an area of 50 physical
- * px or more, top right) and not beside it. Read from the rectangles Rust sent,
- * the ones that are drawn and hit-tested, so it cannot disagree with them.
- */
-function closeIsInside(area: { rect: CssRect; close: CssRect }): boolean {
-  const { rect, close } = area;
-  // Within half a CSS pixel: each edge is converted from physical pixels on
-  // its own, so at a fractional ratio an edge Rust placed on the area's edge
-  // can land a rounding error past it (review of #210, round 1).
-  const slack = 0.5;
-  return (
-    close.x >= rect.x - slack &&
-    close.y >= rect.y - slack &&
-    close.x + close.width <= rect.x + rect.width + slack &&
-    close.y + close.height <= rect.y + rect.height + slack
-  );
-}
-
-/**
  * The paused label's box, in CSS pixels (`.paused-label`): at most 240 wide,
  * 12 in from the area's left; 15 tall (10 px text at 1.3, 1 px padding top
- * and bottom), 1 down from the area's top, or 20 down below an inside close
- * control.
+ * and bottom), 1 down from the area's top.
  */
-const PAUSED_LABEL = {
-  left: 12,
-  maxWidth: 240,
-  height: 15,
-  top: 1,
-  topBelowClose: 20,
-};
+const PAUSED_LABEL = { left: 12, maxWidth: 240, height: 15, top: 1 };
 
 /**
  * Where a paused area's label goes so it stays on the monitor holding the
@@ -339,12 +313,11 @@ const PAUSED_LABEL = {
  * area's left, right-aligned, when it would run off the right edge at its
  * widest. `above`: drawn above the area when it would run off the bottom.
  * The area itself is on the monitor, so the other two edges are not passed.
+ * Nothing else is drawn there while the label shows: it is hidden while the
+ * hover chrome is out, and a paused area draws no depth or sticky mark
+ * (review of #210, round 4, on the founder's choice of 2026-12-10).
  */
-function pausedLabelPlace(area: { rect: CssRect; close: CssRect }): {
-  left: boolean;
-  above: boolean;
-} {
-  const { rect } = area;
+function pausedLabelPlace(rect: CssRect): { left: boolean; above: boolean } {
   const frame = frames.find(
     (frame) =>
       rect.x >= frame.x &&
@@ -353,14 +326,12 @@ function pausedLabelPlace(area: { rect: CssRect; close: CssRect }): {
       rect.y < frame.y + frame.height,
   );
   if (!frame) return { left: false, above: false };
-  const top = closeIsInside(area)
-    ? PAUSED_LABEL.topBelowClose
-    : PAUSED_LABEL.top;
   return {
     left:
       rect.x + PAUSED_LABEL.left + PAUSED_LABEL.maxWidth >
       frame.x + frame.width,
-    above: rect.y + top + PAUSED_LABEL.height > frame.y + frame.height,
+    above:
+      rect.y + PAUSED_LABEL.top + PAUSED_LABEL.height > frame.y + frame.height,
   };
 }
 
@@ -903,8 +874,6 @@ $effect(() => {
           class:filter={area.kind === 'filter'}
           class:watch={area.kind === 'watch'}
           class:held={area.held}
-          class:label-low={area.held && closeIsInside(area)}
-          class:label-above={area.held && pausedLabelPlace(area).above}
           class:with-status={area.watching || area.held}
           style="transform: translate3d({area.rect.x}px, {area.rect.y}px, 0); width: {area
             .rect.width}px; height: {area.rect.height}px"
@@ -1051,7 +1020,11 @@ $effect(() => {
               ></span>
             {/key}
           {/if}
-          {#if area.layer !== 'auto'}
+          <!-- Not on a paused area, whose label takes the top row and says it
+               is paused (review of #210, round 4, on the founder's choice of
+               2026-12-10: the marks moving around the label kept landing on
+               other chrome or off the screen). -->
+          {#if area.layer !== 'auto' && !area.held}
             <span class="layer-badge">{area.layer === 'front' ? '▲' : '▼'}</span>
           {/if}
           <!-- A sticky area (roadmap 1.47) carries a small mark, so an area
@@ -1059,7 +1032,7 @@ $effect(() => {
                not. Paused is said in words: the area has stopped following,
                and a mark alone would not say why it sits where it does. A
                paused area is drawn in placement only (`areaInSight`). -->
-          {#if area.sticky === 'following' || area.sticky === 'paused'}
+          {#if (area.sticky === 'following' || area.sticky === 'paused') && !area.held}
             <span
               class="sticky-badge"
               class:beside-layer={area.layer !== 'auto'}
@@ -1101,12 +1074,11 @@ $effect(() => {
                  control sit where the label's row runs, and are drawn over it
                  (review of #200, round 5); it is back once the pointer
                  leaves. -->
-            {#if renaming?.id !== area.id && !(!closeIsInside(area) && (area.showBar || area.showClose))}
+            {#if renaming?.id !== area.id && !area.showBar && !area.showClose}
             <span
               class="paused-label"
-              class:below-close={closeIsInside(area)}
-              class:flipped={pausedLabelPlace(area).left}
-              class:raised={pausedLabelPlace(area).above}
+              class:flipped={pausedLabelPlace(area.rect).left}
+              class:raised={pausedLabelPlace(area.rect).above}
               >{fill(language, 'area.paused.label', {
                 name: area.name || area.label,
                 state: text(language, 'area.held'),
@@ -1542,16 +1514,8 @@ $effect(() => {
   pointer-events: none;
 }
 
-/* The hover draws the close control in the area's top right corner, 18 px
-   tall, over the label's row on an area large enough to carry it inside, so
-   the label drops to the row below it (review of #200, round 4). */
-.paused-label.below-close {
-  left: 4px;
-  top: 20px;
-}
-
 /* Near its monitor's right edge, outside the area on its left, right-aligned,
-   so it stays on screen (pausedLabelFlips). */
+   so it stays on screen (pausedLabelPlace). */
 .paused-label.flipped {
   left: auto;
   right: calc(100% + 4px);
@@ -1561,26 +1525,6 @@ $effect(() => {
 .paused-label.raised {
   top: auto;
   bottom: calc(100% + 4px);
-}
-
-/* The depth and sticky marks go below it, so they do not overlap. */
-.area.held .layer-badge,
-.area.held .sticky-badge {
-  top: 17px;
-}
-
-.area.held.label-low .layer-badge,
-.area.held.label-low .sticky-badge {
-  top: 38px;
-}
-
-/* With the label above the area (near its monitor's bottom edge) the marks
-   keep their own place at the top, which the label no longer uses, rather
-   than moving down past the screen (review of #210, round 3). After the two
-   rules above, which have the same specificity. */
-.area.held.label-above .layer-badge,
-.area.held.label-above .sticky-badge {
-  top: 2px;
 }
 
 /* The depth and sticky marks sit right of the status dot when the area has
