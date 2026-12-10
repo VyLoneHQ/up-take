@@ -210,6 +210,18 @@ fn open_windows(app: &AppHandle, rects: &[Rect]) -> Result<(), String> {
         .visible(false)
         .build()
         .map_err(|error| format!("could not make a picker window: {error}"))?;
+        // Closed by Windows (Alt+F4) rather than by the page: end the pick
+        // as `Esc` does, or the session stays active and the next pick is
+        // refused (review of `#194`, round 6, finding 2). `finish` destroys
+        // the windows, which asks nothing, so this runs once per pick.
+        let ending = app.clone();
+        window.on_window_event(move |event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let ending = ending.clone();
+                std::thread::spawn(move || finish(&ending, None));
+            }
+        });
         WINDOWS.store(index + 1, Ordering::SeqCst);
         // Moved onto its monitor before it is sized, so the size is read at
         // that monitor's scale; and placed again after, as moving a window
@@ -363,6 +375,10 @@ fn finish(app: &AppHandle, colour: Option<[u8; 3]>) {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take();
+    // Already ended (a close and a click at once): nothing left to end.
+    if session.is_none() && !ACTIVE.load(Ordering::SeqCst) {
+        return;
+    }
     let closing = app.clone();
     let count = WINDOWS.swap(0, Ordering::SeqCst);
     let closed = on_main(app, move || {

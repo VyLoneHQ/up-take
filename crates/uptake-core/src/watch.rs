@@ -977,8 +977,9 @@ impl ColourWatch {
         // covered (review of `#194`, round 3), and covering the rest of the
         // area can lift the colour's share without anything changing (round
         // 5). Such a reading leaves the state as it was. A slider step waits
-        // for a reading that is not covered (round 4).
-        if reading.windowed && self.showing.is_some() {
+        // for a reading that is not covered (round 4), and so does the first
+        // reading, after the area is made or its colour changed (round 6).
+        if reading.windowed {
             return None;
         }
         if std::mem::take(&mut self.quiet) {
@@ -7389,8 +7390,24 @@ mod colour_target {
             .unwrap_or_else(|| unreachable!("a bitmap"))
             .under_own_window(true);
         assert!(covered.shows_colour(GREEN, Tuning::default().closeness_permille, 500));
-        assert_eq!(detector.observe(covered), None, "covered");
-        assert_eq!(detector.observe(open), None, "uncovered");
+        assert_eq!(detector.observe(covered.clone()), None, "covered");
+        assert_eq!(detector.observe(open.clone()), None, "uncovered");
+        // Covered from the very first reading (round 6): nothing until a
+        // reading that is not covered, and that one is not the colour.
+        let mut detector = colour_detector(half);
+        assert_eq!(detector.observe(covered.clone()), None, "first, covered");
+        assert_eq!(detector.observe(open.clone()), None, "first uncovered");
+        // A new colour while covered starts again the same way.
+        detector.tune(
+            Watch::Colour,
+            Tuning {
+                colour: [1, 2, 3],
+                ..half
+            },
+        );
+        detector.tune(Watch::Colour, half);
+        assert_eq!(detector.observe(covered), None, "new colour, covered");
+        assert_eq!(detector.observe(open), None);
     }
 
     /// Moving the share slider sends no card either: a step that makes a
