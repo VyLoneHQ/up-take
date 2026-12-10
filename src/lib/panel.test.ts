@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fromHex, isPanelView, shownMarks, toHex } from './panel';
+import { fromHex, isPanelView, nextSnapshot, shownMarks, toHex } from './panel';
 import { toneOf } from './tones';
 
 describe('the area settings panel (roadmap 1.60)', () => {
@@ -20,6 +20,8 @@ describe('the area settings panel (roadmap 1.60)', () => {
       marks: [0, 0, 0, 0],
       colour: [0, 200, 0],
       closeness_permille: 100,
+      similarity_permille: 950,
+      snapshot: 0,
       colour_from_area: false,
     },
     kinds: ['default', 'screenshot', 'watch'],
@@ -66,6 +68,10 @@ describe('the area settings panel (roadmap 1.60)', () => {
       { ...watch.tuning, closeness_permille: 0 },
       { ...watch.tuning, closeness_permille: 9 },
       { ...watch.tuning, closeness_permille: 1001 },
+      { ...watch.tuning, similarity_permille: 9 },
+      { ...watch.tuning, similarity_permille: 1001 },
+      { ...watch.tuning, snapshot: 4_294_967_296 },
+      { ...watch.tuning, snapshot: -1 },
       { ...watch.tuning, colour_from_area: undefined },
       { ...watch.tuning, colour_from_area: 1 },
     ]) {
@@ -215,6 +221,14 @@ describe("a bar's percentage sliders (roadmap 1.61)", () => {
     // A slot set while the one before it was turned off stays on screen,
     // so it can be turned off too.
     expect(shownMarks([0, 50, 0, 0])).toEqual([0, 1, 2]);
+  });
+});
+
+describe('the snapshot number (roadmap 1.61)', () => {
+  it('counts up and wraps at u32', () => {
+    expect(nextSnapshot(0)).toBe(1);
+    expect(nextSnapshot(41)).toBe(42);
+    expect(nextSnapshot(4_294_967_295)).toBe(0);
   });
 });
 
