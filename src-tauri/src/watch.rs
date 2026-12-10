@@ -947,13 +947,16 @@ fn keep_colour(
 }
 
 /// A new detector for `target`, taking up what a colour watcher let go for
-/// the same area, place and choice knew. Only the tuning may differ: the
-/// detector treats a changed closeness or share as a slider step.
+/// the same area, place and choice knew. Only the tuning and the label (the
+/// area's name, drawn by UP-TAKE and left out of a colour reading) may
+/// differ: the detector treats a changed closeness or share as a slider
+/// step.
 fn resumed(kept: Option<(Target, ColourMemory)>, target: Target) -> Detector {
     let mut detector = Detector::for_watch(target.watch);
     if let Some((was, known)) = kept
         && (Target {
             tuning: target.tuning,
+            label: target.label,
             ..was
         }) == target
     {
@@ -1109,9 +1112,14 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                 tuning: target.tuning,
                 ..watcher.target
             } == target;
+            let was = watcher.target;
             watcher.target = target;
             if !tuning_only {
-                watcher.detector = Detector::for_watch(target.watch);
+                // A colour watcher renamed keeps what it knew: its label is
+                // its own drawing, left out of a colour reading (review of
+                // `#194`, round 8). Moved, resized or another choice: anew.
+                let kept = watcher.detector.colour_memory().map(|known| (was, known));
+                watcher.detector = resumed(kept, target);
                 watcher.gate = EventGate::default();
                 watcher.fresh = true;
             }
@@ -1811,6 +1819,43 @@ mod tests {
             fake.state = (OverlayState::Placement, false);
             let _ = pass(&mut fake, &mut memory);
             assert_eq!(fake.captured.len(), 1, "started again: waits a pass");
+        }
+
+        /// Review of `#194`, round 8: renaming a colour watch area does not
+        /// report its colour again; a real absence and return still does.
+        #[test]
+        fn renaming_a_colour_watch_area_does_not_report_its_colour_again() {
+            let mut store = AreaStore::new();
+            let bounds = Rect::new(100, 100, 600, 400);
+            let Some(id) = store.create(AreaType::Watch, bounds) else {
+                panic!("an area");
+            };
+            let target = |store: &AreaStore| {
+                let mut target = store
+                    .get(id)
+                    .map(|area| crate::watch::target_of(store, area))
+                    .unwrap_or_else(|| panic!("the area"));
+                target.watch = Watch::Colour;
+                target.tuning.colour = [20, 20, 20];
+                target
+            };
+            let before = target(&store);
+            assert!(store.set_name(id, "Build"));
+            let renamed = target(&store);
+            assert_ne!(before, renamed);
+            let mut fake = Fake::new(vec![before]);
+            fake.level = 20;
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(fake.notified, vec![Event::Appeared], "at start");
+            fake.targets = vec![renamed];
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(fake.notified, vec![Event::Appeared], "renamed");
+            fake.level = 200;
+            run(&mut fake, &mut memory, 4);
+            fake.level = 20;
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(fake.notified, vec![Event::Appeared, Event::Appeared]);
         }
 
         /// Review of `#194`, round 7: a colour watcher let go for a reason that
