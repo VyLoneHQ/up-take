@@ -135,6 +135,11 @@ texts! {
     NoticeReached => "notice.event.reached",
     /// A card's event: the area's colour appeared (roadmap `1.61`).
     NoticeAppeared => "notice.event.appeared",
+    /// The sample card the settings window shows while a card setting
+    /// changes: its name.
+    NoticeSampleName => "notice.sample.name",
+    /// The same card's second part, in the place of an area type.
+    NoticeSampleBody => "notice.sample.body",
     /// Area menu: pause the area's ongoing work (`ADR-0053`). Only on a type
     /// that keeps working.
     MenuPause => "menu.pause",

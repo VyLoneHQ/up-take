@@ -668,7 +668,15 @@ fn open_session(path: &Path, role: &str) -> Result<Session, EngineError> {
             )));
         }
     };
+    // Spinning off (roadmap `1.61`'s rate measurement, 2026-12-01): by
+    // default ONNX Runtime's worker threads spin while they wait for work, one
+    // per core, and a read's CPU time was 19 to 37 times its wall time on a
+    // 32-thread machine (6.0 s of CPU for a 1000 by 400 read that took 0.32
+    // s). With spinning off the same reads took about the same time (at most
+    // 3 ms or 7 % longer) and 2.6 to 8.7 times less CPU. The thread count
+    // stays the runtime's own.
     Session::builder(environment)
+        .and_then(|builder| builder.with_intra_op_spinning(false).map_err(Into::into))
         .and_then(|mut builder| builder.commit_from_file(path))
         .map_err(|error| {
             EngineError::Unavailable(format!(
