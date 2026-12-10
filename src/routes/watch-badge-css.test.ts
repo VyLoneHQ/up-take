@@ -177,8 +177,10 @@ describe('the paused label does not depend on the area being wide', () => {
     expect(block).toMatch(/top: 1px;/);
     expect(block).toMatch(/font: 600 10px\/1\.3/);
     expect(block).toMatch(/padding: 1px 5px;/);
+    // The area's border, which the label's offsets start inside.
+    expect(page).toMatch(/\.area \{[^}]*border: 1\.5px solid/);
     expect(page).toMatch(
-      /const PAUSED_LABEL = \{\s*left: 12,\s*maxWidth: 240,\s*height: 15,\s*top: 1,?\s*\}/,
+      /const PAUSED_LABEL = \{\s*left: 12,\s*maxWidth: 240,\s*height: 15,\s*top: 1,\s*border: 1\.5,?\s*\}/,
     );
   });
 

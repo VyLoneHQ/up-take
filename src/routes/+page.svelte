@@ -302,9 +302,17 @@ let renameField: HTMLInputElement | undefined = $state();
 /**
  * The paused label's box, in CSS pixels (`.paused-label`): at most 240 wide,
  * 12 in from the area's left; 15 tall (10 px text at 1.3, 1 px padding top
- * and bottom), 1 down from the area's top.
+ * and bottom), 1 down from the area's top. Both offsets are from inside the
+ * area's 1.5 px border, where an absolutely placed child starts (review of
+ * #210, round 5).
  */
-const PAUSED_LABEL = { left: 12, maxWidth: 240, height: 15, top: 1 };
+const PAUSED_LABEL = {
+  left: 12,
+  maxWidth: 240,
+  height: 15,
+  top: 1,
+  border: 1.5,
+};
 
 /**
  * Where a paused area's label goes so it stays on the monitor holding the
@@ -328,10 +336,11 @@ function pausedLabelPlace(rect: CssRect): { left: boolean; above: boolean } {
   if (!frame) return { left: false, above: false };
   return {
     left:
-      rect.x + PAUSED_LABEL.left + PAUSED_LABEL.maxWidth >
+      rect.x + PAUSED_LABEL.border + PAUSED_LABEL.left + PAUSED_LABEL.maxWidth >
       frame.x + frame.width,
     above:
-      rect.y + PAUSED_LABEL.top + PAUSED_LABEL.height > frame.y + frame.height,
+      rect.y + PAUSED_LABEL.border + PAUSED_LABEL.top + PAUSED_LABEL.height >
+      frame.y + frame.height,
   };
 }
 

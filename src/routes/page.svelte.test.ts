@@ -892,6 +892,16 @@ describe('an area renders the badges its state earns and no others', () => {
     expect(container.querySelector('.paused-label')?.classList).toContain(
       'raised',
     );
+
+    // Review of #210, round 5: the label starts inside the area's 1.5 px
+    // border. At CSS y 703 it ends at 720.5, past the monitor's 720, which
+    // only the border tips over.
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', held: true, rect: [200, 1406, 50, 50] })],
+    });
+    expect(container.querySelector('.paused-label')?.classList).toContain(
+      'raised',
+    );
   });
 
   // Review of #200, round 3: on a small area the name badge (bottom left)
