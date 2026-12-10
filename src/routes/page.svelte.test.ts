@@ -831,6 +831,51 @@ describe('an area renders the badges its state earns and no others', () => {
     expect(container.querySelectorAll('.paused-label')).toHaveLength(1);
   });
 
+  // Review of #210, round 1, finding 3: a small area at its monitor's right
+  // edge would put the label past the screen, so it is drawn to the area's
+  // left. One away from the edge keeps it on the right.
+  test('a paused label near the right edge of its monitor flips left', async () => {
+    const { container } = await mount();
+    await emit('overlay://state', state());
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', held: true, rect: [4470, 100, 10, 10] })],
+    });
+    expect(container.querySelector('.paused-label')?.classList).toContain(
+      'flipped',
+    );
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', held: true, rect: [100, 100, 10, 10] })],
+    });
+    expect(container.querySelector('.paused-label')?.classList).not.toContain(
+      'flipped',
+    );
+  });
+
+  // Review of #210, round 1, finding 2: at 125 % an inside close control
+  // Rust placed flush with the area's right edge converts a rounding error
+  // past it; it still counts as inside.
+  test('an inside close control counts as inside at a fractional ratio', async () => {
+    const { container } = await mount();
+    Object.defineProperty(window, 'devicePixelRatio', {
+      value: 1.25,
+      configurable: true,
+    });
+    await emit('overlay://state', state());
+    await emit('overlay://areas', {
+      areas: [
+        area({
+          kind: 'watch',
+          held: true,
+          rect: [1, 100, 100, 100],
+          close: [83, 100, 18, 18],
+        }),
+      ],
+    });
+    expect(container.querySelector('.paused-label')?.classList).toContain(
+      'below-close',
+    );
+  });
+
   // Review of #200, round 3: on a small area the name badge (bottom left)
   // lands on the paused label (top left). The label already carries the
   // name, so a paused area draws only the label.

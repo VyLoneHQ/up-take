@@ -306,12 +306,39 @@ let renameField: HTMLInputElement | undefined = $state();
  */
 function closeIsInside(area: { rect: CssRect; close: CssRect }): boolean {
   const { rect, close } = area;
+  // Within half a CSS pixel: each edge is converted from physical pixels on
+  // its own, so at a fractional ratio an edge Rust placed on the area's edge
+  // can land a rounding error past it (review of #210, round 1).
+  const slack = 0.5;
   return (
-    close.x >= rect.x &&
-    close.y >= rect.y &&
-    close.x + close.width <= rect.x + rect.width &&
-    close.y + close.height <= rect.y + rect.height
+    close.x >= rect.x - slack &&
+    close.y >= rect.y - slack &&
+    close.x + close.width <= rect.x + rect.width + slack &&
+    close.y + close.height <= rect.y + rect.height + slack
   );
+}
+
+/** How wide the paused label can be, and how far in from the area's left. */
+const PAUSED_LABEL_MAX = 240;
+const PAUSED_LABEL_LEFT = 12;
+
+/**
+ * Whether a paused area's label would run off its monitor's right edge, and
+ * so is drawn to the area's left instead (review of #210, round 1: a small
+ * area at the right edge of the screen lost its label entirely). Measured
+ * against the monitor holding the area's top left corner, at the label's
+ * widest.
+ */
+function pausedLabelFlips(rect: CssRect): boolean {
+  const frame = frames.find(
+    (frame) =>
+      rect.x >= frame.x &&
+      rect.x < frame.x + frame.width &&
+      rect.y >= frame.y &&
+      rect.y < frame.y + frame.height,
+  );
+  if (!frame) return false;
+  return rect.x + PAUSED_LABEL_LEFT + PAUSED_LABEL_MAX > frame.x + frame.width;
 }
 
 function finishRenaming(cancel: boolean): void {
@@ -1051,7 +1078,10 @@ $effect(() => {
                  (review of #200, round 5); it is back once the pointer
                  leaves. -->
             {#if renaming?.id !== area.id && !(!closeIsInside(area) && (area.showBar || area.showClose))}
-            <span class="paused-label" class:below-close={closeIsInside(area)}
+            <span
+              class="paused-label"
+              class:below-close={closeIsInside(area)}
+              class:flipped={pausedLabelFlips(area.rect)}
               >{fill(language, 'area.paused.label', {
                 name: area.name || area.label,
                 state: text(language, 'area.held'),
@@ -1493,6 +1523,13 @@ $effect(() => {
 .paused-label.below-close {
   left: 4px;
   top: 20px;
+}
+
+/* Near its monitor's right edge, outside the area on its left, right-aligned,
+   so it stays on screen (pausedLabelFlips). */
+.paused-label.flipped {
+  left: auto;
+  right: calc(100% + 4px);
 }
 
 /* The depth and sticky marks go below it, so they do not overlap. */
