@@ -725,27 +725,36 @@ fn left_out(
     left
 }
 
-/// Whether any pixel of `inside` is outside every rectangle of `left`. Only
-/// asked of a small area's picture; a larger one is taken to have something.
+/// Whether a whole fingerprint cell of the picture is inside `inside` and
+/// outside every rectangle of `left`. A reading hides every cell any part of
+/// `left` touches ([`Fingerprint::of_region`]), and the cells of a full read
+/// are [`uptake_core::watch::CELL`]-pixel squares from the picture's top
+/// left, so a lone pixel left is not enough: a colour area with no cell left
+/// could never see its colour (the independent review of `#209`, round 1).
+/// Only asked of a small area's picture; a larger one is taken to have
+/// something.
 fn leaves_something(inside: Rect, left: &[Rect]) -> bool {
     if u64::from(inside.size.width) * u64::from(inside.size.height) > 40_000 {
         return true;
     }
-    let (x0, y0) = (inside.origin.x, inside.origin.y);
+    let cell = i32::try_from(uptake_core::watch::CELL).unwrap_or(4);
     let (x1, y1) = (
-        x0 + i32::try_from(inside.size.width).unwrap_or(0),
-        y0 + i32::try_from(inside.size.height).unwrap_or(0),
+        inside.origin.x + i32::try_from(inside.size.width).unwrap_or(0),
+        inside.origin.y + i32::try_from(inside.size.height).unwrap_or(0),
     );
-    (y0..y1).any(|y| {
-        (x0..x1).any(|x| {
-            !left.iter().any(|part| {
-                x >= part.origin.x
-                    && y >= part.origin.y
-                    && i64::from(x) < i64::from(part.origin.x) + i64::from(part.size.width)
-                    && i64::from(y) < i64::from(part.origin.y) + i64::from(part.size.height)
-            })
+    // The first cell wholly inside, on each side.
+    let first = |at: i32| (at.max(0) + cell - 1) / cell * cell;
+    let (left_x, top_y) = (first(inside.origin.x), first(inside.origin.y));
+    (top_y..=y1 - cell)
+        .step_by(cell.unsigned_abs() as usize)
+        .any(|y| {
+            (left_x..=x1 - cell)
+                .step_by(cell.unsigned_abs() as usize)
+                .any(|x| {
+                    let square = Rect::new(x, y, cell.unsigned_abs(), cell.unsigned_abs());
+                    !left.iter().any(|part| part.intersection(square).is_some())
+                })
         })
-    })
 }
 
 /// The parts of the hover chrome that reach into the area, in the reading's
@@ -1951,6 +1960,26 @@ mod tests {
                     "control {handle:?}"
                 );
             }
+        }
+
+        /// The independent review of `#209`, round 1: on a small colour area
+        /// at 125 %, the hover pieces left out could cover every fingerprint
+        /// cell while single pixels stayed, so the colour could never be
+        /// seen. The guard keeps a whole cell, and the colour appearing is
+        /// reported.
+        #[test]
+        fn a_small_colour_area_keeps_a_cell_to_see_its_colour() {
+            let mut list = targets_for(&[Rect::new(100, 100, 32, 32)], Watch::Colour);
+            list[0].tuning.colour = [20, 20, 20];
+            let mut fake = Fake::new(list);
+            fake.state = (OverlayState::Living, true);
+            fake.scale = 1.25;
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "not showing yet");
+            fake.level = 20;
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(fake.notified, vec![Event::Appeared]);
         }
 
         /// Review of `#160`, round 3: with the setting off (the default) the
