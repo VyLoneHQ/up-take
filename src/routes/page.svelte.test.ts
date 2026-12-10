@@ -974,6 +974,7 @@ describe('an area renders the badges its state earns and no others', () => {
           state: 'placement',
           marks: [{ id: 1, rect: [100, 100, 400, 300] }],
           generation: 5,
+          scale: 1,
         },
       );
 
@@ -996,6 +997,7 @@ describe('an area renders the badges its state earns and no others', () => {
           state: 'placement',
           marks: [],
           generation: 5,
+          scale: 1,
         },
       );
 
@@ -1012,7 +1014,7 @@ describe('an area renders the badges its state earns and no others', () => {
       await tick();
       expect(vi.mocked(invoke)).toHaveBeenLastCalledWith(
         'overlay_confirm_marks',
-        { state: 'placement', marks: [], generation: 5 },
+        { state: 'placement', marks: [], generation: 5, scale: 1 },
       );
 
       // Round 20: no other area now, so the mark is seen again; then a
@@ -1028,6 +1030,7 @@ describe('an area renders the badges its state earns and no others', () => {
           state: 'placement',
           marks: [{ id: 1, rect: [100, 100, 400, 300] }],
           generation: 5,
+          scale: 1,
         },
       );
       await emit('overlay://freeze-hide', { token: 3, rects: [PRIMARY] });
@@ -1040,7 +1043,7 @@ describe('an area renders the badges its state earns and no others', () => {
         .mock.calls.filter(([command]) => command === 'overlay_confirm_marks');
       expect(confirmations.at(-1)).toEqual([
         'overlay_confirm_marks',
-        { state: 'placement', marks: [], generation: 5 },
+        { state: 'placement', marks: [], generation: 5, scale: 1 },
       ]);
     } finally {
       measured.mockRestore();

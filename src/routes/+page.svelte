@@ -799,6 +799,9 @@ function confirmMarks(): void {
     state: overlayState,
     marks,
     generation: drawnGeneration,
+    // The ratio it drew at: the host grows the hover chrome's CSS-pixel
+    // shadows by it (review of #200, round 5).
+    scale: window.devicePixelRatio,
   }).catch(() => {});
 }
 

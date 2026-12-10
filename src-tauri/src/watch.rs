@@ -111,7 +111,10 @@
 //! seen (review of `#154`, round 24). Not probed on a real screen.
 //!
 //! ⚠️ **With *Show UP-TAKE in screen recordings* on, UP-TAKE's own drawing
-//! is in every reading, and only the border and the mark are left out.**
+//! is in every reading, and only the border, the mark and the hover
+//! chrome that reaches into the area (the close control and, on a small
+//! area, the outside resize handles, with their shadows) are left out
+//! ([`hover_chrome`]).**
 //! The largest other part, Placement's darkened edges, comes and goes with
 //! the overlay state, so every watcher starts again from a fresh baseline
 //! when the state changes (review of `#154`, round 2). The area's name label
@@ -426,6 +429,11 @@ struct Confirmation {
     marks: Vec<(u64, Rect)>,
     /// The generation the page had drawn when it measured ([`emit_redraw`]).
     generation: u64,
+    /// The page's `devicePixelRatio` as it drew: how many of the reading's
+    /// pixels one CSS pixel of its drawing is. Only the page knows it
+    /// (`ADR-0011`), and its chrome's shadows are in CSS pixels
+    /// ([`hover_chrome`]; review of `#200`, round 5).
+    scale: f64,
     at: Instant,
 }
 
@@ -510,12 +518,20 @@ fn in_order<T>(event: impl FnOnce() -> T, drawn: impl FnOnce(u64)) -> T {
 /// mark is seen, so three missed in a row stop the reading.
 pub const CONFIRMATION_LIFETIME: Duration = Duration::from_secs(3);
 
-/// Records the page's latest confirmation ([`Confirmation`]).
-pub fn confirm(state: OverlayState, marks: Vec<(u64, Rect)>, generation: u64) {
+/// Records the page's latest confirmation ([`Confirmation`]). A scale that is
+/// not a positive finite number confirms nothing: the host would not know how
+/// far the page's shadows reach.
+pub fn confirm(state: OverlayState, marks: Vec<(u64, Rect)>, generation: u64, scale: f64) {
+    let (state, marks) = if scale.is_finite() && scale > 0.0 {
+        (state, marks)
+    } else {
+        (OverlayState::Hidden, Vec::new())
+    };
     *CONFIRMED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Confirmation {
         state,
         marks,
         generation,
+        scale,
         at: Instant::now(),
     });
     // A mark just seen is an area that can read now: wake the watcher rather
@@ -523,14 +539,19 @@ pub fn confirm(state: OverlayState, marks: Vec<(u64, Rect)>, generation: u64) {
     ring();
 }
 
-/// Whether the latest confirmation, as of `now`, says `target`'s mark is seen.
-fn mark_seen(target: Target, state: OverlayState, now: Instant) -> bool {
+/// Whether the latest confirmation, as of `now`, says `target`'s mark is
+/// seen, and if so the page's scale in that same confirmation: one read of
+/// one word, so the scale a reading is masked with is the one the page drew
+/// the mark at (review of `#209`, round 4: read apart, a newer word could
+/// confirm the mark while the reading used the older scale).
+fn mark_seen(target: Target, state: OverlayState, now: Instant) -> Option<f64> {
     let current = GENERATION.load(Ordering::SeqCst);
     CONFIRMED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
-        .is_some_and(|word| seen_by(word, target, state, now, current))
+        .filter(|word| seen_by(word, target, state, now, current))
+        .map(|word| word.scale)
 }
 
 /// [`mark_seen`]'s rule, apart so it is tested without the shared store.
@@ -657,7 +678,13 @@ fn in_captures() -> bool {
 /// than the corner and no taller than it read solid black and could never
 /// notify while it said *watching* (review of `#154`, round 8). The mark is
 /// still, so leaving it in costs no false change.
-fn left_out(bounds: Rect, taken: Rect, overlay_in_captures: bool) -> Vec<Rect> {
+fn left_out(
+    bounds: Rect,
+    taken: Rect,
+    overlay_in_captures: bool,
+    monitors: &[Rect],
+    scale: f64,
+) -> Vec<Rect> {
     if !overlay_in_captures {
         return Vec::new();
     }
@@ -673,13 +700,121 @@ fn left_out(bounds: Rect, taken: Rect, overlay_in_captures: bool) -> Vec<Rect> {
         bounds.size.height.saturating_sub(2 * EDGE),
     )
     .intersection(picture);
-    match inside {
+    let mut left = match inside {
         // Nothing inside the border is on screen: leave it all in, since the
         // border is as still as the mark.
-        None => Vec::new(),
+        None => return Vec::new(),
         Some(inside) if parts[4].intersection(inside) == Some(inside) => parts[..4].to_vec(),
         Some(_) => parts.to_vec(),
+    };
+    // A piece of hover chrome that would leave nothing to read stays in, as
+    // the mark's corner does above: a tiny area keeps something.
+    if let Some(inside) = inside {
+        for chrome in hover_chrome(bounds, taken, monitors, scale) {
+            left.push(chrome);
+            if !leaves_something(inside, &left) {
+                left.pop();
+            }
+        }
     }
+    left
+}
+
+/// Whether a whole fingerprint cell of the picture is inside `inside` and
+/// outside every rectangle of `left`. A reading hides every cell any part of
+/// `left` touches ([`Fingerprint::of_region`]), and the cells of a full read
+/// are [`uptake_core::watch::CELL`]-pixel squares from the picture's top
+/// left, so a lone pixel left is not enough: a colour area with no cell left
+/// could never see its colour (the independent review of `#209`, round 1).
+/// Only asked of a small area's picture; a larger one is taken to have
+/// something.
+fn leaves_something(inside: Rect, left: &[Rect]) -> bool {
+    if u64::from(inside.size.width) * u64::from(inside.size.height) > 40_000 {
+        return true;
+    }
+    let cell = i32::try_from(uptake_core::watch::CELL).unwrap_or(4);
+    let (x1, y1) = (
+        inside.origin.x + i32::try_from(inside.size.width).unwrap_or(0),
+        inside.origin.y + i32::try_from(inside.size.height).unwrap_or(0),
+    );
+    // The first cell wholly inside, on each side.
+    let first = |at: i32| (at.max(0) + cell - 1) / cell * cell;
+    let (left_x, top_y) = (first(inside.origin.x), first(inside.origin.y));
+    (top_y..=y1 - cell)
+        .step_by(cell.unsigned_abs() as usize)
+        .any(|y| {
+            (left_x..=x1 - cell)
+                .step_by(cell.unsigned_abs() as usize)
+                .any(|x| {
+                    let square = Rect::new(x, y, cell.unsigned_abs(), cell.unsigned_abs());
+                    !left.iter().any(|part| part.intersection(square).is_some())
+                })
+        })
+}
+
+/// The parts of the hover chrome that reach into the area, in the reading's
+/// pixels, each grown by its shadow's reach ([`SHADOW_REACH`] CSS pixels,
+/// times the page's `scale`).
+///
+/// - **An area of [`uptake_core::interaction::CHROME_INSIDE_SPAN`] or more**
+///   carries the close control inside, in its top right corner.
+/// - **A smaller area carries its chrome outside, and it still reaches in**:
+///   the close control is placed one pixel into the area on purpose
+///   (`interaction::close_control`), and its shadow, and the outside resize
+///   handles' (`0 1px 2px`), reach further. So the control is placed as the
+///   page places it, from the monitors, and the handles with it. The grab bar
+///   sits clear of the area, but its shadow (`0 1px 3px`) reaches in.
+///
+/// The pointer entering or leaving an area draws and removes them, so with
+/// *Show UP-TAKE in screen recordings* on they are in the picture and the
+/// hover alone was a change of the screen (the founder's rig pass of
+/// 2026-12-02: *"When hovering a watch area the watch event triggers"*).
+/// They are left out always rather than only while hovered: the page's hover
+/// word reaches the host later than the page paints it, so a rectangle that
+/// waited for it would still raise the first and last frame. A real change
+/// under them is the only thing this costs, and the rest of the area still
+/// shows it.
+///
+/// The pieces' rectangles are physical pixels, placed by Rust; their shadows
+/// are CSS pixels, drawn by the page at its own `devicePixelRatio`. So each
+/// piece is grown by [`SHADOW_REACH`] times `scale` on every side, rounded up:
+/// 8 physical pixels at 200 %, where a fixed 4 left half the shadow in the
+/// reading (the independent review of `#200`, rounds 1, 2 and 5).
+fn hover_chrome(bounds: Rect, taken: Rect, monitors: &[Rect], scale: f64) -> Vec<Rect> {
+    let mut chrome = vec![uptake_core::interaction::close_control(bounds, monitors)];
+    chrome.extend(uptake_core::interaction::outside_resize_handles(bounds));
+    chrome.extend(uptake_core::interaction::grab_bar(bounds, monitors));
+    let reach = shadow_reach(scale);
+    chrome
+        .into_iter()
+        .map(|part| {
+            Rect::new(
+                part.origin.x - taken.origin.x - reach,
+                part.origin.y - taken.origin.y - reach,
+                part.size.width + 2 * reach.unsigned_abs(),
+                part.size.height + 2 * reach.unsigned_abs(),
+            )
+        })
+        .collect()
+}
+
+/// How far the hover chrome's shadows reach past their rectangles, in CSS
+/// pixels: `.close` and `.grab-bar` are drawn with `0 1px 3px` (a 3 px blur
+/// and a 1 px drop), the outside handles with `0 1px 2px`. The largest,
+/// rounded up.
+const SHADOW_REACH: f64 = 4.0;
+
+/// [`SHADOW_REACH`] in the reading's pixels at the page's `scale`. A scale
+/// that is not a positive finite number is never confirmed ([`confirm`]); 1
+/// stands in for it here.
+fn shadow_reach(scale: f64) -> i32 {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    // At most 64: no display scale reaches 16 times.
+    (SHADOW_REACH * scale).ceil().clamp(1.0, 64.0) as i32
 }
 
 /// The parts of a reading that lie under UP-TAKE's own windows, in the
@@ -742,8 +877,9 @@ trait Host {
     /// Whether `target` is still what the store holds and still reads.
     fn still_watching(&mut self, target: Target) -> bool;
     /// Whether the page's latest confirmation says `target`'s mark is seen,
-    /// at these bounds and in `state` ([`confirm`]).
-    fn mark_seen(&mut self, target: Target, state: OverlayState) -> bool;
+    /// at these bounds and in `state` ([`confirm`]), and if so the page's
+    /// `devicePixelRatio` in that same word ([`Confirmation::scale`]).
+    fn mark_seen(&mut self, target: Target, state: OverlayState) -> Option<f64>;
     /// Every monitor's rectangle.
     fn monitors(&mut self) -> Vec<Rect>;
     /// Keeps capture sessions held on the monitors under `regions`, and
@@ -856,7 +992,7 @@ impl Host for AppHost<'_> {
     fn still_watching(&mut self, target: Target) -> bool {
         still_watching(self.app, target)
     }
-    fn mark_seen(&mut self, target: Target, state: OverlayState) -> bool {
+    fn mark_seen(&mut self, target: Target, state: OverlayState) -> Option<f64> {
         mark_seen(target, state, Instant::now())
     }
     fn monitors(&mut self) -> Vec<Rect> {
@@ -928,6 +1064,12 @@ struct Memory {
     watchers: HashMap<AreaId, Watcher>,
     /// The overlay state and the setting at the last pass.
     last_state: Option<(OverlayState, bool)>,
+    /// The page's scale in the last word that confirmed a mark, as its bits:
+    /// what is left out of a reading grows with it ([`hover_chrome`]).
+    last_scale: Option<u64>,
+    /// The monitors at the last pass: they place a small area's hover chrome
+    /// ([`uptake_core::interaction::close_control`]).
+    last_monitors: Option<Vec<Rect>>,
     /// What each colour watcher let go for a reason that is not the screen
     /// knew, with the target it was made for: the next watcher for the same
     /// target takes it up, so a colour still showing does not notify again
@@ -1009,6 +1151,18 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
         clear_keeping_colours(watchers, colours);
         memory.last_state = Some(state);
     }
+    // The monitors too, which place a small area's chrome, and (below, with
+    // each area's mark) the page's scale: every input of what a reading
+    // leaves out ([`left_out`]) is the area's bounds and choice (a new
+    // target), the picture taken (its size, in the detector), the setting
+    // (the state above), the scale and the monitors. A change of any of them
+    // changes the reading without the screen (review of `#209`, rounds 2
+    // to 4).
+    let screens = host.monitors();
+    if memory.last_monitors.as_ref() != Some(&screens) {
+        clear_keeping_colours(watchers, colours);
+        memory.last_monitors = Some(screens.clone());
+    }
     match next(
         switched_on,
         !targets.is_empty(),
@@ -1053,9 +1207,25 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
         // The mark on a monitor by the host's geometry, AND seen by the page's
         // latest confirmation for these bounds in this overlay state.
         let on_monitor = mark_on_screen(mark(target.bounds), &monitors);
-        let shown = on_monitor && host.mark_seen(target, state.0);
+        let seen = host.mark_seen(target, state.0);
+        let shown = on_monitor && seen.is_some();
+        // The scale of the word that confirmed this mark: a new one starts
+        // every watcher again, as a new overlay state does, since what a
+        // reading leaves out grows with it (review of `#209`, rounds 2
+        // and 4).
+        let scale = seen.unwrap_or(1.0);
+        if seen.is_some() && memory.last_scale != Some(scale.to_bits()) {
+            clear_keeping_colours(watchers, colours);
+            memory.last_scale = Some(scale.to_bits());
+        }
         let gestures = [moving, gesture_now];
-        match gate(target.id, now == state, gestures, still, shown) {
+        // The monitors are read again here, and a change since the pass began
+        // ends the pass as an overlay state change does: the next one starts
+        // the watchers again before anything is compared, rather than this
+        // one comparing a reading masked for the new monitors with a
+        // baseline masked for the old (review of `#209`, round 3).
+        let unchanged = now == state && monitors == screens;
+        match gate(target.id, unchanged, gestures, still, shown) {
             Gate::Stop => break,
             Gate::Skip => {
                 // Not read, and read again from a fresh baseline: soon, since
@@ -1144,7 +1314,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
             }
             Ok(Some(mut captured)) => {
                 watcher.failing = false;
-                let own = left_out(target.bounds, captured.rect, state.1);
+                let own = left_out(target.bounds, captured.rect, state.1, &monitors, scale);
                 // Only while UP-TAKE is in captures: with the setting off a
                 // card is not in the picture and what is under it is read as
                 // it is, so a change there is reported at once (review of
@@ -1316,6 +1486,8 @@ fn card_moment(event: Event) -> (String, String) {
 mod tests {
     use super::{EDGE, Gate, MARK, Next, gate, left_out, mark, mark_on_screen, next, own_drawing};
 
+    const MONITOR: [Rect; 1] = [Rect::new(0, 0, 1920, 1080)];
+
     /// The reading loop itself, against a stand-in for the app
     /// (UP-TAKE backlog `I-473`). Each test is one route a review of `#154`
     /// found; each goes red if its line in [`pass`] is undone.
@@ -1334,6 +1506,8 @@ mod tests {
 
         struct Fake {
             targets: Vec<Target>,
+            /// The page's scale ([`Host::mark_seen`]).
+            scale: f64,
             state: (OverlayState, bool),
             /// Applied to `state` right after the first capture of a pass.
             state_after_capture: Option<(OverlayState, bool)>,
@@ -1343,6 +1517,9 @@ mod tests {
             /// What the page's confirmation says.
             seen: bool,
             monitor: Rect,
+            /// The monitor becomes this after that many more calls of
+            /// `monitors`: a display change in the middle of a pass.
+            monitor_later: Option<(u32, Rect)>,
             /// The grey level the screen shows.
             level: u8,
             captured: Vec<Rect>,
@@ -1354,6 +1531,10 @@ mod tests {
             /// One of UP-TAKE's own windows on screen, and the grey it shows,
             /// desktop pixels; listed by `own_windows`.
             card: Option<(Rect, u8)>,
+            /// The area's hover chrome drawn into the picture (its close
+            /// control), and the grey it shows, desktop pixels: only while the
+            /// setting puts UP-TAKE in captures, and not one of its windows.
+            chrome: Option<(Rect, u8)>,
             /// The clock `now` gives: one reading step a pass.
             clock: Duration,
             /// How many more captures find no frame held yet.
@@ -1382,13 +1563,16 @@ mod tests {
                     gestures: VecDeque::new(),
                     still: true,
                     seen: true,
+                    scale: 1.0,
                     monitor: Rect::new(0, 0, 1920, 1080),
+                    monitor_later: None,
                     level: 200,
                     captured: Vec::new(),
                     notified: Vec::new(),
                     held: Vec::new(),
                     released: 0,
                     card: None,
+                    chrome: None,
                     clock: Duration::ZERO,
                     unready: 0,
                     whole: Vec::new(),
@@ -1413,10 +1597,18 @@ mod tests {
             fn still_watching(&mut self, _target: Target) -> bool {
                 self.still
             }
-            fn mark_seen(&mut self, _target: Target, _state: OverlayState) -> bool {
-                self.seen
+            fn mark_seen(&mut self, _target: Target, _state: OverlayState) -> Option<f64> {
+                self.seen.then_some(self.scale)
             }
             fn monitors(&mut self) -> Vec<Rect> {
+                if let Some((calls, monitor)) = &mut self.monitor_later {
+                    if *calls == 0 {
+                        self.monitor = *monitor;
+                        self.monitor_later = None;
+                    } else {
+                        *calls -= 1;
+                    }
+                }
                 vec![self.monitor]
             }
             fn hold(&mut self, regions: &[Rect]) {
@@ -1487,6 +1679,30 @@ mod tests {
                 if self.state.1
                     && let Some((card, grey)) = self.card
                     && let Some(part) = card.intersection(rect)
+                {
+                    for y in
+                        part.origin.y..part.origin.y + i32::try_from(part.size.height).unwrap_or(0)
+                    {
+                        for x in part.origin.x
+                            ..part.origin.x + i32::try_from(part.size.width).unwrap_or(0)
+                        {
+                            let at = usize::try_from(
+                                ((y - rect.origin.y) * i32::try_from(rect.size.width).unwrap_or(0)
+                                    + (x - rect.origin.x))
+                                    * 4,
+                            )
+                            .unwrap_or(0);
+                            if let Some(pixel) = pixels.get_mut(at..at + 3) {
+                                pixel.copy_from_slice(&[grey, grey, grey]);
+                            }
+                        }
+                    }
+                }
+                // The hover chrome, drawn into the picture as a capture would
+                // show it while the setting puts UP-TAKE in captures.
+                if self.state.1
+                    && let Some((chrome, grey)) = self.chrome
+                    && let Some(part) = chrome.intersection(rect)
                 {
                     for y in
                         part.origin.y..part.origin.y + i32::try_from(part.size.height).unwrap_or(0)
@@ -1617,6 +1833,247 @@ mod tests {
                 run(&mut fake, &mut memory, 1);
                 assert_eq!(fake.notified, vec![Event::Changed], "{in_captures}");
             }
+        }
+
+        /// The founder's rig pass (2026-12-02): hovering a watch area raised
+        /// its event. With *Show UP-TAKE in screen recordings* on, the close
+        /// control the hover draws inside a large area is in the picture, so
+        /// the pointer entering and leaving was a change of the screen. It is
+        /// UP-TAKE's own drawing and no change; a real change still is one.
+        #[test]
+        fn hovering_a_watch_area_is_no_change_of_its_screen() {
+            let bounds = Rect::new(100, 100, 600, 400);
+            let close =
+                uptake_core::interaction::close_control(bounds, &[Rect::new(0, 0, 1920, 1080)]);
+            for in_captures in [true, false] {
+                let mut fake = Fake::new(targets(&[bounds]));
+                fake.state = (OverlayState::Living, in_captures);
+                let mut memory = Memory::default();
+                run(&mut fake, &mut memory, 2);
+                // The pointer enters: the control appears. Then it leaves.
+                // The control and its shadow, which reaches 4 px past it.
+                fake.chrome = Some((
+                    Rect::new(
+                        close.origin.x - 4,
+                        close.origin.y - 4,
+                        close.size.width + 8,
+                        close.size.height + 8,
+                    ),
+                    30,
+                ));
+                run(&mut fake, &mut memory, 4);
+                fake.chrome = None;
+                run(&mut fake, &mut memory, 4);
+                assert!(fake.notified.is_empty(), "{in_captures}: hover chrome");
+                fake.level = 20;
+                run(&mut fake, &mut memory, 1);
+                assert_eq!(fake.notified, vec![Event::Changed], "{in_captures}");
+            }
+        }
+
+        /// Review of `#200`, round 2: an area below 50 px carries its chrome
+        /// outside, but the close control is placed one pixel into it and its
+        /// shadow reaches further, so hovering such an area was still a
+        /// change of its screen.
+        #[test]
+        fn hovering_a_small_watch_area_is_no_change_of_its_screen() {
+            let bounds = Rect::new(100, 100, 40, 30);
+            let close = uptake_core::interaction::close_control(bounds, &super::MONITOR);
+            assert!(
+                Rect::new(
+                    close.origin.x - 4,
+                    close.origin.y - 4,
+                    close.size.width + 8,
+                    close.size.height + 8
+                )
+                .intersection(bounds)
+                .is_some(),
+                "vacuous unless the control's shadow reaches the area"
+            );
+            let mut fake = Fake::new(targets(&[bounds]));
+            fake.state = (OverlayState::Living, true);
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 2);
+            fake.chrome = Some((
+                Rect::new(
+                    close.origin.x - 4,
+                    close.origin.y - 4,
+                    close.size.width + 8,
+                    close.size.height + 8,
+                ),
+                30,
+            ));
+            run(&mut fake, &mut memory, 4);
+            fake.chrome = None;
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "hover chrome of a small area");
+            fake.level = 20;
+            run(&mut fake, &mut memory, 1);
+            assert_eq!(fake.notified, vec![Event::Changed]);
+        }
+
+        /// Grows `part` by `by` pixels on every side.
+        fn grown(part: Rect, by: i32) -> Rect {
+            Rect::new(
+                part.origin.x - by,
+                part.origin.y - by,
+                part.size.width + 2 * by.unsigned_abs(),
+                part.size.height + 2 * by.unsigned_abs(),
+            )
+        }
+
+        /// Paints `chrome` into a quiet small area's readings for a while,
+        /// then takes it away: whether that raised an event.
+        fn hover_raises_an_event(bounds: Rect, chrome: Rect, scale: f64) -> bool {
+            let mut fake = Fake::new(targets(&[bounds]));
+            fake.state = (OverlayState::Living, true);
+            fake.scale = scale;
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 2);
+            fake.chrome = Some((chrome, 30));
+            run(&mut fake, &mut memory, 4);
+            fake.chrome = None;
+            run(&mut fake, &mut memory, 4);
+            !fake.notified.is_empty()
+        }
+
+        /// Review of `#200`, round 5, finding 1: the chrome's shadows are CSS
+        /// pixels, so at 200 % they reach twice as far into the reading. The
+        /// close control's and the grab bar's, each with its full reach at
+        /// 200 %, raise no event; the same paint at 100 % does (it reaches past
+        /// what 100 % leaves out), so the test can go red.
+        #[test]
+        fn hover_shadows_are_left_out_at_the_pages_scale() {
+            let bounds = Rect::new(100, 100, 40, 30);
+            let close = uptake_core::interaction::close_control(bounds, &super::MONITOR);
+            assert!(
+                !hover_raises_an_event(bounds, grown(close, 8), 2.0),
+                "close"
+            );
+            assert!(
+                hover_raises_an_event(bounds, grown(close, 8), 1.0),
+                "control"
+            );
+            // The bar shows on hover over any area, and over a large one it
+            // sits right on its edge.
+            let large = Rect::new(100, 300, 600, 400);
+            let Some(bar) = uptake_core::interaction::grab_bar(large, &super::MONITOR) else {
+                panic!("an area has a grab bar");
+            };
+            assert!(!hover_raises_an_event(large, grown(bar, 8), 2.0), "bar");
+            assert!(hover_raises_an_event(large, grown(bar, 8), 1.0), "control");
+        }
+
+        /// Review of `#200`, round 5, finding 3: the outside resize handles
+        /// alone, with their shadow, raise no event. At 300 %, where the
+        /// shadow (12 pixels) reaches past the border's own strip, which is
+        /// left out anyway; the same paint at 100 % does raise one. On a
+        /// 48-pixel area: a smaller one at 300 % has no whole cell left once
+        /// all its chrome is out, and keeping a cell to read wins over hiding
+        /// the last piece ([`leaves_something`]).
+        #[test]
+        fn a_small_areas_outside_handles_are_left_out() {
+            let bounds = Rect::new(100, 100, 48, 48);
+            let close = uptake_core::interaction::close_control(bounds, &super::MONITOR);
+            let reaching: Vec<Rect> = uptake_core::interaction::outside_resize_handles(bounds)
+                .into_iter()
+                .map(|handle| grown(handle, 12))
+                .filter(|handle| {
+                    handle.intersection(bounds).is_some()
+                        && handle.intersection(grown(close, 12)).is_none()
+                })
+                .collect();
+            assert!(!reaching.is_empty(), "vacuous unless a handle reaches in");
+            for handle in reaching {
+                assert!(!hover_raises_an_event(bounds, handle, 3.0), "{handle:?}");
+                assert!(
+                    hover_raises_an_event(bounds, handle, 1.0),
+                    "control {handle:?}"
+                );
+            }
+        }
+
+        /// The independent review of `#209`, round 1: on a small colour area
+        /// at 125 %, the hover pieces left out could cover every fingerprint
+        /// cell while single pixels stayed, so the colour could never be
+        /// seen. The guard keeps a whole cell, and the colour appearing is
+        /// reported.
+        #[test]
+        fn a_small_colour_area_keeps_a_cell_to_see_its_colour() {
+            let mut list = targets_for(&[Rect::new(100, 100, 32, 32)], Watch::Colour);
+            list[0].tuning.colour = [20, 20, 20];
+            let mut fake = Fake::new(list);
+            fake.state = (OverlayState::Living, true);
+            fake.scale = 1.25;
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "not showing yet");
+            fake.level = 20;
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(fake.notified, vec![Event::Appeared]);
+        }
+
+        /// Review of `#209`, round 2: the page's scale changing changes what
+        /// a reading leaves out, which is not a change of the screen. A real
+        /// change after it still is.
+        #[test]
+        fn a_change_of_the_pages_scale_is_no_change_of_the_screen() {
+            let mut fake = Fake::new(targets(&[Rect::new(100, 100, 600, 400)]));
+            fake.state = (OverlayState::Living, true);
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            fake.scale = 2.0;
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "the scale alone");
+            fake.level = 20;
+            run(&mut fake, &mut memory, 1);
+            assert_eq!(fake.notified, vec![Event::Changed]);
+        }
+
+        /// The monitors changing moves a small area's close control (here
+        /// from its left, off the old monitor's edge, to its right), which
+        /// is no change of the screen either.
+        #[test]
+        fn a_change_of_the_monitors_is_no_change_of_the_screen() {
+            let bounds = Rect::new(1876, 100, 40, 30);
+            let narrow = [Rect::new(0, 0, 1920, 1080)];
+            let wide = [Rect::new(0, 0, 2560, 1440)];
+            assert_ne!(
+                uptake_core::interaction::close_control(bounds, &narrow),
+                uptake_core::interaction::close_control(bounds, &wide),
+                "vacuous unless the control moves"
+            );
+            let mut fake = Fake::new(targets(&[bounds]));
+            fake.state = (OverlayState::Living, true);
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            fake.monitor = wide[0];
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "the monitors alone");
+            fake.level = 20;
+            run(&mut fake, &mut memory, 1);
+            assert_eq!(fake.notified, vec![Event::Changed]);
+        }
+
+        /// Review of `#209`, round 3: the monitors changing between the
+        /// pass's first look and the area's own read ends the pass, so the
+        /// next one starts again; the new chrome's place is not compared with
+        /// the old baseline.
+        #[test]
+        fn a_change_of_the_monitors_inside_a_pass_is_no_change_of_the_screen() {
+            let bounds = Rect::new(1876, 100, 40, 30);
+            let mut fake = Fake::new(targets(&[bounds]));
+            fake.state = (OverlayState::Living, true);
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            // The next pass's first look sees the old monitor, its area's
+            // read the new one.
+            fake.monitor_later = Some((1, Rect::new(0, 0, 2560, 1440)));
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "the monitors alone");
+            fake.level = 20;
+            run(&mut fake, &mut memory, 1);
+            assert_eq!(fake.notified, vec![Event::Changed]);
         }
 
         /// Review of `#160`, round 3: with the setting off (the default) the
@@ -1928,6 +2385,7 @@ mod tests {
                 state: OverlayState::Living,
                 marks: vec![(one.id.get(), one.bounds)],
                 generation: 7,
+                scale: 1.0,
                 at,
             };
             assert!(seen_by(&word, one, OverlayState::Living, at, 7));
@@ -2706,9 +3164,12 @@ mod tests {
     #[test]
     fn a_reading_always_keeps_something_to_compare() {
         let small = Rect::new(0, 0, 20, 16);
-        assert!(left_out(small, small, false).is_empty(), "the default");
-        let parts = left_out(small, small, true);
-        assert_eq!(parts.len(), 4, "the border only, not the corner");
+        assert!(
+            left_out(small, small, false, &MONITOR, 1.0).is_empty(),
+            "the default"
+        );
+        let parts = left_out(small, small, true, &MONITOR, 1.0);
+        assert!(parts.len() >= 4, "the border, not the corner");
         let Some(mut bitmap) = uptake_core::bitmap::RgbaBitmap::from_pixels(
             uptake_core::geometry::Size::new(20, 16),
             [255_u8; 4].repeat(20 * 16),
@@ -2721,7 +3182,11 @@ mod tests {
             "something is left"
         );
         let large = Rect::new(0, 0, 600, 400);
-        assert_eq!(left_out(large, large, true).len(), 5);
+        assert_eq!(
+            left_out(large, large, true, &MONITOR, 1.0).len(),
+            7,
+            "and the close control and the grab bar"
+        );
     }
 
     /// Round 10: an area hanging off the desktop is judged by the part that
@@ -2743,7 +3208,10 @@ mod tests {
             ) else {
                 panic!("a bitmap");
             };
-            uptake_core::watch::leave_out(&mut bitmap, &left_out(bounds, taken, true));
+            uptake_core::watch::leave_out(
+                &mut bitmap,
+                &left_out(bounds, taken, true, &MONITOR, 1.0),
+            );
             assert!(
                 bitmap.pixels().chunks(4).any(|pixel| pixel[0] != 0),
                 "{bounds:?} keeps something"
