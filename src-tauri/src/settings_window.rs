@@ -32,7 +32,8 @@ use tauri::utils::config::WindowEffectsConfig;
 use tauri::window::Effect;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
-use crate::settings::{FILTER_RANGE, OPACITY_RANGE, Settings};
+use crate::settings::{FILTER_RANGE, NOTICE_SIZE_PERCENT, OPACITY_RANGE, Settings};
+use uptake_core::geometry::Rect;
 
 /// The settings window's Tauri label.
 pub const WINDOW_LABEL: &str = "settings";
@@ -83,6 +84,9 @@ pub struct Facts {
     pub opacity_range: (u8, u8),
     /// The lowest and highest a Filter area's strength may be set to.
     pub filter_range: (u8, u8),
+    /// The lowest and highest a card may be sized to, in percent of the
+    /// normal card.
+    pub notice_size_range: (u8, u8),
     /// What the Language setting's **Windows' language** choice resolves to.
     ///
     /// Sent so the window can re-render itself the moment the row is used,
@@ -214,6 +218,7 @@ pub fn settings_facts(app: AppHandle) -> Facts {
         autostart_registered: crate::autostart::is_registered(),
         opacity_range: OPACITY_RANGE,
         filter_range: FILTER_RANGE,
+        notice_size_range: NOTICE_SIZE_PERCENT,
         system_language: crate::strings::system_language().to_string(),
         acrylic: ACRYLIC.load(Ordering::SeqCst),
     }
@@ -279,7 +284,7 @@ pub fn settings_open_licence(app: AppHandle, which: &str) -> Result<(), String> 
 /// A capture affinity that waits for the overlay's next show is not among
 /// them. If that write fails, the show reports it to the log, and this command
 /// returned long before.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn settings_write(app: AppHandle, settings: Settings) -> Result<(), String> {
     let previous = crate::settings::current();
     let mut first_failure: Option<String> = None;
@@ -322,6 +327,24 @@ pub fn settings_write(app: AppHandle, settings: Settings) -> Result<(), String> 
         {
             fail(error);
         }
+    }
+
+    // Roadmap 1.72: a card stack on screen moves to a new anchor at once
+    // (review of #198, round 2), not at its next card.
+    if (settings.notice_up_down, settings.notice_across)
+        != (previous.notice_up_down, previous.notice_across)
+        && let Err(error) = crate::notice::reposition(&app)
+    {
+        fail(error);
+    }
+
+    // The user is choosing how the cards look: show a sample card as the new
+    // settings would draw a real one, in place of the one already showing.
+    if card_look(&settings) != card_look(&previous)
+        && let Some(window) = app.get_webview_window(WINDOW_LABEL)
+        && let (Ok(at), Ok(size)) = (window.outer_position(), window.outer_size())
+    {
+        crate::notice::preview(&app, Rect::new(at.x, at.y, size.width, size.height));
     }
 
     // The overlay repaints on this: opacity and the Filter wash are CSS
@@ -406,10 +429,85 @@ pub fn settings_close(app: AppHandle) {
     }
 }
 
+/// Every setting that changes how a card looks or where it shows, so a change
+/// to any of them shows the sample card. *Show notifications* is one: the
+/// sample is shown with it off too, so toggling it is a card change (review of
+/// `#198`, round 6).
+fn card_look(
+    settings: &crate::settings::Settings,
+) -> (
+    bool,
+    crate::settings::NoticesOn,
+    crate::settings::NoticeUpDown,
+    crate::settings::NoticeAcross,
+    crate::settings::NoticeTheme,
+    u8,
+    u8,
+) {
+    (
+        settings.notifications,
+        settings.notices_on,
+        settings.notice_up_down,
+        settings.notice_across,
+        settings.notice_theme,
+        settings.notice_size_percent,
+        settings.notice_seconds,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Facts, MINIMUM_SIZE, SIZE, WINDOW_LABEL};
     use crate::payload_keys::{assert_keys, assert_payload_coverage};
+
+    /// Toggling *Show notifications* alone is a card change and shows the
+    /// sample (review of `#198`, round 6, finding 1).
+    #[test]
+    fn toggling_show_notifications_alone_changes_the_card_look() {
+        let on = crate::settings::Settings::default();
+        let off = crate::settings::Settings {
+            notifications: !on.notifications,
+            ..on.clone()
+        };
+        assert_ne!(super::card_look(&on), super::card_look(&off));
+        assert_eq!(super::card_look(&on), super::card_look(&on.clone()));
+    }
+
+    /// `settings_write` may make a card window (the sample card), and a
+    /// synchronous Tauri command runs on the event-loop thread, where making a
+    /// window inside a command freezes the whole app on Windows: no tray, no
+    /// close button (the founder's rig, 2026-12-02, with a sample card on
+    /// show). So it is declared `async`, which moves it off that thread and
+    /// leaves the window to be made from a queued main-thread job.
+    #[test]
+    fn settings_write_does_not_run_on_the_event_loop_thread() {
+        let code = include_str!("settings_window.rs");
+        let at = code.find("pub fn settings_write(").unwrap_or(usize::MAX);
+        assert!(at < usize::MAX, "`settings_write` is in this file");
+        let before = &code[..at];
+        let attribute = before.rfind("#[tauri::command").map(|from| &before[from..]);
+        assert!(
+            attribute.is_some_and(|text| text.starts_with("#[tauri::command(async)]")),
+            "`settings_write` must be `#[tauri::command(async)]`"
+        );
+    }
+
+    /// The same for the card page's own window work: sizing and hiding a
+    /// card's window (a click on a card, or its time running out) is not done
+    /// on the event-loop thread, which may be inside a drag of the settings
+    /// window at that moment.
+    #[test]
+    fn notice_resize_does_not_run_on_the_event_loop_thread() {
+        let code = include_str!("notice.rs");
+        let at = code.find("pub fn notice_resize(").unwrap_or(usize::MAX);
+        assert!(at < usize::MAX, "`notice_resize` is in notice.rs");
+        let before = &code[..at];
+        let attribute = before.rfind("#[tauri::command").map(|from| &before[from..]);
+        assert!(
+            attribute.is_some_and(|text| text.starts_with("#[tauri::command(async)]")),
+            "`notice_resize` must be `#[tauri::command(async)]`"
+        );
+    }
 
     #[test]
     fn the_window_is_not_the_overlay() {
@@ -440,6 +538,7 @@ mod tests {
                 autostart_registered: false,
                 opacity_range: (10, 100),
                 filter_range: (5, 60),
+                notice_size_range: (75, 200),
                 system_language: "en".to_string(),
                 acrylic: true,
             },
@@ -450,6 +549,7 @@ mod tests {
                 "autostart_registered",
                 "opacity_range",
                 "filter_range",
+                "notice_size_range",
                 "system_language",
                 "acrylic",
             ],

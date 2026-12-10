@@ -1,8 +1,10 @@
 //! UP-TAKE's own notification cards (`ADR-0054`).
 //!
-//! A watch area that notices a change says so in a card drawn by UP-TAKE, at
-//! the top centre of the main monitor, or of the area's own monitor if the
-//! user chose that (`card_monitor`, `ADR-0054`'s amendment of 2026-11-05).
+//! A watch area that notices a change says so in a card drawn by UP-TAKE, on
+//! the main monitor, or on the area's own monitor if the user chose that
+//! (`card_monitor`, `ADR-0054`'s amendment of 2026-11-05), at the anchor the
+//! settings name: top centre by default, any of nine since roadmap `1.72`
+//! ([`placement`]).
 //! Not a Windows toast: at the
 //! first real-screen test (2026-11-03) Windows accepted every toast and showed
 //! none, and toasts are off on some PCs altogether. The cards show whatever
@@ -16,7 +18,9 @@
 //! 2026-11-03: a card for a new kind (another area, or another moment) goes on
 //! top and pushes the others down; the same kind again while its card shows
 //! counts up on that card and restarts its lifetime, where it is; each card
-//! fades after its own six seconds, and the cards below move up into the gap.
+//! fades after its own lifetime (six seconds by default; the setting since
+//! roadmap `1.72`, sent with each card as [`NoticePayload::linger_ms`]), and
+//! the cards below move up into the gap.
 //! [`NoticePayload::kind`] is what "the same kind" means.
 //!
 //! # The windows
@@ -81,6 +85,13 @@ pub struct NoticePayload {
     /// The type's colour in the legend (`#lib/tones`): `watch`, `filter`,
     /// `upscale`, `text` or `accent`. The card is drawn in it.
     pub tone: &'static str,
+    /// The cards' theme by the setting: `system`, `light` or `dark`
+    /// (roadmap `1.72`).
+    pub theme: &'static str,
+    /// The cards' size by the setting, in percent of the normal card.
+    pub size_percent: u8,
+    /// How long the card stays after its last event, in ms, by the setting.
+    pub linger_ms: u32,
 }
 
 /// What an area raises: everything a card needs, from whichever area type.
@@ -131,11 +142,28 @@ pub fn kind_of(area: u64, moment: &str) -> String {
     format!("{area}:{moment}")
 }
 
-/// Where the window goes for a stack `height_logical` tall: centred across
-/// `monitor`, [`TOP_MARGIN`] below its top edge, sized for its scale. Physical
-/// pixels, as `(x, y, width, height)`. The height is clamped to the monitor.
+/// How much wider (and larger) a card is than the normal one, for a size in
+/// percent: kept inside the slider's range, so a stale or hostile value from a
+/// page cannot make a window of no width or of the whole desktop.
 #[must_use]
-pub fn placement(monitor: &Monitor, height_logical: f64) -> (i32, i32, u32, u32) {
+pub fn size_factor(size_percent: u8) -> f64 {
+    let (low, high) = crate::settings::NOTICE_SIZE_PERCENT;
+    f64::from(size_percent.clamp(low, high)) / 100.0
+}
+
+/// Where the window goes for a stack `height_logical` tall, at the anchor
+/// the settings name (roadmap `1.72`): along an edge it keeps [`TOP_MARGIN`]
+/// from it, centred it is centred; a stack at the bottom grows upwards. Sized
+/// for the monitor's scale and the cards' size. Physical pixels, as `(x, y,
+/// width, height)`. The width and height are clamped to the monitor.
+#[must_use]
+pub fn placement(
+    monitor: &Monitor,
+    height_logical: f64,
+    (up_down, across): (crate::settings::NoticeUpDown, crate::settings::NoticeAcross),
+    size_percent: u8,
+) -> (i32, i32, u32, u32) {
+    use crate::settings::{NoticeAcross, NoticeUpDown};
     let scale = if monitor.scale_factor > 0.0 {
         monitor.scale_factor
     } else {
@@ -143,14 +171,33 @@ pub fn placement(monitor: &Monitor, height_logical: f64) -> (i32, i32, u32, u32)
     };
     let bounds = monitor.bounds;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let width = ((WIDTH * scale).round() as u32).min(bounds.size.width.max(1));
+    let width =
+        ((WIDTH * size_factor(size_percent) * scale).round() as u32).min(bounds.size.width.max(1));
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let height = ((height_logical.max(0.0) * scale).round() as u32).min(bounds.size.height);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let margin = (TOP_MARGIN * scale).round() as u32;
+    // Room left over on each axis, and the margin kept only where it fits.
+    let spare_x = bounds.size.width - width;
+    let spare_y = bounds.size.height - height;
+    let edge = |spare: u32| margin.min(spare);
+    let x = match across {
+        NoticeAcross::Left => edge(spare_x),
+        NoticeAcross::Centre => spare_x / 2,
+        NoticeAcross::Right => spare_x - edge(spare_x),
+    };
+    let y = match up_down {
+        NoticeUpDown::Top => edge(spare_y),
+        NoticeUpDown::Middle => spare_y / 2,
+        NoticeUpDown::Bottom => spare_y - edge(spare_y),
+    };
     #[allow(clippy::cast_possible_wrap)]
-    let x = bounds.origin.x + ((bounds.size.width - width) / 2) as i32;
-    #[allow(clippy::cast_possible_truncation)]
-    let y = bounds.origin.y + (TOP_MARGIN * scale).round() as i32;
-    (x, y, width, height)
+    (
+        bounds.origin.x + x as i32,
+        bounds.origin.y + y as i32,
+        width,
+        height,
+    )
 }
 
 /// The monitor a card for an area at `bounds` goes on, by the setting: the
@@ -194,12 +241,128 @@ pub fn monitor_for(bounds: Rect, monitors: &[Monitor]) -> Option<Monitor> {
 /// The card for what an area raised.
 #[must_use]
 pub fn payload_of(raised: Raised) -> NoticePayload {
+    let settings = crate::settings::current();
     NoticePayload {
         kind: kind_of(raised.area, &raised.moment),
         name: raised.name,
         area_type: raised.area_type.to_string(),
         event: raised.event,
         tone: raised.tone,
+        theme: settings.notice_theme.name(),
+        size_percent: settings.notice_size_percent,
+        linger_ms: u32::from(settings.notice_seconds) * 1000,
+    }
+}
+
+/// The area id and moment of the sample card the settings window shows
+/// while a card setting changes ([`preview`]). No real area has id 0, so no
+/// real card is ever "the same kind" as the sample; the page replaces the
+/// sample in place instead of counting it up (`SAMPLE_KIND` in
+/// `src/lib/notice.ts`).
+const SAMPLE_AREA: u64 = 0;
+const SAMPLE_MOMENT: &str = "sample";
+
+/// Where the last sample card went and when it goes, so the next one can take
+/// it away if it is going to another monitor.
+static SAMPLE_ON: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
+
+/// The sample card, made by the path a real card is made by ([`payload_of`]),
+/// so its look cannot drift from a real card's.
+#[must_use]
+fn sample_raised(bounds: Rect) -> Raised {
+    Raised {
+        area: SAMPLE_AREA,
+        bounds,
+        name: Some(crate::strings::text(crate::strings::Text::NoticeSampleName).to_string()),
+        area_type: crate::strings::text(crate::strings::Text::NoticeSampleBody),
+        tone: "accent",
+        moment: SAMPLE_MOMENT.to_string(),
+        event: String::new(),
+    }
+}
+
+/// Shows a sample card as the settings now say a real one would look and
+/// where it would sit, replacing the sample already on show; it goes by itself
+/// after the chosen time. `settings_bounds` is where the settings window is,
+/// for *Show cards on* "the area's monitor". It goes through the queue and
+/// the window a real card does, and nothing a real event does: no sound, no
+/// history, no counter. Shown whether or not *Show notifications* is on,
+/// because the user is choosing how the cards will look.
+pub fn preview(app: &AppHandle, settings_bounds: Rect) {
+    let settings = crate::settings::current();
+    let Some(monitor) = card_monitor(
+        settings_bounds,
+        &crate::overlay::monitors_cached(),
+        settings.notices_on,
+    ) else {
+        return;
+    };
+    let label = label_for(monitor.bounds);
+    let card = payload_of(sample_raised(settings_bounds));
+    let ends =
+        std::time::Instant::now() + std::time::Duration::from_millis(u64::from(card.linger_ms));
+    // A sample left on another monitor (the choice of monitor changed) is
+    // sent away at once, so there is never one on each.
+    let previous = SAMPLE_ON
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .replace((label.clone(), ends));
+    if let Some((old, old_ends)) = previous
+        && old != label
+    {
+        // Still queued there: take it out, so the window it was for shows
+        // nothing, however the calls interleave with the main thread. Already
+        // taken by its page: send it away with a one-millisecond card.
+        let queued = drop_queued_sample(&old);
+        if !queued
+            && old_ends > std::time::Instant::now()
+            && let (Some(_), Some(old_monitor)) = (app.get_webview_window(&old), monitor_of(&old))
+        {
+            let mut gone = card.clone();
+            gone.linger_ms = 1;
+            enqueue(&old, gone);
+            wake_on_main(app, old, old_monitor);
+        }
+    }
+    enqueue(&label, card);
+    wake_on_main(app, label, monitor);
+}
+
+/// Whether any card waits in `label`'s queue.
+fn has_queued(label: &str) -> bool {
+    QUEUES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .and_then(|queues| queues.get(label))
+        .is_some_and(|queue| !queue.is_empty())
+}
+
+/// Takes the sample card out of `label`'s queue before its page has taken it
+/// (review of `#198`, round 8): a sample queued for a window not yet made
+/// would otherwise make that window when the main thread gets to it, after the
+/// sample has moved to another monitor.
+fn drop_queued_sample(label: &str) -> bool {
+    let sample = kind_of(SAMPLE_AREA, SAMPLE_MOMENT);
+    let mut queues = QUEUES.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(queue) = queues.as_mut().and_then(|queues| queues.get_mut(label)) else {
+        return false;
+    };
+    let before = queue.len();
+    queue.retain(|card| card.kind != sample);
+    queue.len() != before
+}
+
+/// Window work belongs on the main thread; callers may be on any.
+fn wake_on_main(app: &AppHandle, label: String, monitor: Monitor) {
+    let app_for_main = app.clone();
+    let scheduled = app.run_on_main_thread(move || {
+        if let Err(error) = wake_page(&app_for_main, &label, &monitor) {
+            crate::diagnostics::trouble("notice: the card could not be shown", &error);
+        }
+    });
+    if let Err(error) = scheduled {
+        crate::diagnostics::trouble("notice: the card could not be scheduled", &error);
     }
 }
 
@@ -232,16 +395,8 @@ pub fn show(app: &AppHandle, raised: Raised) {
     };
     let label = label_for(monitor.bounds);
     enqueue(&label, payload_of(raised));
-    // Window work belongs on the main thread; the watcher calls from its own.
-    let app_for_main = app.clone();
-    let scheduled = app.run_on_main_thread(move || {
-        if let Err(error) = wake_page(&app_for_main, &label, &monitor) {
-            crate::diagnostics::trouble("notice: the card could not be shown", &error);
-        }
-    });
-    if let Err(error) = scheduled {
-        crate::diagnostics::trouble("notice: the card could not be scheduled", &error);
-    }
+    // The watcher calls from its own thread.
+    wake_on_main(app, label, monitor);
 }
 
 /// Makes `label`'s window if it is not there yet (hidden: its page shows it
@@ -249,6 +404,9 @@ pub fn show(app: &AppHandle, raised: Raised) {
 fn wake_page(app: &AppHandle, label: &str, monitor: &Monitor) -> Result<(), String> {
     let window = match app.get_webview_window(label) {
         Some(window) => window,
+        // Nothing queued (its sample was taken back, or its card already
+        // taken): no window is made to show nothing.
+        None if !has_queued(label) => return Ok(()),
         None => {
             let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App("notice/".into()))
                 .title("UP-TAKE")
@@ -263,7 +421,12 @@ fn wake_page(app: &AppHandle, label: &str, monitor: &Monitor) -> Result<(), Stri
                 .visible(false)
                 .build()
                 .map_err(|error| format!("could not make the notice window: {error}"))?;
-            place(&window, monitor, 0.0)?;
+            place(
+                &window,
+                monitor,
+                0.0,
+                crate::settings::current().notice_size_percent,
+            )?;
             window
         }
     };
@@ -272,10 +435,54 @@ fn wake_page(app: &AppHandle, label: &str, monitor: &Monitor) -> Result<(), Stri
         .map_err(|error| format!("could not wake the notice page: {error}"))
 }
 
-/// Sizes and places `window` for a stack `height` logical pixels tall, shows
-/// it without focus, or hides it at zero.
-fn place(window: &tauri::WebviewWindow, monitor: &Monitor, height: f64) -> Result<(), String> {
-    let (x, y, width, physical_height) = placement(monitor, height);
+/// Each shown card window's last stack height and the card size its page
+/// draws, by label, so a change of the anchor in the settings can move a
+/// stack already on screen ([`reposition`], review of `#198`, round 2).
+static SHOWN: Mutex<Option<HashMap<String, (f64, u8)>>> = Mutex::new(None);
+
+/// Records `label` as shown at `at` (stack height and card size), or forgets
+/// it with `None`.
+fn set_shown(label: &str, at: Option<(f64, u8)>) {
+    let mut shown = SHOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    let shown = shown.get_or_insert_with(HashMap::new);
+    match at {
+        Some(at) => {
+            shown.insert(label.to_string(), at);
+        }
+        None => {
+            shown.remove(label);
+        }
+    }
+}
+
+/// Whether `label`'s window is on screen with cards.
+fn is_shown(label: &str) -> bool {
+    SHOWN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|shown| shown.contains_key(label))
+}
+
+/// Sizes and places `window` for a stack `height` logical pixels tall, drawn
+/// at `size` by its page, at the anchor the settings name now; shows it
+/// without focus, or hides it at zero.
+fn place(
+    window: &tauri::WebviewWindow,
+    monitor: &Monitor,
+    height: f64,
+    size_percent: u8,
+) -> Result<(), String> {
+    let settings = crate::settings::current();
+    let (x, y, width, physical_height) = placement(
+        monitor,
+        height,
+        (settings.notice_up_down, settings.notice_across),
+        size_percent,
+    );
+    if physical_height != 0 {
+        set_shown(window.label(), Some((height, size_percent)));
+    }
     if physical_height == 0 {
         return hide_shown(window);
     }
@@ -346,6 +553,7 @@ fn show_without_focus(hwnd: windows_sys::Win32::Foundation::HWND) {
 /// (`I-478`'s cause, measured by a drill against tao 0.37.1).
 pub(crate) fn hide_shown(window: &tauri::WebviewWindow) -> Result<(), String> {
     own_window_gone(window.label());
+    set_shown(window.label(), None);
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
@@ -564,8 +772,11 @@ pub fn give_focus_back(app: &AppHandle, window: &tauri::Window) {
         FocusBack::Window(_) => {}
         FocusBack::Nothing => {}
     }
+    // Only a window that is showing cards comes back up: a hidden one stays so.
     #[cfg(windows)]
-    if let Ok(hwnd) = window.hwnd() {
+    if is_shown(window.label())
+        && let Ok(hwnd) = window.hwnd()
+    {
         show_without_focus(hwnd.0);
     }
 }
@@ -590,10 +801,19 @@ pub fn notice_take(window: tauri::WebviewWindow) -> Vec<NoticePayload> {
         .unwrap_or_default()
 }
 
-/// IPC surface: the page's stack is `height` logical pixels tall now; size the
-/// window to it, or hide it at zero.
-#[tauri::command]
-pub fn notice_resize(window: tauri::WebviewWindow, height: f64) -> Result<(), String> {
+/// IPC surface: the page's stack is `height` logical pixels tall now, drawn
+/// at `size_percent` (the size the page draws its cards in, so the window is
+/// as wide as they are, review of `#198`, round 2); size the window to it, or
+/// hide it at zero. No size is the setting's.
+/// `async`, so it runs off the event-loop thread: a card's page asks for this
+/// when a card is clicked away or expires, which can happen while the user is
+/// dragging another window of ours in the event loop's own move loop.
+#[tauri::command(async)]
+pub fn notice_resize(
+    window: tauri::WebviewWindow,
+    height: f64,
+    size_percent: Option<u8>,
+) -> Result<(), String> {
     if !window.label().starts_with(LABEL_PREFIX) {
         return Err("not a notice window".to_string());
     }
@@ -601,19 +821,145 @@ pub fn notice_resize(window: tauri::WebviewWindow, height: f64) -> Result<(), St
         // Its monitor is gone: nothing to show it on.
         return hide_shown(&window);
     };
-    place(&window, &monitor, height)
+    let size_percent = size_percent.unwrap_or(crate::settings::current().notice_size_percent);
+    place(&window, &monitor, height, size_percent)
+}
+
+/// Moves every card stack on screen to the anchor the settings name now, at
+/// its last height and size: a stack shown while the user changes the
+/// position moves with it rather than at its next card (review of `#198`,
+/// round 2). Called after a settings save, as [`apply_capture_policy`] is.
+pub fn reposition(app: &AppHandle) -> Result<(), String> {
+    let shown: Vec<(String, (f64, u8))> = SHOWN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(|shown| {
+            shown
+                .iter()
+                .map(|(label, at)| (label.clone(), *at))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut failed = Vec::new();
+    for (label, (height, size_percent)) in shown {
+        let (Some(window), Some(monitor)) = (app.get_webview_window(&label), monitor_of(&label))
+        else {
+            continue;
+        };
+        if let Err(error) = place(&window, &monitor, height, size_percent) {
+            failed.push(format!("{label}: {error}"));
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("cards not moved: {}", failed.join("; ")))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        LABEL_PREFIX, NoticePayload, QUEUE_LIMIT, kind_of, label_for, monitor_for, placement,
+        LABEL_PREFIX, NoticePayload, QUEUE_LIMIT, SAMPLE_AREA, SAMPLE_MOMENT, kind_of, label_for,
+        monitor_for, payload_of, placement, sample_raised,
     };
     use crate::payload_keys::{assert_keys, assert_payload_coverage};
+    use crate::settings::{NoticeAcross, NoticeUpDown};
     use uptake_core::geometry::{Monitor, Rect};
 
     fn monitor(x: i32, y: i32, width: u32, height: u32, scale: f64) -> Monitor {
         Monitor::new(Rect::new(x, y, width, height), scale)
+    }
+
+    /// The sample card is a card by the real path, of a kind no real card has
+    /// (the page keeps `SAMPLE_KIND` in step: `src/lib/notice.ts`), with no
+    /// event so the page draws no separator after its body.
+    #[test]
+    fn the_sample_card_is_of_its_own_kind_and_says_it_is_a_sample() {
+        let card = payload_of(sample_raised(Rect::new(0, 0, 10, 10)));
+        assert_eq!(card.kind, "0:sample");
+        assert_eq!(card.kind, kind_of(SAMPLE_AREA, SAMPLE_MOMENT));
+        assert_eq!(card.event, "");
+        assert!(card.name.is_some_and(|name| !name.is_empty()));
+        assert!(!card.area_type.is_empty());
+        // A real area's id is never 0, so no real card is of this kind.
+        assert_ne!(kind_of(1, SAMPLE_MOMENT), card.kind);
+    }
+
+    fn queued_kinds(label: &str) -> Vec<String> {
+        super::QUEUES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|queues| queues.get(label))
+            .map(|queue| queue.iter().map(|card| card.kind.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Every way a card window is hidden forgets it in the shown registry, so
+    /// a later re-anchor cannot show an empty window where a monitor came back
+    /// (review of `#198`, round 9). The hide in `notice_resize` for a monitor
+    /// that is gone does not pass `place`, so the forgetting is in `hide_shown`.
+    #[test]
+    fn hiding_a_card_window_forgets_it_as_shown() {
+        let source = include_str!("notice.rs");
+        let code = source.split("#[cfg(test)]").next().unwrap_or_default();
+        let from = code.find("pub(crate) fn hide_shown(").unwrap_or(usize::MAX);
+        assert!(from < usize::MAX, "`hide_shown` is in notice.rs");
+        let body = &code[from..];
+        let end = body
+            .find(
+                "
+}
+",
+            )
+            .unwrap_or(body.len());
+        assert!(
+            body[..end].contains("set_shown(window.label(), None)"),
+            "`hide_shown` must forget the window in SHOWN"
+        );
+    }
+
+    /// The registry holds a window only while it is shown.
+    #[test]
+    fn the_shown_registry_forgets_a_window_set_to_none() {
+        super::set_shown("notice-test-shown", Some((40.0, 100)));
+        assert!(super::is_shown("notice-test-shown"));
+        super::set_shown("notice-test-shown", None);
+        assert!(!super::is_shown("notice-test-shown"));
+    }
+
+    /// A wake for a window not yet made, with nothing queued, makes none.
+    #[test]
+    fn a_wake_with_nothing_queued_makes_no_window() {
+        assert!(!super::has_queued("notice-test-empty"));
+        super::enqueue(
+            "notice-test-empty",
+            payload_of(sample_raised(Rect::new(0, 0, 1, 1))),
+        );
+        assert!(super::has_queued("notice-test-empty"));
+        assert!(super::drop_queued_sample("notice-test-empty"));
+        assert!(!super::has_queued("notice-test-empty"));
+        let source = include_str!("notice.rs");
+        let code = source.split("#[cfg(test)]").next().unwrap_or_default();
+        assert!(code.contains("None if !has_queued(label) => return Ok(())"));
+    }
+
+    /// A sample still queued for a monitor it has left (its window not yet
+    /// made) is removed, so it can never show there (review of `#198`, round 8).
+    #[test]
+    fn a_sample_that_moved_away_is_not_left_queued_on_the_old_monitor() {
+        let label = "notice-test-moved-away";
+        let sample = payload_of(sample_raised(Rect::new(0, 0, 10, 10)));
+        let mut real = sample.clone();
+        real.kind = kind_of(7, "moment");
+        super::enqueue(label, sample);
+        super::enqueue(label, real);
+        assert!(super::drop_queued_sample(label));
+        assert!(!super::drop_queued_sample(label));
+        let left = queued_kinds(label);
+        assert_eq!(left, vec![kind_of(7, "moment")]);
     }
 
     /// The cards cross IPC to their page, so their keys are pinned (`I-67`).
@@ -627,8 +973,20 @@ mod tests {
                 area_type: "Watch area".to_string(),
                 event: "changed".to_string(),
                 tone: "watch",
+                theme: "system",
+                size_percent: 100,
+                linger_ms: 6000,
             },
-            &["kind", "name", "area_type", "event", "tone"],
+            &[
+                "kind",
+                "name",
+                "area_type",
+                "event",
+                "tone",
+                "theme",
+                "size_percent",
+                "linger_ms",
+            ],
         );
         assert_payload_coverage(
             "notice.rs",
@@ -709,25 +1067,93 @@ mod tests {
         assert_ne!(kind_of(3, "changed"), kind_of(3, "settled"));
     }
 
+    /// The default anchor, top centre (`ADR-0054` decision 2).
+    const TOP_CENTRE: (NoticeUpDown, NoticeAcross) = (NoticeUpDown::Top, NoticeAcross::Centre);
+
     /// `ADR-0054` decision 2: top centre of the monitor, sized for its scale.
     #[test]
     fn the_stack_sits_at_the_top_centre_of_its_monitor() {
+        let normal = 100;
         assert_eq!(
-            placement(&monitor(0, 0, 1920, 1080, 1.0), 100.0),
+            placement(&monitor(0, 0, 1920, 1080, 1.0), 100.0, TOP_CENTRE, normal),
             (764, 12, 392, 100)
         );
         // A monitor left of the primary, at 150 %.
         assert_eq!(
-            placement(&monitor(-2560, 0, 2560, 1440, 1.5), 100.0),
+            placement(
+                &monitor(-2560, 0, 2560, 1440, 1.5),
+                100.0,
+                TOP_CENTRE,
+                normal
+            ),
             (-2560 + (2560 - 588) / 2, 18, 588, 150)
         );
-        // Narrower than the stack, and a stack taller than the monitor.
+        // Narrower than the stack, and a stack taller than the monitor: it
+        // fills the monitor and stays on it (until roadmap 1.72 it kept its
+        // 12 px from the top and ran 12 px past the bottom).
         assert_eq!(
-            placement(&monitor(100, 0, 300, 400, 1.0), 900.0),
-            (100, 12, 300, 400)
+            placement(&monitor(100, 0, 300, 400, 1.0), 900.0, TOP_CENTRE, normal),
+            (100, 0, 300, 400)
         );
         // Zero hides.
-        assert_eq!(placement(&monitor(0, 0, 1920, 1080, 1.0), 0.0).3, 0);
+        assert_eq!(
+            placement(&monitor(0, 0, 1920, 1080, 1.0), 0.0, TOP_CENTRE, normal).3,
+            0
+        );
+    }
+
+    /// Roadmap `1.72`, the founder's choice of 2026-11-24: nine anchors, the
+    /// corners, the edge centres and the centre, each 12 px (scaled) from the
+    /// edges it is on; a stack at the bottom grows upwards from it.
+    #[test]
+    fn the_stack_sits_at_each_of_the_nine_anchors() {
+        let screen = monitor(100, 50, 1920, 1080, 1.0);
+        let at = |up_down, across| placement(&screen, 100.0, (up_down, across), 100);
+        let (left, centre, right) = (100 + 12, 100 + (1920 - 392) / 2, 100 + 1920 - 392 - 12);
+        let (top, middle, bottom) = (50 + 12, 50 + (1080 - 100) / 2, 50 + 1080 - 100 - 12);
+        for (up_down, y) in [
+            (NoticeUpDown::Top, top),
+            (NoticeUpDown::Middle, middle),
+            (NoticeUpDown::Bottom, bottom),
+        ] {
+            for (across, x) in [
+                (NoticeAcross::Left, left),
+                (NoticeAcross::Centre, centre),
+                (NoticeAcross::Right, right),
+            ] {
+                assert_eq!(
+                    at(up_down, across),
+                    (x, y, 392, 100),
+                    "{up_down:?} {across:?}"
+                );
+            }
+        }
+        // A taller stack at the bottom keeps its bottom edge and grows up.
+        assert_eq!(
+            placement(
+                &screen,
+                300.0,
+                (NoticeUpDown::Bottom, NoticeAcross::Right),
+                100
+            )
+            .1,
+            50 + 1080 - 300 - 12
+        );
+    }
+
+    /// Roadmap `1.72`: the size, in percent, scales the window's width; the
+    /// page scales the cards inside it. A value outside the slider's range is
+    /// kept inside it.
+    #[test]
+    fn the_size_scales_the_width() {
+        let screen = monitor(0, 0, 1920, 1080, 1.0);
+        let width = |percent| placement(&screen, 100.0, TOP_CENTRE, percent).2;
+        assert_eq!(width(75), 294);
+        assert_eq!(width(100), 392);
+        assert_eq!(width(120), 470);
+        assert_eq!(width(200), 784);
+        assert_eq!(width(1), width(75), "below the range is its floor");
+        assert_eq!(width(255), width(200), "above the range is its ceiling");
     }
 
     /// The cards go on the monitor that holds most of the area.
@@ -806,6 +1232,9 @@ mod tests {
                     area_type: String::new(),
                     event: String::new(),
                     tone: "watch",
+                    theme: "system",
+                    size_percent: 100,
+                    linger_ms: 6000,
                 },
             );
         }
