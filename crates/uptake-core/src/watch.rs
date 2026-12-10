@@ -1023,24 +1023,28 @@ impl ColourWatch {
 
     fn observe(&mut self, reading: &Fingerprint, share_permille: u16) -> Option<Event> {
         let now = reading.shows_colour(self.colour, self.closeness_permille, share_permille);
-        let resized = self
+        if self
             .share_permille
             .replace(share_permille)
-            .is_some_and(|was| was != share_permille);
-        if std::mem::take(&mut self.quiet) || resized {
+            .is_some_and(|was| was != share_permille)
+        {
+            self.quiet = true;
+        }
+        // A colour not seen while one of UP-TAKE's own windows (a card, the
+        // panel) lies over the area may only be covered: that reading leaves
+        // the state as it was, so the window going does not read as the
+        // colour appearing (review of `#194`, round 3). A slider step waits
+        // for a reading that is not covered (round 4).
+        if !now && reading.windowed && self.showing.is_some() {
+            return None;
+        }
+        if std::mem::take(&mut self.quiet) {
             // A setting moved: the colour's presence under it is taken as it
             // is, as at the start of a colour from the area.
             if self.showing.is_some() {
                 self.showing = Some(now);
                 return None;
             }
-        }
-        // A colour not seen while one of UP-TAKE's own windows (a card, the
-        // panel) lies over the area may only be covered: that reading leaves
-        // the state as it was, so the window going does not read as the
-        // colour appearing (review of `#194`, round 3).
-        if !now && reading.windowed && self.showing.is_some() {
-            return None;
         }
         let was = self.showing.replace(now);
         let appeared = match was {
@@ -7406,6 +7410,20 @@ mod colour_target {
         // Control: a real absence re-arms.
         assert_eq!(detector.observe(page()), None);
         assert_eq!(detector.observe(lit(GREEN)), Some(Event::Appeared));
+        // A slider step while covered, then uncovered with the colour still
+        // there: no card (round 4, finding 1).
+        assert_eq!(detector.observe(covered()), None);
+        detector.tune(
+            Watch::Colour,
+            Tuning {
+                closeness_permille: 60,
+                ..green()
+            },
+        );
+        assert_eq!(detector.observe(covered()), None, "stepped while covered");
+        assert_eq!(detector.observe(lit(GREEN)), None, "uncovered after a step");
+        detector.tune(Watch::Colour, green());
+        assert_eq!(detector.observe(lit(GREEN)), None, "stepped back");
         // A window over the area while the colour is not there changes
         // nothing either.
         assert_eq!(detector.observe(page()), None);

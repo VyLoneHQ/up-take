@@ -401,27 +401,22 @@ pub fn panel_area_main_colour(app: AppHandle) -> Result<(), String> {
             let Some(bounds) = crate::overlay::area_bounds(&app, area) else {
                 return;
             };
-            // The panel and any card on screen, in the picture's own pixels:
-            // the area's colour is what lies under them (review of `#194`,
-            // finding 1).
-            let own: Vec<Rect> = own_to_leave_out(
+            // The panel and any card on screen: the area's colour is what
+            // lies under them (review of `#194`, finding 1).
+            let own = own_to_leave_out(
                 crate::settings::current().show_in_screen_recordings,
                 crate::notice::own_windows_on_screen(),
-            )
-            .iter()
-            .map(|window| {
-                Rect::new(
-                    window.origin.x - bounds.origin.x,
-                    window.origin.y - bounds.origin.y,
-                    window.size.width,
-                    window.size.height,
-                )
-            })
-            .collect();
+            );
             let read = crate::overlay::capture_aside(&app, bounds, || {
                 uptake_capture::capture_region(bounds).map_err(|error| error.to_string())
             });
-            match read.map(|captured| captured.bitmap.main_colour_outside(&own)) {
+            // In the picture's own pixels, from where the capture really
+            // starts: it is clipped to the desktop, so that may not be where
+            // the area starts (review of `#194`, round 4, finding 2).
+            match read.map(|captured| {
+                let own = in_picture(&own, captured.rect.origin.x, captured.rect.origin.y);
+                captured.bitmap.main_colour_outside(&own)
+            }) {
                 Ok(Some(colour)) => apply(&app, area, colour, true),
                 Ok(None) => {}
                 Err(error) => crate::diagnostics::trouble("picker: main colour not read", &error),
@@ -430,9 +425,25 @@ pub fn panel_area_main_colour(app: AppHandle) -> Result<(), String> {
     started.map(|_| ()).map_err(|error| error.to_string())
 }
 
+/// `windows`, in desktop pixels, moved into a picture whose top left is at
+/// `x, y` on the desktop.
+fn in_picture(windows: &[Rect], x: i32, y: i32) -> Vec<Rect> {
+    windows
+        .iter()
+        .map(|window| {
+            Rect::new(
+                window.origin.x - x,
+                window.origin.y - y,
+                window.size.width,
+                window.size.height,
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{covered, own_to_leave_out};
+    use super::{covered, in_picture, own_to_leave_out};
     use uptake_core::geometry::Rect;
 
     /// Review of `#194`, finding 1: a pixel under a card that was on screen
@@ -455,5 +466,36 @@ mod tests {
         let card = Rect::new(2000, 100, 300, 80);
         assert!(own_to_leave_out(false, vec![card]).is_empty());
         assert_eq!(own_to_leave_out(true, vec![card]), vec![card]);
+    }
+
+    /// Review of `#194`, round 4, finding 2: the capture is clipped to the
+    /// desktop, so a window is moved into the picture from where the picture
+    /// really starts, not from where the area does. An area from x -100 to
+    /// 100 is read from 0; a card over 0 to 60 is left out of that picture.
+    #[test]
+    fn own_windows_are_placed_from_the_clipped_picture() {
+        use uptake_core::bitmap::RgbaBitmap;
+        use uptake_core::geometry::Size;
+        let (card, page) = ([200_u8, 0, 0], [0_u8, 0, 200]);
+        let mut pixels = Vec::new();
+        for _ in 0..10 {
+            for x in 0..100 {
+                let colour = if x < 60 { card } else { page };
+                pixels.extend_from_slice(&[colour[0], colour[1], colour[2], 255]);
+            }
+        }
+        let picture = RgbaBitmap::from_pixels(Size::new(100, 10), pixels)
+            .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
+        let window = [Rect::new(0, 0, 60, 10)];
+        assert_eq!(
+            picture.main_colour_outside(&in_picture(&window, 0, 0)),
+            Some(page),
+            "from the picture's own origin"
+        );
+        assert_eq!(
+            picture.main_colour_outside(&in_picture(&window, -100, 0)),
+            Some(card),
+            "from the area's origin the card is missed"
+        );
     }
 }
