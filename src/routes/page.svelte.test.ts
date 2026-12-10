@@ -889,6 +889,12 @@ describe('an area renders the badges its state earns and no others', () => {
     const label = container.querySelector('.paused-label');
     expect(label?.classList).toContain('below-close');
     expect(label?.classList).toContain('raised');
+    // Review of #210, round 3: its depth and sticky marks stay at the top,
+    // which the label no longer uses (the rule is pinned in
+    // watch-badge-css.test.ts).
+    expect(container.querySelector('.area')?.classList).toContain(
+      'label-above',
+    );
   });
 
   // Review of #210, round 1, finding 2: at 125 % an inside close control

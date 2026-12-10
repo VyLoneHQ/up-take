@@ -904,6 +904,7 @@ $effect(() => {
           class:watch={area.kind === 'watch'}
           class:held={area.held}
           class:label-low={area.held && closeIsInside(area)}
+          class:label-above={area.held && pausedLabelPlace(area).above}
           class:with-status={area.watching || area.held}
           style="transform: translate3d({area.rect.x}px, {area.rect.y}px, 0); width: {area
             .rect.width}px; height: {area.rect.height}px"
@@ -1571,6 +1572,15 @@ $effect(() => {
 .area.held.label-low .layer-badge,
 .area.held.label-low .sticky-badge {
   top: 38px;
+}
+
+/* With the label above the area (near its monitor's bottom edge) the marks
+   keep their own place at the top, which the label no longer uses, rather
+   than moving down past the screen (review of #210, round 3). After the two
+   rules above, which have the same specificity. */
+.area.held.label-above .layer-badge,
+.area.held.label-above .sticky-badge {
+  top: 2px;
 }
 
 /* The depth and sticky marks sit right of the status dot when the area has
