@@ -914,6 +914,11 @@ pub struct Detector {
 /// start would fire on every use of the button. Its first reading only says
 /// whether the colour is there, as the first reading of *Notify when it
 /// changes* does, and it notifies only after it appears again.
+/// What a [`Watch::Colour`] detector carries over to the next one
+/// ([`Detector::colour_memory`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColourMemory(ColourWatch);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ColourWatch {
     colour: [u8; 3],
@@ -1174,6 +1179,28 @@ impl Detector {
             }
             bar.drop_pending();
             bar.leading = (None, 0, 0, Duration::ZERO);
+        }
+    }
+
+    /// What a colour watch knows that a new detector would not: whether the
+    /// colour was showing, under which colour and settings. The host keeps it
+    /// when it lets a detector go for a reason that is not the screen (the
+    /// overlay state, the page's word on its mark missing), and gives it to
+    /// the next one ([`Self::resume_colour`]), so the colour still showing is
+    /// not reported as appearing again (review of `#194`, round 7). `None`
+    /// for every other choice.
+    #[must_use]
+    pub fn colour_memory(&self) -> Option<ColourMemory> {
+        self.colour.map(ColourMemory)
+    }
+
+    /// Takes up what an earlier colour detector knew
+    /// ([`Self::colour_memory`]). Nothing for another choice. The next
+    /// [`Self::tune`] then treats a different closeness, and the next reading
+    /// a different share, as a slider step.
+    pub fn resume_colour(&mut self, memory: ColourMemory) {
+        if let Some(colour) = &mut self.colour {
+            *colour = memory.0;
         }
     }
 

@@ -24,7 +24,11 @@
 //!   `1.61`), which is the region's greyscale picture at a quarter of its
 //!   size: about 130,000 values for an area the size of a 1080p monitor. The
 //!   detector keeps up to two such readings, the last still one and the last
-//!   one. Nothing is written,
+//!   one. **An area that looks for a colour** reads each square's average
+//!   colour too, red, green and blue; it compares that reading with its
+//!   colour and drops it, keeping only whether the colour was there (and the
+//!   colour and settings it looks for), which outlives the watcher across a
+//!   change of the overlay state. Nothing is written,
 //!   logged or sent; the notification says which moment it was, never what
 //!   was read. ⚠️ **What is held in between is larger than a reading:** while
 //!   any area reads, a capture session on each monitor under one keeps that
@@ -191,7 +195,9 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use uptake_core::area::{Area, AreaId, AreaStore, AreaType};
 use uptake_core::geometry::Rect;
-use uptake_core::watch::{Detector, Event, EventGate, Fingerprint, Tuning, Watch, leave_out};
+use uptake_core::watch::{
+    ColourMemory, Detector, Event, EventGate, Fingerprint, Tuning, Watch, leave_out,
+};
 
 use crate::overlay_state::OverlayState;
 
@@ -922,6 +928,48 @@ struct Memory {
     watchers: HashMap<AreaId, Watcher>,
     /// The overlay state and the setting at the last pass.
     last_state: Option<(OverlayState, bool)>,
+    /// What each colour watcher let go for a reason that is not the screen
+    /// knew, with the target it was made for: the next watcher for the same
+    /// target takes it up, so a colour still showing does not notify again
+    /// (review of `#194`, round 7).
+    colours: HashMap<AreaId, (Target, ColourMemory)>,
+}
+
+/// Keeps what `watcher`'s colour detector knows, if it has one.
+fn keep_colour(
+    colours: &mut HashMap<AreaId, (Target, ColourMemory)>,
+    id: AreaId,
+    watcher: &Watcher,
+) {
+    if let Some(known) = watcher.detector.colour_memory() {
+        colours.insert(id, (watcher.target, known));
+    }
+}
+
+/// A new detector for `target`, taking up what a colour watcher let go for
+/// the same area, place and choice knew. Only the tuning may differ: the
+/// detector treats a changed closeness or share as a slider step.
+fn resumed(kept: Option<(Target, ColourMemory)>, target: Target) -> Detector {
+    let mut detector = Detector::for_watch(target.watch);
+    if let Some((was, known)) = kept
+        && (Target {
+            tuning: target.tuning,
+            ..was
+        }) == target
+    {
+        detector.resume_colour(known);
+    }
+    detector
+}
+
+/// Keeps what every colour watcher knows, then lets them all go.
+fn clear_keeping_colours(
+    watchers: &mut HashMap<AreaId, Watcher>,
+    colours: &mut HashMap<AreaId, (Target, ColourMemory)>,
+) {
+    for (id, watcher) in watchers.drain() {
+        keep_colour(colours, id, &watcher);
+    }
 }
 
 fn run(app: &AppHandle) {
@@ -947,6 +995,7 @@ fn run(app: &AppHandle) {
 /// next: `None` means until [`wake`] rings.
 fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
     let watchers = &mut memory.watchers;
+    let colours = &mut memory.colours;
     let (targets, switched_on) = host.look();
     // What UP-TAKE draws over the screen, and whether a reading sees it
     // and leaves it out: a change of either changes every reading
@@ -954,7 +1003,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
     // (the overlay state, round 2; the setting, round 9).
     let state = host.state();
     if memory.last_state != Some(state) {
-        watchers.clear();
+        clear_keeping_colours(watchers, colours);
         memory.last_state = Some(state);
     }
     match next(
@@ -963,12 +1012,12 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
         state.0 != OverlayState::Hidden,
     ) {
         Next::Sleep => {
-            watchers.clear();
+            clear_keeping_colours(watchers, colours);
             host.release();
             return None;
         }
         Next::Look => {
-            watchers.clear();
+            clear_keeping_colours(watchers, colours);
             host.release();
             return Some(LOOK);
         }
@@ -986,6 +1035,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
     // frame, or a change settling, cannot wait for the next event.
     let mut soon: Option<Duration> = None;
     watchers.retain(|id, _| Some(*id) != moving && targets.iter().any(|target| target.id == *id));
+    colours.retain(|id, _| targets.iter().any(|target| target.id == *id));
     for target in targets {
         // Asked again right before each capture, not only once a pass: a
         // pass reads its areas one after another, each capture taking up
@@ -1033,7 +1083,9 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                         watcher.detector.hold();
                     }
                     _ => {
-                        watchers.remove(&target.id);
+                        if let Some(watcher) = watchers.remove(&target.id) {
+                            keep_colour(colours, target.id, &watcher);
+                        }
                     }
                 }
                 soon = Some(FRESH_WAIT);
@@ -1043,7 +1095,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
         }
         let watcher = watchers.entry(target.id).or_insert_with(|| Watcher {
             target,
-            detector: Detector::for_watch(target.watch),
+            detector: resumed(colours.remove(&target.id), target),
             failing: false,
             fresh: true,
             picture: None,
@@ -1759,6 +1811,45 @@ mod tests {
             fake.state = (OverlayState::Placement, false);
             let _ = pass(&mut fake, &mut memory);
             assert_eq!(fake.captured.len(), 1, "started again: waits a pass");
+        }
+
+        /// Review of `#194`, round 7: a colour watcher let go for a reason that
+        /// is not the screen (the overlay state changing, the page's word on
+        /// its mark missing after a slider step) hands what it knew to the
+        /// next, so a colour still showing does not notify again. A colour that
+        /// really goes and comes back still does.
+        #[test]
+        fn a_colour_still_showing_is_not_reported_again_after_a_reset() {
+            let mut list = targets_for(&[Rect::new(100, 100, 600, 400)], Watch::Colour);
+            list[0].tuning.colour = [20, 20, 20];
+            let mut fake = Fake::new(list);
+            fake.level = 20;
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(fake.notified, vec![Event::Appeared], "at start");
+            // Placement and back.
+            fake.state = (OverlayState::Placement, false);
+            run(&mut fake, &mut memory, 4);
+            fake.state = (OverlayState::Living, false);
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(fake.notified, vec![Event::Appeared], "a mode change");
+            // A slider step, and the page's word missing for a pass.
+            fake.targets[0].tuning.closeness_permille = 60;
+            fake.seen = false;
+            run(&mut fake, &mut memory, 2);
+            fake.seen = true;
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(
+                fake.notified,
+                vec![Event::Appeared],
+                "unconfirmed after a slider step"
+            );
+            // Control: gone, then back.
+            fake.level = 200;
+            run(&mut fake, &mut memory, 4);
+            fake.level = 20;
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(fake.notified, vec![Event::Appeared, Event::Appeared]);
         }
 
         /// Round 14: an area that moved between two passes (a sticky area
