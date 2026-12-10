@@ -1035,6 +1035,13 @@ impl ColourWatch {
                 return None;
             }
         }
+        // A colour not seen while one of UP-TAKE's own windows (a card, the
+        // panel) lies over the area may only be covered: that reading leaves
+        // the state as it was, so the window going does not read as the
+        // colour appearing (review of `#194`, round 3).
+        if !now && reading.windowed && self.showing.is_some() {
+            return None;
+        }
         let was = self.showing.replace(now);
         let appeared = match was {
             Some(was) => !was && now,
@@ -7377,6 +7384,33 @@ mod colour_target {
         // The colour itself going and coming still notifies.
         assert_eq!(detector.observe(page()), None);
         assert_eq!(detector.observe(lit(near)), Some(Event::Appeared));
+    }
+
+    /// A colour covered by one of UP-TAKE's own windows has not gone: when
+    /// the window goes and the colour is still there, no second card. A
+    /// colour that really goes and comes back still notifies.
+    #[test]
+    fn a_colour_covered_by_an_own_window_has_not_gone() {
+        let covered = || {
+            let shot = bitmap((64, 32), PAGE, Some(((8, 8, 8, 8), GREEN)));
+            Fingerprint::of_hiding(&shot, &[Rect::new(4, 4, 16, 16)])
+                .unwrap_or_else(|| unreachable!("a bitmap"))
+                .under_own_window(true)
+                .with_pixels(&shot)
+        };
+        let mut detector = colour_detector(green());
+        assert_eq!(detector.observe(lit(GREEN)), Some(Event::Appeared));
+        assert!(!covered().shows_colour(GREEN, Tuning::default().closeness_permille, 0));
+        assert_eq!(detector.observe(covered()), None, "covered");
+        assert_eq!(detector.observe(lit(GREEN)), None, "uncovered, still there");
+        // Control: a real absence re-arms.
+        assert_eq!(detector.observe(page()), None);
+        assert_eq!(detector.observe(lit(GREEN)), Some(Event::Appeared));
+        // A window over the area while the colour is not there changes
+        // nothing either.
+        assert_eq!(detector.observe(page()), None);
+        assert_eq!(detector.observe(covered()), None);
+        assert_eq!(detector.observe(lit(GREEN)), Some(Event::Appeared));
     }
 
     /// Moving the share slider sends no card either: a step that makes a

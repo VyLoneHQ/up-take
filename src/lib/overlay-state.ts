@@ -98,11 +98,12 @@ export type StickyState = 'free' | 'following' | 'paused';
 
 /**
  * What a watch area tells the user about (roadmap 1.58): a change, the end
- * of one, or a progress bar that is full (`fills`, roadmap 1.61). There is no
+ * of one, a progress bar that is full (`fills`, roadmap 1.61), or a colour
+ * that appears (`colour`, roadmap 1.61). There is no
  * `off` since ADR-0053: a watch area watches from the moment it is made, and
  * pausing it is {@link AreaView.held}.
  */
-export type WatchState = 'changes' | 'settles' | 'fills';
+export type WatchState = 'changes' | 'settles' | 'fills' | 'colour';
 
 /**
  * Whether an area is drawn at all in this overlay state (roadmap 1.47, the
