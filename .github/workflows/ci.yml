@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The merge queue (2026-12-10): a queued pull request is tested on top of
+  # main before it lands, and its required checks must report on the queue's
+  # commit or the entry times out. The secret scan needs nothing here: it
+  # already runs on a push to any branch, the queue's included.
+  merge_group:
   workflow_dispatch:
 
 # A new push to a branch makes the in-flight run obsolete. Windows Tauri builds
