@@ -539,24 +539,19 @@ pub fn confirm(state: OverlayState, marks: Vec<(u64, Rect)>, generation: u64, sc
     ring();
 }
 
-/// Whether the latest confirmation, as of `now`, says `target`'s mark is seen.
-fn mark_seen(target: Target, state: OverlayState, now: Instant) -> bool {
+/// Whether the latest confirmation, as of `now`, says `target`'s mark is
+/// seen, and if so the page's scale in that same confirmation: one read of
+/// one word, so the scale a reading is masked with is the one the page drew
+/// the mark at (review of `#209`, round 4: read apart, a newer word could
+/// confirm the mark while the reading used the older scale).
+fn mark_seen(target: Target, state: OverlayState, now: Instant) -> Option<f64> {
     let current = GENERATION.load(Ordering::SeqCst);
     CONFIRMED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
-        .is_some_and(|word| seen_by(word, target, state, now, current))
-}
-
-/// The page's scale in its latest confirmation; 1 before it has sent one, when
-/// no area is read anyway ([`mark_seen`]).
-fn page_scale() -> f64 {
-    CONFIRMED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        .map_or(1.0, |word| word.scale)
+        .filter(|word| seen_by(word, target, state, now, current))
+        .map(|word| word.scale)
 }
 
 /// [`mark_seen`]'s rule, apart so it is tested without the shared store.
@@ -882,10 +877,9 @@ trait Host {
     /// Whether `target` is still what the store holds and still reads.
     fn still_watching(&mut self, target: Target) -> bool;
     /// Whether the page's latest confirmation says `target`'s mark is seen,
-    /// at these bounds and in `state` ([`confirm`]).
-    fn mark_seen(&mut self, target: Target, state: OverlayState) -> bool;
-    /// The page's `devicePixelRatio` in that word ([`Confirmation::scale`]).
-    fn page_scale(&mut self) -> f64;
+    /// at these bounds and in `state` ([`confirm`]), and if so the page's
+    /// `devicePixelRatio` in that same word ([`Confirmation::scale`]).
+    fn mark_seen(&mut self, target: Target, state: OverlayState) -> Option<f64>;
     /// Every monitor's rectangle.
     fn monitors(&mut self) -> Vec<Rect>;
     /// Keeps capture sessions held on the monitors under `regions`, and
@@ -998,11 +992,8 @@ impl Host for AppHost<'_> {
     fn still_watching(&mut self, target: Target) -> bool {
         still_watching(self.app, target)
     }
-    fn mark_seen(&mut self, target: Target, state: OverlayState) -> bool {
+    fn mark_seen(&mut self, target: Target, state: OverlayState) -> Option<f64> {
         mark_seen(target, state, Instant::now())
-    }
-    fn page_scale(&mut self) -> f64 {
-        page_scale()
     }
     fn monitors(&mut self) -> Vec<Rect> {
         crate::overlay::monitor_rects()
@@ -1073,8 +1064,8 @@ struct Memory {
     watchers: HashMap<AreaId, Watcher>,
     /// The overlay state and the setting at the last pass.
     last_state: Option<(OverlayState, bool)>,
-    /// The page's scale at the last pass, as its bits: what is left out of a
-    /// reading grows with it ([`hover_chrome`]).
+    /// The page's scale in the last word that confirmed a mark, as its bits:
+    /// what is left out of a reading grows with it ([`hover_chrome`]).
     last_scale: Option<u64>,
     /// The monitors at the last pass: they place a small area's hover chrome
     /// ([`uptake_core::interaction::close_control`]).
@@ -1160,19 +1151,16 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
         clear_keeping_colours(watchers, colours);
         memory.last_state = Some(state);
     }
-    // The page's scale too: the hover chrome left out of a reading grows
-    // with it, so the same screen reads differently and would be reported
-    // as a change (review of `#209`, round 2).
-    // And the monitors, which place a small area's chrome. Every input of
-    // what a reading leaves out ([`left_out`]): the area's bounds and choice
-    // (a new target), the picture taken (its size, in the detector), the
-    // setting (the state above), the scale and the monitors.
-    let scale = host.page_scale();
+    // The monitors too, which place a small area's chrome, and (below, with
+    // each area's mark) the page's scale: every input of what a reading
+    // leaves out ([`left_out`]) is the area's bounds and choice (a new
+    // target), the picture taken (its size, in the detector), the setting
+    // (the state above), the scale and the monitors. A change of any of them
+    // changes the reading without the screen (review of `#209`, rounds 2
+    // to 4).
     let screens = host.monitors();
-    if memory.last_scale != Some(scale.to_bits()) || memory.last_monitors.as_ref() != Some(&screens)
-    {
+    if memory.last_monitors.as_ref() != Some(&screens) {
         clear_keeping_colours(watchers, colours);
-        memory.last_scale = Some(scale.to_bits());
         memory.last_monitors = Some(screens.clone());
     }
     match next(
@@ -1219,7 +1207,17 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
         // The mark on a monitor by the host's geometry, AND seen by the page's
         // latest confirmation for these bounds in this overlay state.
         let on_monitor = mark_on_screen(mark(target.bounds), &monitors);
-        let shown = on_monitor && host.mark_seen(target, state.0);
+        let seen = host.mark_seen(target, state.0);
+        let shown = on_monitor && seen.is_some();
+        // The scale of the word that confirmed this mark: a new one starts
+        // every watcher again, as a new overlay state does, since what a
+        // reading leaves out grows with it (review of `#209`, rounds 2
+        // and 4).
+        let scale = seen.unwrap_or(1.0);
+        if seen.is_some() && memory.last_scale != Some(scale.to_bits()) {
+            clear_keeping_colours(watchers, colours);
+            memory.last_scale = Some(scale.to_bits());
+        }
         let gestures = [moving, gesture_now];
         // The monitors are read again here, and a change since the pass began
         // ends the pass as an overlay state change does: the next one starts
@@ -1508,7 +1506,7 @@ mod tests {
 
         struct Fake {
             targets: Vec<Target>,
-            /// The page's scale ([`Host::page_scale`]).
+            /// The page's scale ([`Host::mark_seen`]).
             scale: f64,
             state: (OverlayState, bool),
             /// Applied to `state` right after the first capture of a pass.
@@ -1599,11 +1597,8 @@ mod tests {
             fn still_watching(&mut self, _target: Target) -> bool {
                 self.still
             }
-            fn mark_seen(&mut self, _target: Target, _state: OverlayState) -> bool {
-                self.seen
-            }
-            fn page_scale(&mut self) -> f64 {
-                self.scale
+            fn mark_seen(&mut self, _target: Target, _state: OverlayState) -> Option<f64> {
+                self.seen.then_some(self.scale)
             }
             fn monitors(&mut self) -> Vec<Rect> {
                 if let Some((calls, monitor)) = &mut self.monitor_later {
