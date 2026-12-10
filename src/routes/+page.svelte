@@ -1101,12 +1101,10 @@ $effect(() => {
                  never outside the area (the founder, 2026-12-10,
                  `pausedLabelText`). The border and glow go grey
                  with it (`.area.watch.held`). Drawn after the mark, so it is
-                 on the cover list for a later area's mark. Not while a small
-                 area's hover chrome is out: its resize handles and close
-                 control sit where the label's row runs, and are drawn over it
-                 (review of #200, round 5); it is back once the pointer
-                 leaves. -->
-            {#if renaming?.id !== area.id && !area.showBar && !area.showClose}
+                 on the cover list for a later area's mark. While the hover
+                 chrome is out it stays, fainter (`.dimmed`, the founder,
+                 2026-12-10). -->
+            {#if renaming?.id !== area.id}
               {@const label = pausedLabelText(
                 area.rect,
                 fill(language, 'area.paused.label', {
@@ -1116,7 +1114,10 @@ $effect(() => {
                 text(language, 'area.held'),
               )}
               {#if label}
-                <span class="paused-label" style="max-width: {label.width}px"
+                <span
+                  class="paused-label"
+                  class:dimmed={area.showBar || area.showClose}
+                  style="max-width: {label.width}px"
                   >{label.text}</span
                 >
               {/if}
@@ -1546,6 +1547,14 @@ $effect(() => {
   text-shadow: 0 0 2px rgba(0, 0, 0, 0.45);
   white-space: nowrap;
   pointer-events: none;
+}
+
+/* While the pointer is over the area and its hover chrome is out, the label
+   stays and goes fainter (the founder, 2026-12-10: "make the label not
+   disappear when hovering the area, maybe just make it a bit more
+   transparent"). */
+.paused-label.dimmed {
+  color: rgba(235, 237, 240, 0.25);
 }
 
 /* The depth and sticky marks sit right of the status dot when the area has

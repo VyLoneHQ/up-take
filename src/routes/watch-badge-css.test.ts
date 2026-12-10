@@ -189,5 +189,9 @@ describe('the paused label is a centred watermark inside its area', () => {
     expect(block).toMatch(/overflow: hidden;/);
     expect(block).not.toMatch(/background/);
     expect(block).not.toMatch(/padding/);
+    // Fainter while the hover chrome is out, never hidden.
+    expect(page).toMatch(
+      /\.paused-label\.dimmed \{\s*color: rgba\(235, 237, 240, 0\.25\);\s*\}/,
+    );
   });
 });

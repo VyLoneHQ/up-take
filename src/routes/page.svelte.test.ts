@@ -770,12 +770,11 @@ describe('an area renders the badges its state earns and no others', () => {
     expect(container.querySelectorAll('.paused-label')).toHaveLength(0);
   });
 
-  // Review of #210, rounds 1 to 4, on the founder's choice of 2026-12-10:
-  // while an area's hover chrome is out (its close control, grab bar or
-  // outside handles, on a small or a large area), its paused label is not
-  // drawn, so no chrome is ever drawn over it; it is back once the pointer
-  // leaves.
-  test('a paused area hides its label while its hover chrome shows', async () => {
+  // The founder, 2026-12-10: "make the label not disappear when hovering
+  // the area, maybe just make it a bit more transparent". While the hover
+  // chrome is out the label stays, dimmed, and is back to full once the
+  // pointer leaves.
+  test('a paused area dims its label while its hover chrome shows', async () => {
     const { container } = await mount();
     await emit('overlay://state', state());
     const small = area({
@@ -801,11 +800,19 @@ describe('an area renders the badges its state earns and no others', () => {
       await emit('overlay://areas', { areas: [shape] });
       await emit('overlay://hover', { id: null, chromeOnly: false });
       expect(container.querySelectorAll('.paused-label')).toHaveLength(1);
+      expect(container.querySelector('.paused-label')?.classList).not.toContain(
+        'dimmed',
+      );
       await emit('overlay://hover', { id: 1, chromeOnly: false });
       expect(container.querySelector('.close, .grab-bar')).not.toBeNull();
-      expect(container.querySelectorAll('.paused-label')).toHaveLength(0);
-      await emit('overlay://hover', { id: null, chromeOnly: false });
       expect(container.querySelectorAll('.paused-label')).toHaveLength(1);
+      expect(container.querySelector('.paused-label')?.classList).toContain(
+        'dimmed',
+      );
+      await emit('overlay://hover', { id: null, chromeOnly: false });
+      expect(container.querySelector('.paused-label')?.classList).not.toContain(
+        'dimmed',
+      );
     }
   });
 
