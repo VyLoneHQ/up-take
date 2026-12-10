@@ -231,6 +231,16 @@ pub struct Fingerprint {
     /// Like `cells`, held in memory for the comparison and dropped with the
     /// reading.
     colours: Vec<[u8; 3]>,
+    /// Every pixel's colour, red, green and blue, row by row, and the
+    /// picture's width and height (`0, 0` without pixels, so a reading of
+    /// either route compares equal): kept only by a [`Watch::Colour`] reading
+    /// of a picture read at full size ([`Self::with_pixels`]), so a colour
+    /// smaller than a cell is seen (the founder's rig pass of `#194`, 2026-12-10:
+    /// *"The event doesn't fire when too little of the color is shown"*: a
+    /// cell's average mixes a small patch with what is around it). Held in
+    /// memory for the comparison and dropped with the reading, as `colours`.
+    pixels: Vec<[u8; 3]>,
+    picture: (u32, u32),
     /// Cells that were under one of UP-TAKE's own windows when this was read
     /// (a notification card, the settings panel): what the screen shows there
     /// is unknown, so every comparison skips them (`I-480`, review of `#160`,
@@ -400,6 +410,8 @@ impl Fingerprint {
             rows,
             cells,
             colours,
+            pixels: Vec::new(),
+            picture: (0, 0),
             hidden: vec![false; (columns * rows) as usize],
             edge: (last(region.width, columns), last(region.height, rows)),
             windowed: false,
@@ -489,6 +501,28 @@ impl Fingerprint {
     #[must_use]
     pub fn without_colour(mut self) -> Self {
         self.colours = Vec::new();
+        self.pixels = Vec::new();
+        self
+    }
+
+    /// This reading with every pixel's colour of `bitmap` kept, the picture
+    /// it was made from, so [`Self::shows_colour`] counts pixels rather than
+    /// cell averages. Only a picture read at full size has pixels to keep:
+    /// for one averaged down (the GPU route) the reading is returned as it
+    /// is, and the cell averages decide.
+    #[must_use]
+    pub fn with_pixels(mut self, bitmap: &RgbaBitmap) -> Self {
+        if self.columns != bitmap.width().div_ceil(CELL).max(1)
+            || self.rows != bitmap.height().div_ceil(CELL).max(1)
+        {
+            return self;
+        }
+        self.pixels = bitmap
+            .pixels()
+            .chunks_exact(4)
+            .map(|pixel| [pixel[0], pixel[1], pixel[2]])
+            .collect();
+        self.picture = (bitmap.width(), bitmap.height());
         self
     }
 
@@ -498,7 +532,10 @@ impl Fingerprint {
     /// 8-bit red, green and blue, whose largest is black to white) hold at
     /// least `share_permille` thousandths of the pixels in the cells this
     /// reading knows, and at least one cell matches. Each cell weighs the
-    /// pixels it holds, as in [`Self::differs_by`].
+    /// pixels it holds, as in [`Self::differs_by`]. **A reading that kept its
+    /// pixels** ([`Self::with_pixels`]) counts pixels instead of cells: the
+    /// pixels within the closeness, against the pixels of the cells it knows,
+    /// so the lowest share (*Any amount*) is one pixel of the colour.
     #[must_use]
     pub fn shows_colour(
         &self,
@@ -509,6 +546,36 @@ impl Fingerprint {
         // Squared, so no root: d² ≤ (c/1000)² × 3 × 255², times 1000².
         let closeness = u64::from(closeness_permille.min(CLOSENESS_PERMILLE.1));
         let limit = closeness * closeness * 3 * 255 * 255;
+        let near = |cell: &[u8; 3]| {
+            let distance: u64 = cell
+                .iter()
+                .zip(colour)
+                .map(|(&a, b)| u64::from(a.abs_diff(b)).pow(2))
+                .sum();
+            distance * 1_000_000 <= limit
+        };
+        let share = u64::from(share_permille.min(SHARE_PERMILLE_MAX));
+        let (width, height) = self.picture;
+        if !self.pixels.is_empty()
+            && self.pixels.len() as u64 == u64::from(width) * u64::from(height)
+        {
+            // Pixel by pixel: one pixel at full size is one pixel of the
+            // region, and its cell is `x / CELL, y / CELL`.
+            let (mut known, mut matched) = (0_u64, 0_u64);
+            for (at, pixel) in self.pixels.iter().enumerate() {
+                let (x, y) = (at as u32 % width.max(1), at as u32 / width.max(1));
+                let cell = ((y / CELL).min(self.rows - 1) * self.columns
+                    + (x / CELL).min(self.columns - 1)) as usize;
+                if self.hidden.get(cell).copied().unwrap_or(true) {
+                    continue;
+                }
+                known += 1;
+                if near(pixel) {
+                    matched += 1;
+                }
+            }
+            return matched > 0 && matched * 1000 >= known * share;
+        }
         let (mut known, mut matched) = (0_u64, 0_u64);
         for (at, (cell, &hidden)) in self.colours.iter().zip(&self.hidden).enumerate() {
             if hidden {
@@ -516,16 +583,11 @@ impl Fingerprint {
             }
             let weight = self.weight(at);
             known += weight;
-            let distance: u64 = cell
-                .iter()
-                .zip(colour)
-                .map(|(&a, b)| u64::from(a.abs_diff(b)).pow(2))
-                .sum();
-            if distance * 1_000_000 <= limit {
+            if near(cell) {
                 matched += weight;
             }
         }
-        matched > 0 && matched * 1000 >= known * u64::from(share_permille.min(SHARE_PERMILLE_MAX))
+        matched > 0 && matched * 1000 >= known * share
     }
 
     /// How many cells across and down.
@@ -918,6 +980,12 @@ struct ColourWatch {
     from_area: bool,
     /// Whether the last reading showed the colour; `None` before the first.
     showing: Option<bool>,
+    /// The share the last reading was measured against; `None` before the
+    /// first.
+    share_permille: Option<u16>,
+    /// The closeness or the share changed since the last reading: the next
+    /// reading only says whether the colour is there, and notifies nothing.
+    quiet: bool,
 }
 
 impl ColourWatch {
@@ -927,27 +995,46 @@ impl ColourWatch {
             closeness_permille: CLOSENESS_PERMILLE_DEFAULT,
             from_area: false,
             showing: None,
+            share_permille: None,
+            quiet: false,
         }
     }
 
     /// Takes the area's colour, closeness and where the colour came from. A
     /// change of the **colour itself** (the box, a pick, the area's main
     /// colour) starts the rule again from the next reading. A change of the
-    /// **closeness** does not (the founder, 2026-12-02: *"A card appears
-    /// after every step/adjustment, which shouldn't be the case"*): it only
-    /// changes what the next reading is measured against, and the usual
-    /// fire-once-then-re-arm rule decides whether that is a notification.
+    /// **closeness** (or of the share, [`Self::observe`]) notifies nothing
+    /// (the founder, 2026-12-02: *"A card appears after every
+    /// step/adjustment, which shouldn't be the case"*, and again at his rig
+    /// pass of 2026-12-10): the next reading only takes whether the colour
+    /// is there under the new setting. Until then a step that made the colour
+    /// stop matching re-armed the area, and the step back fired a card.
     fn tune(&mut self, tuning: Tuning) {
         if (self.colour, self.from_area) != (tuning.colour, tuning.colour_from_area) {
             self.colour = tuning.colour;
             self.from_area = tuning.colour_from_area;
             self.showing = None;
         }
+        if self.closeness_permille != tuning.closeness_permille {
+            self.quiet = true;
+        }
         self.closeness_permille = tuning.closeness_permille;
     }
 
     fn observe(&mut self, reading: &Fingerprint, share_permille: u16) -> Option<Event> {
         let now = reading.shows_colour(self.colour, self.closeness_permille, share_permille);
+        let resized = self
+            .share_permille
+            .replace(share_permille)
+            .is_some_and(|was| was != share_permille);
+        if std::mem::take(&mut self.quiet) || resized {
+            // A setting moved: the colour's presence under it is taken as it
+            // is, as at the start of a colour from the area.
+            if self.showing.is_some() {
+                self.showing = Some(now);
+                return None;
+            }
+        }
         let was = self.showing.replace(now);
         let appeared = match was {
             Some(was) => !was && now,
@@ -5569,6 +5656,8 @@ mod real_bars {
                             cells,
                             // The trace recorded brightness only: no colour.
                             colours: Vec::new(),
+                            pixels: Vec::new(),
+                            picture: (0, 0),
                             hidden,
                             edge: (number(3), number(4)),
                             // The trace did not record the host's word on
@@ -7244,10 +7333,11 @@ mod colour_target {
         assert_eq!(detector.observe(lit(red)), Some(Event::Appeared));
     }
 
-    /// Moving the closeness slider is not a new start (the founder's rig
-    /// pass, 2026-12-02): every step used to send a card for a colour already
-    /// showing. The usual rule decides: a card only when the colour was not
-    /// counted and now is.
+    /// Moving the closeness slider sends no card (the founder's rig passes,
+    /// 2026-12-02 and 2026-12-10): every step used to send a card for a
+    /// colour already showing, and then a step back after a step that made
+    /// the colour stop counting did. A step only re-takes whether the colour
+    /// is there; a card needs the colour itself to appear.
     #[test]
     fn a_closeness_step_is_not_a_new_start() {
         let near = [GREEN[0].saturating_add(20), GREEN[1], GREEN[2]];
@@ -7273,18 +7363,106 @@ mod colour_target {
             );
         }
         // Narrowed until a slightly different colour no longer counts, then
-        // widened again: it was not showing and now is, so one card.
+        // widened again: no card either way (his rig pass of 2026-12-10).
         detector.tune(
             Watch::Colour,
             Tuning {
                 closeness_permille: 10,
-                ..Tuning::default()
+                ..green()
             },
         );
-        assert_eq!(detector.observe(lit(near)), None);
+        assert_eq!(detector.observe(lit(near)), None, "narrowed");
         detector.tune(Watch::Colour, green());
+        assert_eq!(detector.observe(lit(near)), None, "widened back");
+        // The colour itself going and coming still notifies.
+        assert_eq!(detector.observe(page()), None);
         assert_eq!(detector.observe(lit(near)), Some(Event::Appeared));
-        assert_eq!(detector.observe(lit(near)), None);
+    }
+
+    /// Moving the share slider sends no card either: a step that makes a
+    /// showing colour count again re-takes it silently.
+    #[test]
+    fn a_share_step_sends_no_card() {
+        let mut detector = colour_detector(green());
+        assert_eq!(detector.observe(lit(GREEN)), Some(Event::Appeared));
+        // The patch is 64 of 2,048 pixels, about 3 %: 50 % no longer counts.
+        detector.tune(
+            Watch::Colour,
+            Tuning {
+                share_permille: 500,
+                ..green()
+            },
+        );
+        assert_eq!(detector.observe(lit(GREEN)), None, "raised");
+        detector.tune(Watch::Colour, green());
+        assert_eq!(detector.observe(lit(GREEN)), None, "lowered back");
+        assert_eq!(detector.observe(page()), None);
+        assert_eq!(detector.observe(lit(GREEN)), Some(Event::Appeared));
+    }
+
+    /// A colour smaller than a cell, or across a cell's edge, is lost in the
+    /// cells' averages, and seen once the reading keeps its pixels (the
+    /// founder's rig pass of `#194`, 2026-12-10: *"The event doesn't fire
+    /// when too little of the color is shown"*). At the lowest share one
+    /// pixel is enough.
+    #[test]
+    fn a_colour_smaller_than_a_cell_is_seen_pixel_by_pixel() {
+        let closeness = Tuning::default().closeness_permille;
+        // Two by two pixels across four cells' corners: each cell is a
+        // quarter green at most, far from green on average.
+        let dot = bitmap((32, 32), PAGE, Some(((3, 3, 2, 2), GREEN)));
+        let averaged = Fingerprint::of(&dot).unwrap_or_else(|| unreachable!("a bitmap"));
+        assert!(
+            !averaged.shows_colour(GREEN, closeness, 0),
+            "lost in the averages"
+        );
+        let pixels = averaged.with_pixels(&dot);
+        assert!(pixels.shows_colour(GREEN, closeness, 0), "Any amount");
+        // 4 of 1,024 pixels is 3.9 thousandths.
+        assert!(pixels.shows_colour(GREEN, closeness, 3));
+        assert!(!pixels.shows_colour(GREEN, closeness, 4));
+        // One pixel.
+        let one = bitmap((32, 32), PAGE, Some(((17, 9, 1, 1), GREEN)));
+        let one = Fingerprint::of(&one)
+            .unwrap_or_else(|| unreachable!("a bitmap"))
+            .with_pixels(&one);
+        assert!(one.shows_colour(GREEN, closeness, 0));
+        // A page without it shows none.
+        let none = bitmap((32, 32), PAGE, None);
+        let none = Fingerprint::of(&none)
+            .unwrap_or_else(|| unreachable!("a bitmap"))
+            .with_pixels(&none);
+        assert!(!none.shows_colour(GREEN, closeness, 0));
+        // And through a detector, at the lowest share.
+        let mut detector = colour_detector(Tuning {
+            share_permille: 0,
+            ..green()
+        });
+        let blank = || {
+            let page = bitmap((32, 32), PAGE, None);
+            Fingerprint::of(&page)
+                .unwrap_or_else(|| unreachable!("a bitmap"))
+                .with_pixels(&page)
+        };
+        assert_eq!(detector.observe(blank()), None);
+        assert_eq!(detector.observe(pixels), Some(Event::Appeared));
+    }
+
+    /// A pixel under one of UP-TAKE's own windows (a hidden cell) is not
+    /// counted, and a picture averaged down keeps no pixels.
+    #[test]
+    fn pixels_skip_hidden_cells_and_need_a_full_size_picture() {
+        let closeness = Tuning::default().closeness_permille;
+        let dot = bitmap((32, 32), PAGE, Some(((1, 1, 1, 1), GREEN)));
+        let hidden = Fingerprint::of_hiding(&dot, &[Rect::new(0, 0, 4, 4)])
+            .unwrap_or_else(|| unreachable!("a bitmap"))
+            .with_pixels(&dot);
+        assert!(!hidden.shows_colour(GREEN, closeness, 0));
+        // An 8 by 8 picture of a 32 by 32 region (the GPU route): no pixels.
+        let small = bitmap((8, 8), PAGE, Some(((0, 0, 1, 1), GREEN)));
+        let print = Fingerprint::of_region(&small, Size::new(32, 32), &[])
+            .unwrap_or_else(|| unreachable!("a bitmap"));
+        assert_eq!(print.clone().with_pixels(&small), print);
     }
 
     /// A route switch re-anchors without a report: the colour already showing

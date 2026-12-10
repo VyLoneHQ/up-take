@@ -1076,7 +1076,12 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
             continue;
         }
         watcher.read_at = Some(at);
-        let reading = match host.capture(target.bounds, state.1) {
+        // The colour mode reads the area whole, never averaged down: a colour
+        // smaller than a 4-pixel cell is lost in its cell's average (the
+        // founder's rig pass of `#194`, 2026-12-10). It costs the full read's
+        // CPU, which his rule allows: *"quality first"* (`1.61`).
+        let whole = state.1 || target.watch == Watch::Colour;
+        let reading = match host.capture(target.bounds, whole) {
             Ok(None) => {
                 // No frame held yet for a monitor it covers: try again soon.
                 soon = Some(FRESH_WAIT);
@@ -1128,7 +1133,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                         |print| {
                             let print = print.under_own_window(windowed);
                             if target.watch == Watch::Colour {
-                                print
+                                print.with_pixels(&captured.bitmap)
                             } else {
                                 print.without_colour()
                             }
