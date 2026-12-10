@@ -1939,10 +1939,13 @@ mod tests {
         /// Review of `#200`, round 5, finding 3: the outside resize handles
         /// alone, with their shadow, raise no event. At 300 %, where the
         /// shadow (12 pixels) reaches past the border's own strip, which is
-        /// left out anyway; the same paint at 100 % does raise one.
+        /// left out anyway; the same paint at 100 % does raise one. On a
+        /// 48-pixel area: a smaller one at 300 % has no whole cell left once
+        /// all its chrome is out, and keeping a cell to read wins over hiding
+        /// the last piece ([`leaves_something`]).
         #[test]
         fn a_small_areas_outside_handles_are_left_out() {
-            let bounds = Rect::new(100, 100, 40, 30);
+            let bounds = Rect::new(100, 100, 48, 48);
             let close = uptake_core::interaction::close_control(bounds, &super::MONITOR);
             let reaching: Vec<Rect> = uptake_core::interaction::outside_resize_handles(bounds)
                 .into_iter()
