@@ -851,6 +851,46 @@ describe('an area renders the badges its state earns and no others', () => {
     );
   });
 
+  // Review of #210, round 2: a small area at its monitor's bottom edge would
+  // put the label below the screen, at 100 % and at 200 % (under an inside
+  // close control), so it is drawn above the area. Away from the edge it
+  // stays inside the area.
+  test('a paused label near the bottom of its monitor goes above the area', async () => {
+    const { container } = await mount();
+    await emit('overlay://state', state());
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', held: true, rect: [200, 1430, 10, 10] })],
+    });
+    expect(container.querySelector('.paused-label')?.classList).toContain(
+      'raised',
+    );
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', held: true, rect: [200, 100, 10, 10] })],
+    });
+    expect(container.querySelector('.paused-label')?.classList).not.toContain(
+      'raised',
+    );
+
+    Object.defineProperty(window, 'devicePixelRatio', {
+      value: 2,
+      configurable: true,
+    });
+    await emit('overlay://state', state());
+    await emit('overlay://areas', {
+      areas: [
+        area({
+          kind: 'watch',
+          held: true,
+          rect: [200, 1390, 50, 50],
+          close: [232, 1390, 18, 18],
+        }),
+      ],
+    });
+    const label = container.querySelector('.paused-label');
+    expect(label?.classList).toContain('below-close');
+    expect(label?.classList).toContain('raised');
+  });
+
   // Review of #210, round 1, finding 2: at 125 % an inside close control
   // Rust placed flush with the area's right edge converts a rounding error
   // past it; it still counts as inside.
