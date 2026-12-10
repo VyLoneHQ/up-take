@@ -738,6 +738,203 @@ describe('an area renders the badges its state earns and no others', () => {
   });
 
   /**
+   * The founder's rig pass of 2026-12-02: a paused area looks paused. Its
+   * border and glow turn grey and a small label at its top centre names it,
+   * `<name> // paused`, or `<type> // paused` when it has no name, so paused
+   * areas can be told apart from each other.
+   */
+  test('a paused area wears the paused look and says which area it is', async () => {
+    const { container } = await mount();
+    await emit('overlay://state', state());
+
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', held: true, name: 'Build bar' })],
+    });
+    expect(container.querySelector('.area')?.classList).toContain('held');
+    expect(container.querySelector('.paused-label')?.textContent?.trim()).toBe(
+      'Build bar // paused',
+    );
+
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', held: true, name: null })],
+    });
+    expect(container.querySelector('.paused-label')?.textContent?.trim()).toBe(
+      'Watch // paused',
+    );
+
+    // Not paused: nothing of it.
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', watching: true, name: 'Build bar' })],
+    });
+    expect(container.querySelector('.area')?.classList).not.toContain('held');
+    expect(container.querySelectorAll('.paused-label')).toHaveLength(0);
+  });
+
+  // The founder, 2026-12-10: "make the label not disappear when hovering
+  // the area, maybe just make it a bit more transparent". While the hover
+  // chrome is out the label stays, dimmed, and is back to full once the
+  // pointer leaves.
+  test('a paused area dims its label while its hover chrome shows', async () => {
+    const { container } = await mount();
+    await emit('overlay://state', state());
+    const small = area({
+      kind: 'watch',
+      held: true,
+      rect: [100, 100, 60, 60],
+      close: [109, 81, 18, 18],
+      bar: [100, 64, 10, 18],
+      handles: [
+        [96, 82, 18, 18],
+        [96, 110, 18, 18],
+        [82, 96, 18, 18],
+        [110, 96, 18, 18],
+      ],
+    });
+    const large = area({
+      kind: 'watch',
+      held: true,
+      close: [482, 100, 18, 18],
+      bar: [100, 82, 400, 18],
+    });
+    for (const shape of [small, large]) {
+      await emit('overlay://areas', { areas: [shape] });
+      await emit('overlay://hover', { id: null, chromeOnly: false });
+      expect(container.querySelectorAll('.paused-label')).toHaveLength(1);
+      expect(container.querySelector('.paused-label')?.classList).not.toContain(
+        'dimmed',
+      );
+      await emit('overlay://hover', { id: 1, chromeOnly: false });
+      expect(container.querySelector('.close, .grab-bar')).not.toBeNull();
+      expect(container.querySelectorAll('.paused-label')).toHaveLength(1);
+      expect(container.querySelector('.paused-label')?.classList).toContain(
+        'dimmed',
+      );
+      await emit('overlay://hover', { id: null, chromeOnly: false });
+      expect(container.querySelector('.paused-label')?.classList).not.toContain(
+        'dimmed',
+      );
+    }
+  });
+
+  // The same choice: a paused area draws no depth or sticky mark, whose
+  // place kept moving around the label onto other chrome or off the screen.
+  test('a paused area draws no depth or sticky mark', async () => {
+    const { container } = await mount();
+    await emit('overlay://state', state());
+    await emit('overlay://areas', {
+      areas: [
+        area({
+          kind: 'watch',
+          held: true,
+          layer: 'front',
+          sticky: 'following',
+        }),
+      ],
+    });
+    expect(
+      container.querySelectorAll('.layer-badge, .sticky-badge'),
+    ).toHaveLength(0);
+    await emit('overlay://areas', {
+      areas: [
+        area({
+          kind: 'watch',
+          held: false,
+          layer: 'front',
+          sticky: 'following',
+        }),
+      ],
+    });
+    expect(
+      container.querySelectorAll('.layer-badge, .sticky-badge'),
+    ).toHaveLength(2);
+  });
+
+  // The founder, 2026-12-10: the label is a watermark at the top centre and
+  // "must never go outside of the area's bounds, when an area is too small
+  // render only the "paused" state and if this doesn't fit, either add a
+  // symbol or nothing at all". The test page has no canvas, so the label is
+  // measured at 6 px a character; the room is the inner width (less the 1.5
+  // px border on each side) less 9 px of ring clearance on each side.
+  test('a paused label says less as the area gets smaller, and nothing past that', async () => {
+    const { container } = await mount();
+    await emit('overlay://state', state());
+    const said = async (width: number, height = 100) => {
+      await emit('overlay://areas', {
+        areas: [
+          area({
+            kind: 'watch',
+            held: true,
+            name: 'Build bar',
+            rect: [100, 100, width, height],
+          }),
+        ],
+      });
+      return container.querySelector('.paused-label')?.textContent ?? null;
+    };
+    // 'Build bar // paused' is 114 px: it needs 135.
+    expect(await said(400)).toBe('Build bar // paused');
+    expect(await said(135)).toBe('Build bar // paused');
+    expect(await said(134)).toBe('paused');
+    // 'paused' is 36 px: it needs 57.
+    expect(await said(57)).toBe('paused');
+    expect(await said(56)).toBe('⏸︎');
+    // The symbol is 12 px: it needs 33.
+    expect(await said(33)).toBe('⏸︎');
+    expect(await said(32)).toBeNull();
+    // Too short for a line of text (13 px, 1 down, inside the border).
+    expect(await said(400, 17)).toBe('Build bar // paused');
+    expect(await said(400, 16)).toBeNull();
+  });
+
+  // The same rule over every width: the label's box is capped to the room
+  // inside the area, clear of the ring, and what it says fits that room.
+  test('a paused label never runs past its area', async () => {
+    const { container } = await mount();
+    await emit('overlay://state', state());
+    for (let width = 1; width <= 200; width += 1) {
+      await emit('overlay://areas', {
+        areas: [
+          area({
+            kind: 'watch',
+            held: true,
+            name: 'Build bar',
+            rect: [100, 100, width, 40],
+          }),
+        ],
+      });
+      const label = container.querySelector<HTMLElement>('.paused-label');
+      if (!label) continue;
+      const room = Number.parseFloat(label.style.maxWidth);
+      expect(room, `width ${width}`).toBeLessThanOrEqual(width - 3 - 18);
+      expect(
+        [...(label.textContent ?? '')].length * 6,
+        `width ${width}`,
+      ).toBeLessThanOrEqual(room);
+    }
+  });
+
+  // Review of #200, round 3: on a small area the name badge (bottom left)
+  // lands on the paused label (top left). The label already carries the
+  // name, so a paused area draws only the label.
+  test('a paused named area draws its name once, in the label', async () => {
+    const { container } = await mount();
+    await emit('overlay://state', state());
+
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', held: true, name: 'Build bar' })],
+    });
+    expect(container.querySelectorAll('.name-badge')).toHaveLength(0);
+    expect(container.querySelectorAll('.paused-label')).toHaveLength(1);
+
+    await emit('overlay://areas', {
+      areas: [area({ kind: 'watch', watching: true, name: 'Build bar' })],
+    });
+    expect(container.querySelector('.name-badge')?.textContent).toBe(
+      'Build bar',
+    );
+  });
+
+  /**
    * Roadmap 1.58: the page tells Rust which watching marks it can see, by id
    * and the bounds it drew them at, and Rust reads only those (watch.rs
    * `confirm`). jsdom lays nothing out, so the dot's and the badge's boxes are

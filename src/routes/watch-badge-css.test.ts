@@ -132,3 +132,66 @@ describe('the pulse timer', () => {
     expect(page).toContain('clearInterval(pulsing);');
   });
 });
+
+/**
+ * The founder's rig pass of 2026-12-02: a paused area's border and outer glow
+ * are grey, in every state it can be in, hover included. The rule has to come
+ * after the type's and the hover's own, which have the same specificity, so
+ * it is pinned in the source (jsdom draws no cascade).
+ */
+describe('a paused area is grey', () => {
+  const rest = page.match(/\.area\.watch\.held \{([^}]*)\}/)?.[1] ?? '';
+  const hover =
+    page.match(/\.area\.watch\.held\.hovered \{([^}]*)\}/)?.[1] ?? '';
+  const grey = /rgba\((\d+), \1, \1,/;
+
+  it('greys the border and the glow', () => {
+    for (const block of [rest, hover]) {
+      expect(block.match(/border-color: ([^;]*);/)?.[1]).toMatch(grey);
+      expect(block.match(/box-shadow: ([^;]*);/)?.[1]).toMatch(grey);
+    }
+  });
+
+  it('is written after the watch type and its hover, which it must win against', () => {
+    const at = (needle: string) => page.indexOf(needle);
+    expect(at('.area.watch.held {')).toBeGreaterThan(
+      at('.area.watch.hovered {'),
+    );
+  });
+});
+
+/**
+ * The founder, 2026-12-10: the paused label is a watermark at the top centre
+ * that never leaves its area. pausedLabelText measures it in the font this
+ * rule draws, and the rule centres it, caps it to the measured room and clips
+ * it. jsdom does no layout, so the rule is pinned in the source.
+ */
+describe('the paused label is a centred watermark inside its area', () => {
+  const block = page.match(/\.paused-label \{([^}]*)\}/)?.[1] ?? '';
+
+  it('is drawn in the font and box pausedLabelText measures', () => {
+    expect(block).toMatch(/font: 600 10px\/1\.3 system-ui, sans-serif;/);
+    expect(page).toMatch(/font: '600 10px system-ui, sans-serif'/);
+    expect(block).toMatch(/top: 1px;/);
+    expect(page).toMatch(
+      /height: 13,\s*top: 1,\s*border: 1\.5,\s*ringClear: 9,?\s*\}/,
+    );
+    // The area's border, and the ring (6 px, 1 in) the sides keep clear of.
+    expect(page).toMatch(/\.area \{[^}]*border: 1\.5px solid/);
+    expect(page.match(/\.held-badge \{([^}]*)\}/)?.[1] ?? '').toMatch(
+      /left: 1px;\s*top: 1px;/,
+    );
+  });
+
+  it('is centred, clipped and has no backing', () => {
+    expect(block).toMatch(/left: 50%;/);
+    expect(block).toMatch(/transform: translateX\(-50%\);/);
+    expect(block).toMatch(/overflow: hidden;/);
+    expect(block).not.toMatch(/background/);
+    expect(block).not.toMatch(/padding/);
+    // Fainter while the hover chrome is out, never hidden.
+    expect(page).toMatch(
+      /\.paused-label\.dimmed \{\s*color: rgba\(235, 237, 240, 0\.25\);\s*\}/,
+    );
+  });
+});

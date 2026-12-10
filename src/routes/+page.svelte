@@ -74,7 +74,7 @@ import {
 } from '#lib/overlay-state';
 import { type CssRect, isDismissKey } from '#lib/regions';
 import type { Settings } from '#lib/settings-model';
-import { isLanguage, type Language, text } from '#lib/strings';
+import { fill, isLanguage, type Language, text } from '#lib/strings';
 
 // The two appearance settings (roadmap 1.14). Held as percentages, exactly as
 // they are stored and as the settings window shows them; `appearance.ts` turns
@@ -298,6 +298,72 @@ const NAME_LIMIT = 40;
 let renaming = $state<{ id: number } | null>(null);
 let renameText = $state('');
 let renameField: HTMLInputElement | undefined = $state();
+
+/**
+ * The paused label, a watermark at the top centre of the area
+ * (`.paused-label`, the founder, 2026-12-10): 10 px text at 1.3, so 13 tall,
+ * 1 down from inside the area's 1.5 px border. Its sides keep clear of the
+ * paused ring (6 px, 1 in from the top left) and 2 px beyond it, on both
+ * sides so the centred text clears it.
+ */
+const PAUSED_LABEL = {
+  font: '600 10px system-ui, sans-serif',
+  height: 13,
+  top: 1,
+  border: 1.5,
+  ringClear: 9,
+};
+
+/** The symbol a paused area too small for the word shows (U+23F8, as text). */
+const PAUSED_SYMBOL = '⏸︎';
+
+let labelMeasure: OffscreenCanvasRenderingContext2D | null | undefined;
+
+/**
+ * The width `text` is drawn at in the label's font. The page's own text
+ * metrics where there are any; without them (the test page has no canvas),
+ * an estimate of 6 px a character. The label's box is also capped and
+ * clipped (`max-width`, `overflow: hidden`), so a measure that is off cannot
+ * draw it outside the area.
+ */
+function labelWidth(text: string): number {
+  if (labelMeasure === undefined) {
+    labelMeasure =
+      typeof OffscreenCanvas === 'undefined'
+        ? null
+        : new OffscreenCanvas(1, 1).getContext('2d');
+    if (labelMeasure) labelMeasure.font = PAUSED_LABEL.font;
+  }
+  return labelMeasure
+    ? labelMeasure.measureText(text).width
+    : [...text].length * 6;
+}
+
+/**
+ * What a paused area's label says, and the room it has (the founder,
+ * 2026-12-10: "the text must never go outside of the area's bounds, when an
+ * area is too small render only the "paused" state and if this doesn't
+ * fit, either add a symbol or nothing at all"): its name and state where they
+ * fit, else the state alone, else the pause symbol, else nothing (`null`).
+ * The room is the area's inner width less the ring's clearance on each side,
+ * and its inner height.
+ */
+function pausedLabelText(
+  rect: CssRect,
+  full: string,
+  state: string,
+): { text: string; width: number } | null {
+  const inner = rect.width - 2 * PAUSED_LABEL.border;
+  const width = inner - 2 * PAUSED_LABEL.ringClear;
+  const tall =
+    rect.height - 2 * PAUSED_LABEL.border >=
+    PAUSED_LABEL.top + PAUSED_LABEL.height;
+  if (!tall || width <= 0) return null;
+  const text = [full, state, PAUSED_SYMBOL].find(
+    (text) => labelWidth(text) <= width,
+  );
+  return text === undefined ? null : { text, width };
+}
 
 function finishRenaming(cancel: boolean): void {
   if (!renaming) return;
@@ -840,6 +906,7 @@ $effect(() => {
           class:pinned={area.layer !== 'auto'}
           class:filter={area.kind === 'filter'}
           class:watch={area.kind === 'watch'}
+          class:held={area.held}
           class:with-status={area.watching || area.held}
           style="transform: translate3d({area.rect.x}px, {area.rect.y}px, 0); width: {area
             .rect.width}px; height: {area.rect.height}px"
@@ -986,7 +1053,11 @@ $effect(() => {
               ></span>
             {/key}
           {/if}
-          {#if area.layer !== 'auto'}
+          <!-- Not on a paused area, whose label takes the top row and says it
+               is paused (review of #210, round 4, on the founder's choice of
+               2026-12-10: the marks moving around the label kept landing on
+               other chrome or off the screen). -->
+          {#if area.layer !== 'auto' && !area.held}
             <span class="layer-badge">{area.layer === 'front' ? '▲' : '▼'}</span>
           {/if}
           <!-- A sticky area (roadmap 1.47) carries a small mark, so an area
@@ -994,7 +1065,7 @@ $effect(() => {
                not. Paused is said in words: the area has stopped following,
                and a mark alone would not say why it sits where it does. A
                paused area is drawn in placement only (`areaInSight`). -->
-          {#if area.sticky === 'following' || area.sticky === 'paused'}
+          {#if (area.sticky === 'following' || area.sticky === 'paused') && !area.held}
             <span
               class="sticky-badge"
               class:beside-layer={area.layer !== 'auto'}
@@ -1027,10 +1098,39 @@ $effect(() => {
               title={text(language, 'area.held')}
               ><span class="held-dot"></span></span
             >
+            <!-- A paused area says which area it is (the founder, 2026-12-02):
+                 its name, or its type when it has none, then the state, so
+                 paused areas can be told apart; a watermark at the top centre,
+                 never outside the area (the founder, 2026-12-10,
+                 `pausedLabelText`). The border and glow go grey
+                 with it (`.area.watch.held`). Drawn after the mark, so it is
+                 on the cover list for a later area's mark. While the hover
+                 chrome is out it stays, fainter (`.dimmed`, the founder,
+                 2026-12-10). -->
+            {#if renaming?.id !== area.id}
+              {@const label = pausedLabelText(
+                area.rect,
+                fill(language, 'area.paused.label', {
+                  name: area.name || area.label,
+                  state: text(language, 'area.held'),
+                }),
+                text(language, 'area.held'),
+              )}
+              {#if label}
+                <span
+                  class="paused-label"
+                  class:dimmed={area.showBar || area.showClose}
+                  style="max-width: {label.width}px"
+                  >{label.text}</span
+                >
+              {/if}
+            {/if}
           {/if}
           <!-- The name the user gave the area (the founder, 2026-11-03), at
-               its bottom left, clear of every mark along its top. -->
-          {#if area.name && renaming?.id !== area.id}
+               its bottom left, clear of every mark along its top. Not while
+               paused: the paused label carries the name, and on a small area
+               the two would overlap. -->
+          {#if area.name && !area.held && renaming?.id !== area.id}
             <span class="name-badge">{area.name}</span>
           {/if}
           {#if renaming?.id === area.id}
@@ -1419,6 +1519,45 @@ $effect(() => {
   .watch-dot {
     animation: none;
   }
+}
+
+/* A paused area (ADR-0053; the founder, 2026-12-02): the border and the outer
+   glow go a neutral grey that reads on a light and on a dark background, in
+   place of the type's colour, and a hovered one a lighter grey. After the
+   type's and the hover's own rules, which have the same specificity. */
+.area.watch.held {
+  border-color: rgba(150, 150, 150, 0.9);
+  box-shadow: 0 0 6px rgba(150, 150, 150, 0.35);
+}
+
+.area.watch.held.hovered {
+  border-color: rgba(190, 190, 190, 1);
+  box-shadow: 0 0 10px rgba(170, 170, 170, 0.5);
+}
+
+/* Its label: a watermark at the top centre, light text with a soft shadow
+   and no backing, so the area's content reads through it. Capped to the room
+   pausedLabelText measured and clipped, so it never leaves the area. */
+.paused-label {
+  position: absolute;
+  left: 50%;
+  top: 1px;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  overflow: hidden;
+  font: 600 10px/1.3 system-ui, sans-serif;
+  color: rgba(235, 237, 240, 0.5);
+  text-shadow: 0 0 2px rgba(0, 0, 0, 0.45);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* While the pointer is over the area and its hover chrome is out, the label
+   stays and goes fainter (the founder, 2026-12-10: "make the label not
+   disappear when hovering the area, maybe just make it a bit more
+   transparent"). */
+.paused-label.dimmed {
+  color: rgba(235, 237, 240, 0.25);
 }
 
 /* The depth and sticky marks sit right of the status dot when the area has
