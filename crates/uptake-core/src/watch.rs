@@ -2,9 +2,9 @@
 //! `ADR-0048`).
 //!
 //! A watch area reads its own region every few seconds and tells the user when
-//! what it shows changes, when it stops changing, when a colour the user
-//! chose appears, or, over a progress bar, when the bar is full (roadmap
-//! `1.61`). This module is the part of that
+//! what it shows changes, when it stops changing, over a progress bar when
+//! the bar is full, when a colour appears, or when it looks like a snapshot
+//! it took again (roadmap `1.61`). This module is the part of that
 //! which needs no screen: what the user asked the area to watch for
 //! ([`Watch`]), a small summary of one reading ([`Fingerprint`]), and the rule
 //! that turns a run of readings into the moments worth a notification
@@ -82,6 +82,21 @@ pub enum Watch {
     /// reading in which the colour is not there, so a colour that stays
     /// notifies once. See [`Detector`]'s colour rule.
     Colour,
+    /// Notify when the snapshot appears anywhere inside the area (roadmap
+    /// `1.61`, the founder's decisions of 2026-12-01 and 2026-12-02): the
+    /// reference is the area's own greyscale reading at a quarter of its
+    /// size, never a screenshot, taken from the first reading after the area
+    /// is set to this choice or after the user asks for a new one
+    /// ([`Tuning::snapshot`]), and it keeps its own size. Each reading is
+    /// searched for the position where the reference fits best, at the same
+    /// scale, so the area may be made larger after the snapshot and still
+    /// only look for what it captured ([`Fingerprint::holds`]). The area
+    /// notifies once when the share of cells within [`CELL_DELTA`] of the
+    /// reference reaches [`Tuning::similarity_permille`] at some position,
+    /// and again only after a reading where no position does. An area
+    /// smaller than its reference cannot match. The reference is held in
+    /// memory; keeping it in a saved layout is roadmap `1.37`'s.
+    Snapshot,
 }
 
 impl Watch {
@@ -90,7 +105,7 @@ impl Watch {
     #[must_use]
     pub const fn settle_readings(self) -> u32 {
         match self {
-            Self::Changes | Self::Colour => REARM_READINGS,
+            Self::Changes | Self::Colour | Self::Snapshot => REARM_READINGS,
             Self::Settles | Self::Fills => SETTLE_READINGS,
         }
     }
@@ -104,7 +119,7 @@ impl Watch {
     #[must_use]
     pub fn settle_time(self) -> Duration {
         match self {
-            Self::Changes | Self::Colour => REARM_TIME,
+            Self::Changes | Self::Colour | Self::Snapshot => REARM_TIME,
             _ => READING_STEP * self.settle_readings(),
         }
     }
@@ -118,6 +133,7 @@ impl Watch {
                 | (Self::Settles, Event::Settled)
                 | (Self::Fills, Event::Filled | Event::Reached(_))
                 | (Self::Colour, Event::Appeared)
+                | (Self::Snapshot, Event::Matched)
         )
     }
 }
@@ -249,6 +265,12 @@ pub struct Fingerprint {
     /// not windows. A bar is never learned from such a reading: it would keep
     /// the window's hole when the window goes (review of `#179`, round 6).
     windowed: bool,
+    /// For [`Watch::Snapshot`] only: the reading's brightness at every pixel,
+    /// so a snapshot is found at any pixel offset and not only where the
+    /// cell grid lines up ([`Self::with_pixels`]). Held in memory for the
+    /// search and dropped with the reading; never a picture that leaves the
+    /// process.
+    pixels: Option<std::sync::Arc<Pixels>>,
 }
 
 impl Fingerprint {
@@ -257,6 +279,23 @@ impl Fingerprint {
     #[must_use]
     pub const fn under_own_window(mut self, windowed: bool) -> Self {
         self.windowed = windowed;
+        self
+    }
+
+    /// This reading with its pixels kept for [`Watch::Snapshot`]'s search,
+    /// when `bitmap` is the region at full size (the GPU's averaged route
+    /// has no pixels to keep, and the search then keeps to the cell grid).
+    /// `hide` is in the bitmap's pixels, as for [`Self::of_region`].
+    #[must_use]
+    pub fn with_pixels(
+        mut self,
+        bitmap: &RgbaBitmap,
+        region: crate::geometry::Size,
+        hide: &[crate::geometry::Rect],
+    ) -> Self {
+        if bitmap.width() >= region.width && bitmap.height() >= region.height {
+            self.pixels = Some(std::sync::Arc::new(Pixels::of(bitmap, hide)));
+        }
         self
     }
 
@@ -403,6 +442,7 @@ impl Fingerprint {
             hidden: vec![false; (columns * rows) as usize],
             edge: (last(region.width, columns), last(region.height, rows)),
             windowed: false,
+            pixels: None,
         })
     }
 
@@ -532,10 +572,355 @@ impl Fingerprint {
         matched > 0 && matched * 1000 >= known * share
     }
 
+    /// How much of the region looks as it did in `reference`, for
+    /// [`Watch::Snapshot`]: the share, in thousandths of the pixels in the
+    /// cells both know, of cells whose brightness is within [`CELL_DELTA`] of
+    /// the reference's. `None` when the grids differ (the area was resized)
+    /// or no cell is known to both.
+    #[must_use]
+    pub fn alike_permille(&self, reference: &Self) -> Option<u16> {
+        if (self.columns, self.rows, self.edge)
+            != (reference.columns, reference.rows, reference.edge)
+        {
+            return None;
+        }
+        let (mut known, mut alike) = (0_u64, 0_u64);
+        for (at, ((&a, &b), (&a_hidden, &b_hidden))) in self
+            .cells
+            .iter()
+            .zip(&reference.cells)
+            .zip(self.hidden.iter().zip(&reference.hidden))
+            .enumerate()
+        {
+            if a_hidden || b_hidden {
+                continue;
+            }
+            let weight = self.weight(at);
+            known += weight;
+            if a.abs_diff(b) <= CELL_DELTA {
+                alike += weight;
+            }
+        }
+        (known > 0).then(|| u16::try_from(alike * 1000 / known).unwrap_or(1000))
+    }
+
+    /// Whether `other` shows the very same picture: the same grid, the same
+    /// brightness in every cell and the same cells unknown.
+    #[must_use]
+    pub fn same_picture(&self, other: &Self) -> bool {
+        (self.columns, self.rows, self.edge) == (other.columns, other.rows, other.edge)
+            && self.cells == other.cells
+            && self.hidden == other.hidden
+    }
+
+    /// The cells of this reading as a reference to search for, most
+    /// distinctive first (see [`Reference`]). A reading with every cell
+    /// unknown gives a reference of nothing.
+    #[must_use]
+    pub fn as_reference(&self) -> Reference {
+        if let Some(pixels) = &self.pixels {
+            return pixels.reference();
+        }
+        let mut known: Vec<(u32, u32, u8, u64)> = Vec::new();
+        for (at, (&level, &hidden)) in self.cells.iter().zip(&self.hidden).enumerate() {
+            if hidden {
+                continue;
+            }
+            let (column, row) = (at as u32 % self.columns, at as u32 / self.columns);
+            known.push((column, row, level, self.weight(at)));
+        }
+        Reference::ordered(self.columns, self.rows, known)
+    }
+
+    /// Whether `reference` is somewhere in this reading: at some position,
+    /// sliding it over the reading at the same scale (never resized), the
+    /// share of its cells whose brightness is within [`CELL_DELTA`] of the
+    /// reading's reaches `needed_permille` (the founder, 2026-12-02: *"I
+    /// want the area to notify once this reference/snapshot image appears
+    /// anywhere inside the area"*). Cells that are unknown in the reading
+    /// are left out of the share, as in [`Self::alike_permille`]. A reading
+    /// smaller than the reference in either direction cannot hold it.
+    ///
+    /// # Cost
+    ///
+    /// A position is given up the moment its misses are more than the share
+    /// allows, and the reference's most distinctive cells are tried first, so
+    /// a position that is not a match is usually left after a few dozen
+    /// cells, whatever the picture. The unmoved position is tried first,
+    /// which is where an area that did not change is found at once.
+    #[must_use]
+    pub fn holds(&self, reference: &Reference, needed_permille: u16) -> bool {
+        if let Some(pixels) = &self.pixels {
+            return pixels.holds(reference, needed_permille);
+        }
+        if reference.cells.is_empty()
+            || reference.columns > self.columns
+            || reference.rows > self.rows
+        {
+            return false;
+        }
+        let needed = u64::from(needed_permille.min(1000));
+        let allowed = reference.total * (1000 - needed);
+        let (spare_columns, spare_rows) =
+            (self.columns - reference.columns, self.rows - reference.rows);
+        let try_at = |dx: u32, dy: u32| -> bool {
+            let (mut known, mut missed) = (0_u64, 0_u64);
+            for &(column, row, level, weight) in &reference.cells {
+                let at = ((row + dy) * self.columns + column + dx) as usize;
+                if self.hidden[at] {
+                    continue;
+                }
+                known += weight;
+                if self.cells[at].abs_diff(level) > CELL_DELTA {
+                    missed += weight;
+                    if missed * 1000 > allowed {
+                        return false;
+                    }
+                }
+            }
+            known > 0 && (known - missed) * 1000 >= known * needed
+        };
+        if try_at(0, 0) {
+            return true;
+        }
+        for dy in 0..=spare_rows {
+            for dx in 0..=spare_columns {
+                if (dx, dy) != (0, 0) && try_at(dx, dy) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// How many cells across and down.
     #[must_use]
     pub const fn grid(&self) -> (u32, u32) {
         (self.columns, self.rows)
+    }
+}
+
+/// A snapshot to search for ([`Fingerprint::holds`]): the quarter-size
+/// greyscale picture a watch area already compares with, cell by cell, kept
+/// with its own size. Never a screenshot (the founder's decision of
+/// 2026-12-01). Its cells are in the order the search tries them, most
+/// distinctive first, and carry their position, brightness and weight (the
+/// pixels the cell holds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reference {
+    columns: u32,
+    rows: u32,
+    cells: Vec<(u32, u32, u8, u64)>,
+    total: u64,
+}
+
+impl Reference {
+    /// A reference of `known` cells (column, row, brightness, weight), put in
+    /// the order the search tries them: the most distinctive first.
+    fn ordered(columns: u32, rows: u32, mut known: Vec<(u32, u32, u8, u64)>) -> Self {
+        // The level most of the picture has: a picture that is mostly one
+        // flat colour is told from the rest by the cells that are not it.
+        let mut levels = [0_u64; 256];
+        for &(_, _, level, weight) in &known {
+            levels[usize::from(level)] += weight;
+        }
+        let background = levels
+            .iter()
+            .enumerate()
+            .max_by_key(|&(level, &weight)| (weight, std::cmp::Reverse(level)))
+            .map_or(0, |(level, _)| level as u8);
+        known.sort_by_key(|&(_, _, level, _)| std::cmp::Reverse(level.abs_diff(background)));
+        let total = known.iter().map(|&(_, _, _, weight)| weight).sum();
+        Self {
+            columns,
+            rows,
+            cells: known,
+            total,
+        }
+    }
+
+    /// How many cells across and down the reference is.
+    #[must_use]
+    pub const fn grid(&self) -> (u32, u32) {
+        (self.columns, self.rows)
+    }
+}
+
+/// How many of a reference's cells the first look at a position tries.
+const SAMPLE: usize = 64;
+
+/// How many sampled cells over its share a position may miss at the first
+/// look before it is given up. A true match misses its few changed cells
+/// spread over the picture, so it stays far under this.
+const SAMPLE_SLACK: u64 = 4;
+
+/// A reading's brightness at every pixel, as two summed-area tables, so the
+/// average of the [`CELL`]-pixel square at ANY pixel is four reads: a
+/// snapshot is searched for at every pixel offset, not only at the cell
+/// grid's (the founder's rig, 2026-12-02: a picture that came back moved by
+/// a few pixels was never found). The sums wrap, which is exact for the
+/// differences taken from them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Pixels {
+    width: u32,
+    height: u32,
+    /// `(width + 1) * (height + 1)` sums of brightness, row-major.
+    bright: Vec<u32>,
+    /// The same for pixels UP-TAKE's own windows lie over, when any do.
+    hidden: Option<Vec<u32>>,
+}
+
+impl Pixels {
+    fn of(bitmap: &RgbaBitmap, hide: &[crate::geometry::Rect]) -> Self {
+        let (width, height) = (bitmap.width(), bitmap.height());
+        let (w, h) = (width as usize, height as usize);
+        let stride = w + 1;
+        let mut bright = vec![0_u32; stride * (h + 1)];
+        let pixels = bitmap.pixels();
+        for y in 0..h {
+            let mut row = 0_u32;
+            for x in 0..w {
+                let at = (y * w + x) * 4;
+                if let Some(&[r, g, b, _]) = pixels.get(at..at + 4) {
+                    row = row.wrapping_add(u32::from(luma(r, g, b)));
+                }
+                bright[(y + 1) * stride + x + 1] = bright[y * stride + x + 1].wrapping_add(row);
+            }
+        }
+        let whole = crate::geometry::Rect::new(0, 0, width, height);
+        let parts: Vec<_> = hide
+            .iter()
+            .filter_map(|part| part.intersection(whole))
+            .collect();
+        let hidden = (!parts.is_empty()).then(|| {
+            let mut mask = vec![false; w * h];
+            for part in &parts {
+                let (x0, y0) = (part.origin.x.max(0) as usize, part.origin.y.max(0) as usize);
+                for y in y0..y0 + part.size.height as usize {
+                    for x in x0..x0 + part.size.width as usize {
+                        mask[y * w + x] = true;
+                    }
+                }
+            }
+            let mut sums = vec![0_u32; stride * (h + 1)];
+            for y in 0..h {
+                let mut row = 0_u32;
+                for x in 0..w {
+                    row = row.wrapping_add(u32::from(mask[y * w + x]));
+                    sums[(y + 1) * stride + x + 1] = sums[y * stride + x + 1].wrapping_add(row);
+                }
+            }
+            sums
+        });
+        Self {
+            width,
+            height,
+            bright,
+            hidden,
+        }
+    }
+
+    /// The sum over the [`CELL`] square whose top left is `x, y` in `table`.
+    #[inline]
+    fn square(&self, table: &[u32], x: u32, y: u32) -> u32 {
+        let stride = self.width as usize + 1;
+        let (x, y, c) = (x as usize, y as usize, CELL as usize);
+        table[(y + c) * stride + x + c]
+            .wrapping_sub(table[y * stride + x + c])
+            .wrapping_sub(table[(y + c) * stride + x])
+            .wrapping_add(table[y * stride + x])
+    }
+
+    /// The average brightness of the square at `x, y`.
+    #[inline]
+    fn level(&self, x: u32, y: u32) -> u8 {
+        (self.square(&self.bright, x, y) / (CELL * CELL)) as u8
+    }
+
+    #[inline]
+    fn is_hidden(&self, x: u32, y: u32) -> bool {
+        self.hidden
+            .as_ref()
+            .is_some_and(|table| self.square(table, x, y) != 0)
+    }
+
+    /// This picture as a reference: its whole [`CELL`] squares from the top
+    /// left (a part-square at the right or bottom edge is left out), each
+    /// weighing its pixels, with the squares under a window left out.
+    fn reference(&self) -> Reference {
+        let (columns, rows) = (self.width / CELL, self.height / CELL);
+        let mut known = Vec::new();
+        for row in 0..rows {
+            for column in 0..columns {
+                let (x, y) = (column * CELL, row * CELL);
+                if !self.is_hidden(x, y) {
+                    known.push((column, row, self.level(x, y), u64::from(CELL * CELL)));
+                }
+            }
+        }
+        Reference::ordered(columns, rows, known)
+    }
+
+    /// [`Fingerprint::holds`] at every pixel offset. A square of `reference`
+    /// at a pixel is compared with the reading's own square there, so a
+    /// picture that came back shifted by any number of whole pixels reads
+    /// exactly as it did.
+    fn holds(&self, reference: &Reference, needed_permille: u16) -> bool {
+        let (span_x, span_y) = (reference.columns * CELL, reference.rows * CELL);
+        if reference.cells.is_empty() || span_x > self.width || span_y > self.height {
+            return false;
+        }
+        let needed = u64::from(needed_permille.min(1000));
+        let allowed = reference.total * (1000 - needed);
+        // Every pixel offset is some 500,000 positions in a 1080p area, so a
+        // position is first tried on a sample of the reference's cells and
+        // given up when the sample misses clearly more than the share
+        // allows ([`SAMPLE_SLACK`] cells over), which is nearly every wrong
+        // position after a few cells; the rest are tried in full.
+        let step = (reference.cells.len() / SAMPLE).max(1);
+        let sample: Vec<_> = reference.cells.iter().step_by(step).copied().collect();
+        let sample_allowed = sample.len() as u64 * (1000 - needed) + SAMPLE_SLACK * 1000;
+        let promising = |dx: u32, dy: u32| -> bool {
+            let mut missed = 0_u64;
+            for &(column, row, level, _) in &sample {
+                let (x, y) = (dx + column * CELL, dy + row * CELL);
+                if !self.is_hidden(x, y) && self.level(x, y).abs_diff(level) > CELL_DELTA {
+                    missed += 1;
+                    if missed * 1000 > sample_allowed {
+                        return false;
+                    }
+                }
+            }
+            true
+        };
+        let try_at = |dx: u32, dy: u32| -> bool {
+            let (mut known, mut missed) = (0_u64, 0_u64);
+            for &(column, row, level, weight) in &reference.cells {
+                let (x, y) = (dx + column * CELL, dy + row * CELL);
+                if self.is_hidden(x, y) {
+                    continue;
+                }
+                known += weight;
+                if self.level(x, y).abs_diff(level) > CELL_DELTA {
+                    missed += weight;
+                    if missed * 1000 > allowed {
+                        return false;
+                    }
+                }
+            }
+            known > 0 && (known - missed) * 1000 >= known * needed
+        };
+        if try_at(0, 0) {
+            return true;
+        }
+        for dy in 0..=self.height - span_y {
+            for dx in 0..=self.width - span_x {
+                if (dx, dy) != (0, 0) && promising(dx, dy) && try_at(dx, dy) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 }
 
@@ -654,6 +1039,13 @@ pub struct Tuning {
     /// [`Self::colour`] to count, in thousandths of the largest possible
     /// distance (black to white), [`CLOSENESS_PERMILLE`]'s range.
     pub closeness_permille: u16,
+    /// For [`Watch::Snapshot`]: how much of the area must look as it did in
+    /// the snapshot, in thousandths, [`SIMILARITY_PERMILLE`]'s range.
+    pub similarity_permille: u16,
+    /// For [`Watch::Snapshot`]: which snapshot this is. The page counts it up
+    /// to ask for a new one, which is taken from the next reading; the
+    /// number means nothing else.
+    pub snapshot: u32,
     /// For [`Watch::Colour`]: whether [`Self::colour`] was taken with the
     /// panel's *Area's main colour* button (the founder, 2026-12-02: *"Notify
     /// at start too, unless the get closest (average) color below area mode
@@ -707,10 +1099,20 @@ impl Default for Tuning {
             marks: [0; MARKS],
             colour: COLOUR_DEFAULT,
             closeness_permille: CLOSENESS_PERMILLE_DEFAULT,
+            similarity_permille: SIMILARITY_PERMILLE_DEFAULT,
+            snapshot: 0,
             colour_from_area: false,
         }
     }
 }
+
+/// [`Tuning::similarity_permille`]'s range: 1 % to the whole area, by the
+/// slider rule, as [`CLOSENESS_PERMILLE`].
+pub const SIMILARITY_PERMILLE: (u16, u16) = (10, 1_000);
+
+/// [`Tuning::similarity_permille`]'s first value: 95 % of the area looks as
+/// it did, so a caret or a clock in a corner does not keep it from matching.
+pub const SIMILARITY_PERMILLE_DEFAULT: u16 = 950;
 
 /// [`Tuning::colour`]'s first value: a plain green, the colour a finished
 /// job most often shows. The user picks their own.
@@ -765,6 +1167,10 @@ impl Tuning {
             closeness_permille: self
                 .closeness_permille
                 .clamp(CLOSENESS_PERMILLE.0, CLOSENESS_PERMILLE.1),
+            similarity_permille: self
+                .similarity_permille
+                .clamp(SIMILARITY_PERMILLE.0, SIMILARITY_PERMILLE.1),
+            snapshot: self.snapshot,
             colour_from_area: self.colour_from_area,
         }
     }
@@ -848,6 +1254,8 @@ pub enum Event {
     Reached(u8),
     /// For [`Watch::Colour`]: the colour appeared in the region.
     Appeared,
+    /// For [`Watch::Snapshot`]: the region looks like its snapshot again.
+    Matched,
 }
 
 /// Turns a run of readings into [`Event`]s, one area's worth.
@@ -900,6 +1308,90 @@ pub struct Detector {
     /// For [`Watch::Colour`]: what it looks for, in place of the comparisons
     /// above. `None` for every other choice.
     colour: Option<ColourWatch>,
+    /// For [`Watch::Snapshot`]: its reference, in place of the comparisons
+    /// above. `None` for every other choice.
+    snapshot: Option<SnapshotWatch>,
+}
+
+/// [`Watch::Snapshot`]'s state, under the same rule as [`ColourWatch`]: it
+/// fires once when the snapshot appears anywhere inside the area, and
+/// re-arms only after a reading in which it is nowhere. The reading the
+/// reference is taken from only arms, since it holds itself.
+///
+/// The reference keeps its own size: the area may be made larger after the
+/// snapshot, and the search then covers the new bounds (the founder,
+/// 2026-12-02).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SnapshotWatch {
+    /// The snapshot: brightness only (the founder's decision: a greyscale
+    /// picture at a quarter of the area's size), `None` until taken.
+    reference: Option<Reference>,
+    similarity_permille: u16,
+    /// Which snapshot the area asked for ([`Tuning::snapshot`]).
+    taken: u32,
+    showing: Option<bool>,
+    /// The last reading searched and what the search found, so a picture
+    /// that did not change is not searched again: a still screen costs the
+    /// search nothing. Dropped when the reference or the similarity changes.
+    searched: Option<(Fingerprint, bool)>,
+}
+
+impl SnapshotWatch {
+    const fn new() -> Self {
+        Self {
+            reference: None,
+            similarity_permille: SIMILARITY_PERMILLE_DEFAULT,
+            taken: 0,
+            showing: None,
+            searched: None,
+        }
+    }
+
+    /// Whether the reference is in `reading`, from the last search when the
+    /// picture is the same.
+    fn holds(&mut self, reading: &Fingerprint) -> Option<bool> {
+        let reference = self.reference.as_ref()?;
+        if let Some((last, found)) = &self.searched
+            && last.same_picture(reading)
+        {
+            return Some(*found);
+        }
+        let found = reading.holds(reference, self.similarity_permille);
+        self.searched = Some((reading.clone(), found));
+        Some(found)
+    }
+
+    /// Takes the area's similarity and snapshot number: a new number drops
+    /// the reference, to be taken again from the next reading, and a new
+    /// similarity starts the rule again without a report.
+    fn tune(&mut self, tuning: Tuning) {
+        if self.taken != tuning.snapshot {
+            self.taken = tuning.snapshot;
+            self.reference = None;
+            self.showing = None;
+            self.searched = None;
+        }
+        if self.similarity_permille != tuning.similarity_permille {
+            self.similarity_permille = tuning.similarity_permille;
+            self.showing = None;
+            self.searched = None;
+        }
+    }
+
+    fn observe(&mut self, reading: &Fingerprint) -> Option<Event> {
+        let Some(now) = self.holds(reading) else {
+            // No reference yet: this reading is the snapshot. A reading with
+            // one of UP-TAKE's own windows over the area is not taken.
+            if !reading.windowed {
+                self.reference = Some(reading.as_reference());
+                self.showing = Some(true);
+                self.searched = None;
+            }
+            return None;
+        };
+        let was = self.showing.replace(now);
+        (was == Some(false) && now).then_some(Event::Matched)
+    }
 }
 
 /// [`Watch::Colour`]'s state. **The rule** (roadmap `1.61`'s match rules):
@@ -1044,6 +1536,7 @@ impl Detector {
             clock: Duration::ZERO,
             bar: None,
             colour: None,
+            snapshot: None,
         }
     }
 
@@ -1056,6 +1549,7 @@ impl Detector {
             every_step: watch == Watch::Changes,
             bar: (watch == Watch::Fills).then(Bar::default),
             colour: (watch == Watch::Colour).then(ColourWatch::new),
+            snapshot: (watch == Watch::Snapshot).then(SnapshotWatch::new),
             ..Self::with_settle_time(watch.settle_time())
         }
     }
@@ -1082,6 +1576,40 @@ impl Detector {
         }
         if let Some(colour) = &mut self.colour {
             colour.tune(tuning);
+        }
+        if let Some(snapshot) = &mut self.snapshot {
+            snapshot.tune(tuning);
+        }
+    }
+
+    /// For [`Watch::Snapshot`]: the snapshot this detector holds and which
+    /// one it is ([`Tuning::snapshot`]), for the host to keep: a detector is
+    /// made again whenever the overlay state changes or the area is moved or
+    /// resized, and the snapshot must outlive that (the founder's rig pass,
+    /// 2026-12-02: *\"The snapshot feature doesn't seem to work at all\"*).
+    #[must_use]
+    pub fn snapshot(&self) -> Option<(u32, &Reference)> {
+        let snapshot = self.snapshot.as_ref()?;
+        Some((snapshot.taken, snapshot.reference.as_ref()?))
+    }
+
+    /// Whether this detector looks for a snapshot and has none yet.
+    #[must_use]
+    pub fn wants_snapshot(&self) -> bool {
+        self.snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.reference.is_none())
+    }
+
+    /// Gives a detector that looks for a snapshot the one the host kept,
+    /// number `taken`. Nothing is reported for it: the first reading says
+    /// whether it is there, as a first reading does.
+    pub fn restore_snapshot(&mut self, taken: u32, reference: Reference) {
+        if let Some(snapshot) = &mut self.snapshot {
+            snapshot.taken = taken;
+            snapshot.reference = Some(reference);
+            snapshot.showing = None;
+            snapshot.searched = None;
         }
     }
 
@@ -1125,6 +1653,14 @@ impl Detector {
                 colour.closeness_permille,
                 self.share_permille,
             ));
+            return;
+        }
+        if let Some(snapshot) = &mut self.snapshot {
+            // The reference is kept: the route reads the same cells. Whether
+            // the region looks like it is read as at a first reading.
+            if let Some(found) = snapshot.holds(&reading) {
+                snapshot.showing = Some(found);
+            }
             return;
         }
         if let Some(bar) = &mut self.bar {
@@ -1238,6 +1774,9 @@ impl Detector {
         }
         if let Some(colour) = &mut self.colour {
             return colour.observe(&reading, self.share_permille);
+        }
+        if let Some(snapshot) = &mut self.snapshot {
+            return snapshot.observe(&reading);
         }
         for known in [&mut self.baseline, &mut self.still_from]
             .into_iter()
@@ -4153,11 +4692,15 @@ mod tuning_tests {
             marks: [0, 1, 99, u8::MAX],
             colour: [1, 2, 3],
             closeness_permille: u16::MAX,
+            similarity_permille: u16::MAX,
+            snapshot: 7,
             colour_from_area: true,
         }
         .clamped();
         assert_eq!(wild.colour, [1, 2, 3]);
         assert_eq!(wild.closeness_permille, super::CLOSENESS_PERMILLE.1);
+        assert_eq!(wild.similarity_permille, super::SIMILARITY_PERMILLE.1);
+        assert_eq!(wild.snapshot, 7);
         assert_eq!(wild.calm_ms, super::CALM_MS.1);
         assert_eq!(wild.gap_ms, super::GAP_MS_MAX);
         assert_eq!(wild.sample_ms, super::SAMPLE_MS_MAX);
@@ -5643,6 +6186,7 @@ mod real_bars {
                             // The trace did not record the host's word on
                             // its windows: read as none, its hidden cells kept.
                             windowed: false,
+                            pixels: None,
                         },
                     )
                 })
@@ -7521,5 +8065,498 @@ mod colour_target {
         assert!(Watch::Colour.notifies(Event::Appeared));
         assert!(!Watch::Changes.notifies(Event::Appeared));
         assert!(!Watch::Colour.notifies(Event::Changed));
+    }
+}
+
+/// The snapshot target (roadmap `1.61`, the founder's decision of
+/// 2026-12-01): the first reading is the reference, and the area notifies
+/// once when the region comes to look like it again.
+#[cfg(test)]
+mod snapshot_target {
+    use super::{CELL_DELTA, Detector, Event, Fingerprint, SIMILARITY_PERMILLE, Tuning, Watch};
+    use crate::bitmap::RgbaBitmap;
+    use crate::geometry::{Rect, Size};
+
+    /// A 64 by 32 grey picture of `level`, with the left `covered` columns
+    /// painted `patch`.
+    fn picture(level: u8, covered: u32, patch: u8) -> Fingerprint {
+        Fingerprint::of(&bitmap(level, covered, patch))
+            .unwrap_or_else(|| unreachable!("a non-empty bitmap"))
+    }
+
+    fn bitmap(level: u8, covered: u32, patch: u8) -> RgbaBitmap {
+        let mut pixels = Vec::with_capacity(64 * 32 * 4);
+        for _y in 0..32_u32 {
+            for x in 0..64_u32 {
+                let value = if x < covered { patch } else { level };
+                pixels.extend_from_slice(&[value, value, value, 255]);
+            }
+        }
+        RgbaBitmap::from_pixels(Size::new(64, 32), pixels)
+            .unwrap_or_else(|| unreachable!("a well-formed bitmap"))
+    }
+
+    fn snapshot_detector(tuning: Tuning) -> Detector {
+        let mut detector = Detector::for_watch(Watch::Snapshot);
+        detector.tune(Watch::Snapshot, tuning);
+        detector
+    }
+
+    /// The reference is taken from the first reading, which only arms; the
+    /// region changing away is not reported, and its coming back is, once.
+    #[test]
+    fn looking_like_the_snapshot_again_fires_once() {
+        let mut detector = snapshot_detector(Tuning::default());
+        assert_eq!(
+            detector.observe(picture(200, 0, 0)),
+            None,
+            "the snapshot is taken"
+        );
+        assert_eq!(
+            detector.observe(picture(200, 0, 0)),
+            None,
+            "it looks like itself"
+        );
+        assert_eq!(
+            detector.observe(picture(200, 64, 40)),
+            None,
+            "going away is not reported"
+        );
+        assert_eq!(detector.observe(picture(200, 0, 0)), Some(Event::Matched));
+        assert_eq!(
+            detector.observe(picture(200, 0, 0)),
+            None,
+            "staying notifies once"
+        );
+        assert_eq!(detector.observe(picture(200, 32, 40)), None);
+        assert_eq!(
+            detector.observe(picture(200, 0, 0)),
+            Some(Event::Matched),
+            "re-armed"
+        );
+    }
+
+    /// The similarity is the share that must look as it did: at 95 %, a
+    /// region with a sixteenth changed still matches, one with half changed
+    /// does not.
+    #[test]
+    fn the_similarity_is_the_share_that_must_look_as_it_did() {
+        let reference = picture(200, 0, 0);
+        assert_eq!(picture(200, 4, 40).alike_permille(&reference), Some(937));
+        assert_eq!(picture(200, 32, 40).alike_permille(&reference), Some(500));
+        assert_eq!(
+            picture(200 + CELL_DELTA, 0, 0).alike_permille(&reference),
+            Some(1000),
+            "within the change step counts as alike"
+        );
+        let mut detector = snapshot_detector(Tuning {
+            similarity_permille: 900,
+            ..Tuning::default()
+        });
+        assert_eq!(detector.observe(picture(200, 0, 0)), None);
+        assert_eq!(detector.observe(picture(200, 32, 40)), None);
+        assert_eq!(
+            detector.observe(picture(200, 4, 40)),
+            Some(Event::Matched),
+            "a sixteenth changed is still 90 % alike"
+        );
+    }
+
+    /// Asking for a new snapshot takes it from the next reading, without a
+    /// report; the old reference no longer counts.
+    #[test]
+    fn a_new_snapshot_is_taken_from_the_next_reading() {
+        let mut detector = snapshot_detector(Tuning::default());
+        assert_eq!(detector.observe(picture(200, 0, 0)), None);
+        detector.tune(
+            Watch::Snapshot,
+            Tuning {
+                snapshot: 1,
+                ..Tuning::default()
+            },
+        );
+        assert_eq!(
+            detector.observe(picture(60, 0, 0)),
+            None,
+            "the new snapshot"
+        );
+        assert_eq!(
+            detector.observe(picture(200, 0, 0)),
+            None,
+            "the old one no longer counts"
+        );
+        assert_eq!(detector.observe(picture(60, 0, 0)), Some(Event::Matched));
+    }
+
+    /// A flat `width` by `height` scene of `level`, with `sprite` (a picture
+    /// of its own, in the same kind of pixels) laid at (`x`, `y`) when given.
+    fn scene(
+        (width, height): (u32, u32),
+        level: u8,
+        sprite: Option<(&RgbaBitmap, u32, u32)>,
+    ) -> Fingerprint {
+        let mut pixels = [level, level, level, 255].repeat((width * height) as usize);
+        if let Some((sprite, left, top)) = sprite {
+            for row in 0..sprite.height() {
+                for column in 0..sprite.width() {
+                    let from = ((row * sprite.width() + column) * 4) as usize;
+                    let to = (((top + row) * width + left + column) * 4) as usize;
+                    pixels[to..to + 4].copy_from_slice(&sprite.pixels()[from..from + 4]);
+                }
+            }
+        }
+        let bitmap = RgbaBitmap::from_pixels(Size::new(width, height), pixels)
+            .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
+        Fingerprint::of(&bitmap).unwrap_or_else(|| unreachable!("a non-empty bitmap"))
+    }
+
+    /// A 32 by 16 picture whose eight by four cells are each their own grey.
+    fn sprite() -> RgbaBitmap {
+        let mut pixels = Vec::new();
+        for y in 0..16_u32 {
+            for x in 0..32_u32 {
+                let cell = (y / 4) * 8 + x / 4;
+                let value = 20 + u8::try_from(cell * 7).unwrap_or(0);
+                pixels.extend_from_slice(&[value, value, value, 255]);
+            }
+        }
+        RgbaBitmap::from_pixels(Size::new(32, 16), pixels)
+            .unwrap_or_else(|| unreachable!("a well-formed bitmap"))
+    }
+
+    /// His decision, 2026-12-02: the snapshot is looked for anywhere inside
+    /// the area, and the area may be made larger after it is taken. It keeps
+    /// its own size, so the search covers the new bounds and nothing else.
+    #[test]
+    fn the_snapshot_is_found_anywhere_in_a_larger_area() {
+        let sprite = sprite();
+        let mut detector = snapshot_detector(Tuning::default());
+        assert_eq!(
+            detector.observe(scene((32, 16), 0, Some((&sprite, 0, 0)))),
+            None,
+            "the snapshot is the sprite as it is taken"
+        );
+        // The area is made larger: the sprite is no longer in it.
+        assert_eq!(detector.observe(scene((128, 64), 200, None)), None);
+        assert_eq!(
+            detector.observe(scene((128, 64), 200, Some((&sprite, 40, 20)))),
+            Some(Event::Matched),
+            "it appears at another place of the larger area"
+        );
+        assert_eq!(
+            detector.observe(scene((128, 64), 200, Some((&sprite, 92, 48)))),
+            None,
+            "staying in view notifies once, even moving"
+        );
+        assert_eq!(detector.observe(scene((128, 64), 200, None)), None);
+        assert_eq!(
+            detector.observe(scene((128, 64), 90, Some((&sprite, 0, 0)))),
+            Some(Event::Matched),
+            "re-armed by a reading without it; the background does not matter"
+        );
+    }
+
+    /// A reading as the host takes it for a snapshot area: the cells and the
+    /// pixels. `variant` picks one of two pictures with the same outline.
+    fn pixel_reading((width, height): (u32, u32), at: Option<(u32, u32, bool)>) -> Fingerprint {
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let mut value = 255_u8;
+                if let Some((left, top, variant)) = at
+                    && (left..left + 40).contains(&x)
+                    && (top..top + 32).contains(&y)
+                {
+                    let (px, py) = (x - left, y - top);
+                    value = if px < 14 {
+                        10
+                    } else if py < 10 {
+                        230
+                    } else if (px as i32 - 28).pow(2) + (py as i32 - 20).pow(2) < 36 {
+                        90
+                    } else {
+                        160
+                    };
+                    if variant {
+                        value = 255 - value;
+                    }
+                }
+                pixels.extend_from_slice(&[value, value, value, 255]);
+            }
+        }
+        let bitmap = RgbaBitmap::from_pixels(Size::new(width, height), pixels)
+            .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
+        Fingerprint::of(&bitmap)
+            .unwrap_or_else(|| unreachable!("a non-empty bitmap"))
+            .with_pixels(&bitmap, Size::new(width, height), &[])
+    }
+
+    /// The founder's live check, 2026-12-02: a picture that came back moved
+    /// by (+10, +340) pixels was never found, and one moved by a multiple of
+    /// the cell size was. The search covers every pixel offset.
+    #[test]
+    fn the_snapshot_is_found_at_any_pixel_offset() {
+        for (x, y) in [
+            (0, 0),
+            (1, 0),
+            (0, 1),
+            (3, 2),
+            (5, 7),
+            (10, 85),
+            (37, 41),
+            (120, 77),
+            (159, 87),
+        ] {
+            let mut detector = snapshot_detector(Tuning::default());
+            // Taken in an area drawn round the picture.
+            assert_eq!(
+                detector.observe(pixel_reading((40, 32), Some((0, 0, false)))),
+                None
+            );
+            // The area made larger, the picture gone, and back at (x, y).
+            assert_eq!(detector.observe(pixel_reading((200, 120), None)), None);
+            assert_eq!(
+                detector.observe(pixel_reading((200, 120), Some((x, y, false)))),
+                Some(Event::Matched),
+                "back at ({x}, {y})"
+            );
+            assert_eq!(
+                detector.observe(pixel_reading((200, 120), Some((x, y, false)))),
+                None,
+                "once, at ({x}, {y})"
+            );
+            // And not another picture of the same shape, there or elsewhere.
+            let mut other = snapshot_detector(Tuning::default());
+            assert_eq!(
+                other.observe(pixel_reading((40, 32), Some((0, 0, false)))),
+                None
+            );
+            assert_eq!(other.observe(pixel_reading((200, 120), None)), None);
+            assert_eq!(
+                other.observe(pixel_reading((200, 120), Some((x, y, true)))),
+                None,
+                "a different picture at ({x}, {y})"
+            );
+        }
+    }
+
+    /// A different picture of the same size is not the snapshot, and a
+    /// sprite only partly in view is not either at the default similarity.
+    #[test]
+    fn something_else_in_the_area_is_not_the_snapshot() {
+        let sprite = sprite();
+        let mut detector = snapshot_detector(Tuning::default());
+        assert_eq!(
+            detector.observe(scene((32, 16), 0, Some((&sprite, 0, 0)))),
+            None
+        );
+        assert_eq!(detector.observe(scene((128, 64), 90, None)), None);
+        let flipped = {
+            let mut pixels = Vec::new();
+            for pixel in sprite.pixels().chunks_exact(4).rev() {
+                pixels.extend_from_slice(pixel);
+            }
+            RgbaBitmap::from_pixels(Size::new(32, 16), pixels)
+                .unwrap_or_else(|| unreachable!("a well-formed bitmap"))
+        };
+        assert_eq!(
+            detector.observe(scene((128, 64), 200, Some((&flipped, 36, 24)))),
+            None
+        );
+    }
+
+    /// An area smaller than its reference cannot match, however it is
+    /// smaller, and does not fail; made big enough again, it finds it.
+    #[test]
+    fn an_area_smaller_than_the_snapshot_cannot_match() {
+        let sprite = sprite();
+        let mut detector = snapshot_detector(Tuning::default());
+        assert_eq!(
+            detector.observe(scene((32, 16), 0, Some((&sprite, 0, 0)))),
+            None
+        );
+        assert_eq!(detector.observe(scene((16, 16), 20, None)), None);
+        assert_eq!(detector.observe(scene((64, 8), 20, None)), None);
+        assert_eq!(detector.observe(scene((4, 4), 20, None)), None);
+        assert_eq!(
+            detector.observe(scene((64, 32), 90, Some((&sprite, 8, 8)))),
+            Some(Event::Matched)
+        );
+    }
+
+    /// One reading of a monitor-sized area costs little (his rule: reading
+    /// well first, and no more CPU than it needs). Three snapshots of the
+    /// kinds that cost most: a busy picture, a mostly flat one with a small
+    /// mark, and a flat one, each searched for in a full-HD area at quarter
+    /// scale (480 by 270 cells) where it is NOT, which is the search that
+    /// has to look everywhere. Run `cargo test --release -p uptake-core
+    /// snapshot_search_cost -- --nocapture` for the numbers.
+    #[test]
+    #[allow(clippy::print_stderr)]
+    fn snapshot_search_cost() {
+        fn noise(seed: u32) -> impl FnMut() -> u8 {
+            let mut state = seed;
+            move || {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            }
+        }
+        // The reading as the host makes it for a snapshot area: cells and
+        // pixels. The pixel tables are built once per reading, so what that
+        // costs is printed too.
+        let with_pixels = |bitmap: &RgbaBitmap| {
+            let size = Size::new(bitmap.width(), bitmap.height());
+            let start = std::time::Instant::now();
+            let print = Fingerprint::of(bitmap)
+                .unwrap_or_else(|| unreachable!("a non-empty bitmap"))
+                .with_pixels(bitmap, size, &[]);
+            eprintln!(
+                "snapshot reading {size:?} with pixels: {:?}",
+                start.elapsed()
+            );
+            print
+        };
+        // 1920 by 1080 pixels is 480 by 270 cells.
+        let area = |level: u8, mark: Option<(u32, u32)>, busy: bool| {
+            let mut next = noise(7);
+            let mut pixels = Vec::with_capacity(1920 * 1080 * 4);
+            for y in 0..1080_u32 {
+                for x in 0..1920_u32 {
+                    let marked = mark.is_some_and(|(left, top)| {
+                        (left..left + 400).contains(&x) && (top..top + 300).contains(&y)
+                    });
+                    let value = if busy {
+                        next()
+                    } else if marked {
+                        30
+                    } else {
+                        level
+                    };
+                    pixels.extend_from_slice(&[value, value, value, 255]);
+                }
+            }
+            let bitmap = RgbaBitmap::from_pixels(Size::new(1920, 1080), pixels)
+                .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
+            with_pixels(&bitmap)
+        };
+        let timed = |what: &str, reference: &Fingerprint, reading: &Fingerprint| {
+            let reference = reference.as_reference();
+            let start = std::time::Instant::now();
+            let found = reading.holds(&reference, 950);
+            let took = start.elapsed();
+            eprintln!(
+                "snapshot search, {what}: {took:?} for a {:?} reference in {:?} cells, found {found}",
+                reference.grid(),
+                reading.grid()
+            );
+            (found, took)
+        };
+        let limit = std::time::Duration::from_secs(if cfg!(debug_assertions) { 20 } else { 1 });
+        // Half the area's size, busy: another busy picture is nowhere.
+        let busy = area(0, None, true);
+        let half_busy = {
+            // The top-left 960 by 540 pixels of a busy area, as its own area.
+            let mut next = noise(7);
+            let mut pixels = Vec::new();
+            for _ in 0..960 * 540_u32 {
+                let value = next();
+                pixels.extend_from_slice(&[value, value, value, 255]);
+            }
+            let bitmap = RgbaBitmap::from_pixels(Size::new(960, 540), pixels)
+                .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
+            with_pixels(&bitmap)
+        };
+        let other_busy = {
+            let mut next = noise(99);
+            let mut pixels = Vec::new();
+            for _ in 0..1920 * 1080_u32 {
+                let value = next();
+                pixels.extend_from_slice(&[value, value, value, 255]);
+            }
+            let bitmap = RgbaBitmap::from_pixels(Size::new(1920, 1080), pixels)
+                .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
+            with_pixels(&bitmap)
+        };
+        let (found, took) = timed("busy, half the area", &half_busy, &other_busy);
+        assert!(!found && took < limit);
+        // A flat 960 by 540 snapshot with a 400 by 300 pixel mark, in an area
+        // that is flat too but without the mark: nowhere, though most of the
+        // snapshot is flat everywhere.
+        let flat_marked = {
+            let mut pixels = Vec::new();
+            for y in 0..540_u32 {
+                for x in 0..960_u32 {
+                    let value = if (100..500).contains(&x) && (100..400).contains(&y) {
+                        30
+                    } else {
+                        200
+                    };
+                    pixels.extend_from_slice(&[value, value, value, 255]);
+                }
+            }
+            let bitmap = RgbaBitmap::from_pixels(Size::new(960, 540), pixels)
+                .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
+            with_pixels(&bitmap)
+        };
+        let flat = area(200, None, false);
+        let (found, took) = timed("flat with a mark, half the area", &flat_marked, &flat);
+        assert!(!found && took < limit);
+        // And where it is: found, wherever the mark sits.
+        let there = area(200, Some((800, 400)), false);
+        let (found, took) = timed("flat with a mark, mark present", &flat_marked, &there);
+        assert!(found && took < limit);
+        // A small busy snapshot (a 160 by 120 pixel icon) in a busy area.
+        let small = {
+            let mut next = noise(5);
+            let mut pixels = Vec::new();
+            for _ in 0..160 * 120_u32 {
+                let value = next();
+                pixels.extend_from_slice(&[value, value, value, 255]);
+            }
+            let bitmap = RgbaBitmap::from_pixels(Size::new(160, 120), pixels)
+                .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
+            with_pixels(&bitmap)
+        };
+        let (found, took) = timed("busy icon, 160x120 px", &small, &busy);
+        assert!(!found && took < limit);
+    }
+
+    /// A reading with one of UP-TAKE's own windows over the area is never
+    /// taken as the snapshot; the next clear one is.
+    #[test]
+    fn a_reading_under_an_own_window_is_not_the_snapshot() {
+        let mut detector = snapshot_detector(Tuning::default());
+        let carded = Fingerprint::of_hiding(&bitmap(30, 0, 0), &[Rect::new(0, 0, 8, 8)])
+            .unwrap_or_else(|| unreachable!("a non-empty bitmap"))
+            .under_own_window(true);
+        assert_eq!(detector.observe(carded), None);
+        assert_eq!(
+            detector.observe(picture(200, 0, 0)),
+            None,
+            "this one is taken"
+        );
+        assert_eq!(detector.observe(picture(30, 0, 0)), None);
+        assert_eq!(detector.observe(picture(200, 0, 0)), Some(Event::Matched));
+    }
+
+    /// The similarity is kept in its range, and only this mode notifies of a
+    /// match.
+    #[test]
+    fn similarity_is_clamped_and_only_this_mode_notifies_of_a_match() {
+        let low = Tuning {
+            similarity_permille: 0,
+            ..Tuning::default()
+        }
+        .clamped();
+        assert_eq!(low.similarity_permille, SIMILARITY_PERMILLE.0);
+        let high = Tuning {
+            similarity_permille: u16::MAX,
+            ..Tuning::default()
+        }
+        .clamped();
+        assert_eq!(high.similarity_permille, SIMILARITY_PERMILLE.1);
+        assert!(Watch::Snapshot.notifies(Event::Matched));
+        assert!(!Watch::Colour.notifies(Event::Matched));
+        assert!(!Watch::Snapshot.notifies(Event::Changed));
     }
 }

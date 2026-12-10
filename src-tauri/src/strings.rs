@@ -118,6 +118,9 @@ texts! {
     MenuWatchFills => "menu.watch.fills",
     /// That list: notify when a colour appears (roadmap `1.61`).
     MenuWatchColour => "menu.watch.colour",
+    /// That list: notify when the area looks like its snapshot (roadmap
+    /// `1.61`).
+    MenuWatchSnapshot => "menu.watch.snapshot",
     /// Area menu: name the area.
     MenuRename => "menu.rename",
     /// Area menu: open the area's settings panel (roadmap `1.60`).
@@ -140,6 +143,9 @@ texts! {
     NoticeSampleName => "notice.sample.name",
     /// The same card's second part, in the place of an area type.
     NoticeSampleBody => "notice.sample.body",
+    /// A card's event: the area looks like its snapshot again (roadmap
+    /// `1.61`).
+    NoticeMatched => "notice.event.matched",
     /// Area menu: pause the area's ongoing work (`ADR-0053`). Only on a type
     /// that keeps working.
     MenuPause => "menu.pause",

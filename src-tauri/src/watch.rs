@@ -933,6 +933,14 @@ struct Memory {
     /// target takes it up, so a colour still showing does not notify again
     /// (review of `#194`, round 7).
     colours: HashMap<AreaId, (Target, ColourMemory)>,
+    /// Each snapshot area's snapshot and which one it is
+    /// (`Tuning::snapshot`), kept apart from the watchers: they start again
+    /// whenever the overlay state changes or the area is moved or resized,
+    /// and a snapshot that went with them was taken again from whatever the
+    /// area showed next, so the picture the user took was never looked for
+    /// (the founder's rig pass, 2026-12-02). Held in memory only, as decided
+    /// 2026-12-01.
+    snapshots: HashMap<AreaId, (u32, uptake_core::watch::Reference)>,
 }
 
 /// Keeps what `watcher`'s colour detector knows, if it has one.
@@ -999,6 +1007,7 @@ fn run(app: &AppHandle) {
 fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
     let watchers = &mut memory.watchers;
     let colours = &mut memory.colours;
+    let snapshots = &mut memory.snapshots;
     let (targets, switched_on) = host.look();
     // What UP-TAKE draws over the screen, and whether a reading sees it
     // and leaves it out: a change of either changes every reading
@@ -1039,6 +1048,11 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
     let mut soon: Option<Duration> = None;
     watchers.retain(|id, _| Some(*id) != moving && targets.iter().any(|target| target.id == *id));
     colours.retain(|id, _| targets.iter().any(|target| target.id == *id));
+    snapshots.retain(|id, _| {
+        targets
+            .iter()
+            .any(|target| target.id == *id && target.watch == Watch::Snapshot)
+    });
     for target in targets {
         // Asked again right before each capture, not only once a pass: a
         // pass reads its areas one after another, each capture taking up
@@ -1136,7 +1150,8 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
             continue;
         }
         watcher.read_at = Some(at);
-        let reading = match host.capture(target.bounds, state.1) {
+        let reading = match host.capture(target.bounds, state.1 || target.watch == Watch::Snapshot)
+        {
             Ok(None) => {
                 // No frame held yet for a monitor it covers: try again soon.
                 soon = Some(FRESH_WAIT);
@@ -1167,7 +1182,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                 // `1.61`). Every other choice compares it black, as before.
                 // The colour mode likewise: a black border would read as a
                 // black colour appearing.
-                if matches!(target.watch, Watch::Fills | Watch::Colour) {
+                if matches!(target.watch, Watch::Fills | Watch::Colour | Watch::Snapshot) {
                     hidden.extend(own);
                 } else {
                     leave_out(&mut captured.bitmap, &own);
@@ -1189,6 +1204,14 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                             let print = print.under_own_window(windowed);
                             if target.watch == Watch::Colour {
                                 print
+                            } else if target.watch == Watch::Snapshot {
+                                // Searched at every pixel offset, not only
+                                // at the cell grid's.
+                                print.without_colour().with_pixels(
+                                    &captured.bitmap,
+                                    captured.rect.size,
+                                    &hidden,
+                                )
                             } else {
                                 print.without_colour()
                             }
@@ -1215,8 +1238,20 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
         // The area's tolerance (roadmap `1.61`) and, for *Notify when it
         // stops changing*, its calm, as they are now: the panel may have
         // moved them since the last reading.
+        if watcher.detector.wants_snapshot()
+            && let Some((number, kept)) = snapshots.get(&target.id)
+            && *number == target.tuning.snapshot
+        {
+            watcher.detector.restore_snapshot(*number, kept.clone());
+        }
         watcher.detector.tune(target.watch, target.tuning);
-        if let Some(event) = reading.and_then(|reading| watcher.detector.observe_at(reading, at))
+        let event = reading.and_then(|reading| watcher.detector.observe_at(reading, at));
+        if let Some((number, taken)) = watcher.detector.snapshot()
+            && snapshots.get(&target.id).map(|(kept, _)| *kept) != Some(number)
+        {
+            snapshots.insert(target.id, (number, taken.clone()));
+        }
+        if let Some(event) = event
             && target.watch.notifies(event)
             && watcher.gate.admit(target.tuning, at).notifies
         {
@@ -1309,6 +1344,7 @@ fn card_moment(event: Event) -> (String, String) {
             crate::strings::fill(Text::NoticeReached, &[("n", &percent.to_string())]),
         ),
         Event::Appeared => ("appeared".into(), text(Text::NoticeAppeared).into()),
+        Event::Matched => ("matched".into(), text(Text::NoticeMatched).into()),
     }
 }
 
@@ -1590,6 +1626,82 @@ mod tests {
             for _ in 0..passes {
                 let _ = pass(fake, memory);
             }
+        }
+
+        /// The founder's rig pass of 2026-12-02: *"The snapshot feature doesn't
+        /// seem to work at all."* The reference lived in the area's watcher,
+        /// and the loop drops every watcher whenever the overlay state or the
+        /// recordings setting changes (and on a resize), so the next reading
+        /// became the new "snapshot": whatever the area showed then. Taken
+        /// with the mark on screen, then the overlay changing state, the
+        /// mark's return was never a match. Through the loop, so it is the
+        /// loop's memory that is under test.
+        #[test]
+        fn a_snapshot_survives_the_watchers_starting_again() {
+            let bounds = Rect::new(100, 100, 300, 200);
+            let mut list = targets_for(&[bounds], Watch::Snapshot);
+            list[0].tuning.snapshot = 1;
+            let mut fake = Fake::new(list);
+            let mark = Rect::new(150, 130, 90, 60);
+            fake.patch = Some((mark, 40));
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "{:?}", fake.notified);
+            // The overlay changes state: every watcher starts again.
+            fake.state = (OverlayState::Living, true);
+            fake.patch = None;
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "{:?}", fake.notified);
+            fake.patch = Some((mark, 40));
+            run(&mut fake, &mut memory, 3);
+            assert_eq!(fake.notified, vec![Event::Matched]);
+        }
+
+        /// The founder's live check of 2026-12-02 (`104129e`): with UP-TAKE in
+        /// captures its own border and mark are left out of every reading,
+        /// and the snapshot must still be found at the original spot and at
+        /// other pixel offsets of the larger area.
+        #[test]
+        fn a_snapshot_is_found_with_the_overlay_in_captures() {
+            for (dx, dy) in [(0, 0), (10, 320), (60, 133)] {
+                let bounds = Rect::new(100, 100, 168, 168);
+                let mut list = targets_for(&[bounds], Watch::Snapshot);
+                list[0].tuning.snapshot = 1;
+                let mut fake = Fake::new(list);
+                fake.state = (OverlayState::Living, true);
+                let mark = Rect::new(104, 104, 160, 160);
+                fake.patch = Some((mark, 40));
+                let mut memory = Memory::default();
+                run(&mut fake, &mut memory, 4);
+                fake.targets[0].bounds = Rect::new(100, 100, 250, 520);
+                fake.patch = None;
+                run(&mut fake, &mut memory, 4);
+                assert!(fake.notified.is_empty(), "{:?}", fake.notified);
+                let back = Rect::new(104 + dx, 104 + dy, 160, 160);
+                fake.patch = Some((back, 40));
+                run(&mut fake, &mut memory, 3);
+                assert_eq!(fake.notified, vec![Event::Matched], "back at +{dx},+{dy}");
+            }
+        }
+
+        /// The same through a resize: the area made larger keeps its snapshot
+        /// (his decision, 2026-12-02), which is then found at another offset.
+        #[test]
+        fn a_snapshot_survives_the_area_being_made_larger() {
+            let bounds = Rect::new(100, 100, 300, 200);
+            let mut list = targets_for(&[bounds], Watch::Snapshot);
+            list[0].tuning.snapshot = 1;
+            let mut fake = Fake::new(list);
+            fake.patch = Some((Rect::new(150, 130, 90, 60), 40));
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            fake.targets[0].bounds = Rect::new(100, 100, 600, 400);
+            fake.patch = None;
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "{:?}", fake.notified);
+            fake.patch = Some((Rect::new(400, 300, 90, 60), 40));
+            run(&mut fake, &mut memory, 3);
+            assert_eq!(fake.notified, vec![Event::Matched]);
         }
 
         /// Review of `#160`, round 1 (`I-480`): with *Show UP-TAKE in screen
@@ -2598,6 +2710,14 @@ mod tests {
                 colour_from_area: true,
                 ..Tuning::default()
             };
+            let snapshot = Tuning {
+                similarity_permille: 800,
+                snapshot: 3,
+                ..Tuning::default()
+            };
+            let json = serde_json::to_string(&(Watch::Snapshot, snapshot)).unwrap_or_default();
+            let back: Result<(Watch, Tuning), _> = serde_json::from_str(&json);
+            assert_eq!(back.ok(), Some((Watch::Snapshot, snapshot)));
             let json = serde_json::to_string(&(Watch::Colour, colour)).unwrap_or_default();
             assert!(json.contains(r#""colour""#), "{json}");
             let back: Result<(Watch, Tuning), _> = serde_json::from_str(&json);
