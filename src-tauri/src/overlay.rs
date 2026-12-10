@@ -2953,9 +2953,16 @@ pub fn overlay_report_scale(app: AppHandle, dpr: f64) {
 /// ([`crate::watch::emit_redraw`]). See [`crate::watch::confirm`].
 ///
 /// An unknown state name confirms nothing, which stops the reading rather
-/// than guessing.
+/// than guessing. `scale` is the page's `devicePixelRatio` as it drew
+/// (`ADR-0011`: only the page knows it); the host grows the hover chrome's
+/// CSS-pixel shadows by it (review of `#200`, round 5).
 #[tauri::command]
-pub fn overlay_confirm_marks(state: String, marks: Vec<ConfirmedMark>, generation: u64) {
+pub fn overlay_confirm_marks(
+    state: String,
+    marks: Vec<ConfirmedMark>,
+    generation: u64,
+    scale: f64,
+) {
     let state = match state.as_str() {
         "placement" => OverlayState::Placement,
         "living" => OverlayState::Living,
@@ -2979,6 +2986,7 @@ pub fn overlay_confirm_marks(state: String, marks: Vec<ConfirmedMark>, generatio
             })
             .collect(),
         generation,
+        scale,
     );
 }
 
