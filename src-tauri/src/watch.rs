@@ -1073,6 +1073,12 @@ struct Memory {
     watchers: HashMap<AreaId, Watcher>,
     /// The overlay state and the setting at the last pass.
     last_state: Option<(OverlayState, bool)>,
+    /// The page's scale at the last pass, as its bits: what is left out of a
+    /// reading grows with it ([`hover_chrome`]).
+    last_scale: Option<u64>,
+    /// The monitors at the last pass: they place a small area's hover chrome
+    /// ([`uptake_core::interaction::close_control`]).
+    last_monitors: Option<Vec<Rect>>,
     /// What each colour watcher let go for a reason that is not the screen
     /// knew, with the target it was made for: the next watcher for the same
     /// target takes it up, so a colour still showing does not notify again
@@ -1153,6 +1159,21 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
     if memory.last_state != Some(state) {
         clear_keeping_colours(watchers, colours);
         memory.last_state = Some(state);
+    }
+    // The page's scale too: the hover chrome left out of a reading grows
+    // with it, so the same screen reads differently and would be reported
+    // as a change (review of `#209`, round 2).
+    // And the monitors, which place a small area's chrome. Every input of
+    // what a reading leaves out ([`left_out`]): the area's bounds and choice
+    // (a new target), the picture taken (its size, in the detector), the
+    // setting (the state above), the scale and the monitors.
+    let scale = host.page_scale();
+    let screens = host.monitors();
+    if memory.last_scale != Some(scale.to_bits()) || memory.last_monitors.as_ref() != Some(&screens)
+    {
+        clear_keeping_colours(watchers, colours);
+        memory.last_scale = Some(scale.to_bits());
+        memory.last_monitors = Some(screens);
     }
     match next(
         switched_on,
@@ -1289,13 +1310,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
             }
             Ok(Some(mut captured)) => {
                 watcher.failing = false;
-                let own = left_out(
-                    target.bounds,
-                    captured.rect,
-                    state.1,
-                    &monitors,
-                    host.page_scale(),
-                );
+                let own = left_out(target.bounds, captured.rect, state.1, &monitors, scale);
                 // Only while UP-TAKE is in captures: with the setting off a
                 // card is not in the picture and what is under it is read as
                 // it is, so a change there is reported at once (review of
@@ -1983,6 +1998,48 @@ mod tests {
             fake.level = 20;
             run(&mut fake, &mut memory, 4);
             assert_eq!(fake.notified, vec![Event::Appeared]);
+        }
+
+        /// Review of `#209`, round 2: the page's scale changing changes what
+        /// a reading leaves out, which is not a change of the screen. A real
+        /// change after it still is.
+        #[test]
+        fn a_change_of_the_pages_scale_is_no_change_of_the_screen() {
+            let mut fake = Fake::new(targets(&[Rect::new(100, 100, 600, 400)]));
+            fake.state = (OverlayState::Living, true);
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            fake.scale = 2.0;
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "the scale alone");
+            fake.level = 20;
+            run(&mut fake, &mut memory, 1);
+            assert_eq!(fake.notified, vec![Event::Changed]);
+        }
+
+        /// The monitors changing moves a small area's close control (here
+        /// from its left, off the old monitor's edge, to its right), which
+        /// is no change of the screen either.
+        #[test]
+        fn a_change_of_the_monitors_is_no_change_of_the_screen() {
+            let bounds = Rect::new(1876, 100, 40, 30);
+            let narrow = [Rect::new(0, 0, 1920, 1080)];
+            let wide = [Rect::new(0, 0, 2560, 1440)];
+            assert_ne!(
+                uptake_core::interaction::close_control(bounds, &narrow),
+                uptake_core::interaction::close_control(bounds, &wide),
+                "vacuous unless the control moves"
+            );
+            let mut fake = Fake::new(targets(&[bounds]));
+            fake.state = (OverlayState::Living, true);
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            fake.monitor = wide[0];
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "the monitors alone");
+            fake.level = 20;
+            run(&mut fake, &mut memory, 1);
+            assert_eq!(fake.notified, vec![Event::Changed]);
         }
 
         /// Review of `#160`, round 3: with the setting off (the default) the
