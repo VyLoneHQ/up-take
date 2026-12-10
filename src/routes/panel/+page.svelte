@@ -4,10 +4,12 @@ import { listen } from '@tauri-apps/api/event';
 import { onMount, tick } from 'svelte';
 import {
   CALM_RANGE,
+  CLOSENESS_RANGE,
   DEPTHS,
   DIRECTIONS,
   FRAME_MS,
   fraction,
+  fromHex,
   fromPosition,
   GAPS_MS,
   isPanelView,
@@ -28,6 +30,7 @@ import {
   type SliderRange,
   shownMarks,
   stepOf,
+  toHex,
   toPosition,
   track,
   WATCHES,
@@ -144,9 +147,16 @@ function duration(ms: number): string {
   return fill(language, 'panel.watch.ms', { n: number(ms) });
 }
 
-/** A tolerance step as the panel says it: any change, or a share. */
+/** A tolerance step as the panel says it: any change (any amount of the
+ * colour, for "colour"), or a share. */
 function share(permille: number): string {
-  if (permille === 0) return text(language, 'panel.watch.share.any');
+  if (permille === 0)
+    return text(
+      language,
+      view?.watch === 'colour'
+        ? 'panel.watch.share.colour.any'
+        : 'panel.watch.share.any',
+    );
   return fill(language, 'panel.watch.share.percent', {
     n: number(permille / 10),
   });
@@ -178,6 +188,7 @@ const watchLabel: Record<PanelWatch, TextKey> = {
   changes: 'menu.watch.changes',
   settles: 'menu.watch.settles',
   fills: 'menu.watch.fills',
+  colour: 'menu.watch.colour',
 };
 
 const directionLabel: Record<PanelDirection, TextKey> = {
@@ -371,7 +382,7 @@ onMount(() => {
     {#if view.watch}
       <div class="field">
         <span class="label">{text(language, 'menu.watch')}</span>
-        <div class="choice" role="radiogroup">
+        <div class="choice wrap" role="radiogroup">
           {#each WATCHES as watch}
             <button
               type="button"
@@ -470,10 +481,73 @@ onMount(() => {
           </label>
         {/each}
       {/if}
+      {#if view.watch === 'colour'}
+        {@const k = slider(CLOSENESS_RANGE, tuning.closeness_permille)}
+        <label class="field">
+          <span class="label">{text(language, 'panel.watch.colour')}</span>
+          <input
+            type="color"
+            class="colour"
+            value={toHex(tuning.colour)}
+            oninput={(event) => {
+              const colour = fromHex(event.currentTarget.value);
+              if (colour) setTuning({ colour, colour_from_area: false });
+            }}
+            onchange={done}
+          />
+        </label>
+        <div class="choice wrap">
+          <button
+            type="button"
+            onclick={() => set('panel_pick_colour', {})}
+            >{text(language, 'panel.watch.colour.pick')}</button
+          >
+          <button
+            type="button"
+            onclick={() => set('panel_area_main_colour', {})}
+            >{text(language, 'panel.watch.colour.average')}</button
+          >
+        </div>
+        <label class="field">
+          <span class="label"
+            >{text(language, 'panel.watch.closeness')}
+            <span class="value"
+              >{fill(language, 'panel.watch.closeness.percent', {
+                n: number(tuning.closeness_permille / 10),
+              })}</span
+            ></span
+          >
+          <input
+            type="range"
+            min={k.min}
+            max={k.max}
+            step={k.step}
+            value={k.value}
+            style:--at={k.at}
+            onpointerdown={followCtrl}
+            onpointermove={followCtrl}
+            onkeydown={followCtrl}
+            onkeyup={followCtrl}
+            oninput={(event) =>
+              setTuning({
+                closeness_permille: fromPosition(
+                  CLOSENESS_RANGE,
+                  Number(event.currentTarget.value),
+                ),
+              })}
+            onchange={done}
+          />
+        </label>
+      {/if}
       {#if view.watch !== 'fills'}
       <label class="field">
         <span class="label"
-          >{text(language, 'panel.watch.share')}
+          >{text(
+            language,
+            view.watch === 'colour'
+              ? 'panel.watch.share.colour'
+              : 'panel.watch.share',
+          )}
           <span class="value">{share(tuning.share_permille)}</span></span
         >
         <input
@@ -851,6 +925,18 @@ input:focus {
 .hold.held {
   border-color: rgba(var(--tone), 0.6);
   color: rgba(var(--tone), 1);
+}
+
+/* The colour a "colour" watch looks for (roadmap 1.61): the system's own
+   picker, framed as the panel's buttons are. */
+input.colour {
+  width: 100%;
+  height: 28px;
+  padding: 2px;
+  border: 1px solid rgba(235, 238, 240, 0.16);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  cursor: pointer;
 }
 
 /* The menu's other rows (second slice), as in the mock he approved on

@@ -171,7 +171,8 @@ Six of eight area types are built.
   reading (a still grey ring while it is paused). You choose how much of the area has
   to change before it counts, from any change to the whole area. What it reads stays on your computer:
   to compare, it keeps a small greyscale copy of its latest readings in memory, one shade for every
-  4 by 4 pixels, and nothing else.
+  4 by 4 pixels, and nothing else. An area that looks for a colour keeps one colour for every 4 by 4
+  pixels instead, in memory only.
   NOTES FOR RELEASE, not part of the draft. (1) Since roadmap 1.61 a reading is the area's greyscale
   picture at a quarter of its size (4 px cells, crates/uptake-core/src/watch.rs CELL), so the old
   "coarse summaries, a grid of brightness averages" was no longer true and was replaced; the new

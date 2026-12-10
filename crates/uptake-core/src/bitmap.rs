@@ -92,6 +92,58 @@ impl RgbaBitmap {
         &mut self.pixels
     }
 
+    /// The colour at pixel (`x`, `y`): red, green and blue. `None` outside
+    /// the bitmap.
+    #[must_use]
+    pub fn colour_at(&self, x: u32, y: u32) -> Option<[u8; 3]> {
+        if x >= self.width() || y >= self.height() {
+            return None;
+        }
+        let start = (y as usize * self.width() as usize + x as usize) * BYTES_PER_PIXEL;
+        let pixel = self.pixels.get(start..start + 3)?;
+        Some([pixel[0], pixel[1], pixel[2]])
+    }
+
+    /// The colour the most pixels have: the most common **exact** red, green
+    /// and blue value, alpha ignored (a capture is opaque). Not an average:
+    /// the founder, 2026-12-02, *"should take the exact color that is 'most
+    /// common' of which the area holds most of and not an average of all the
+    /// colors it contains"*. Of two colours with the same count the lower
+    /// value wins, so the answer does not depend on hash order. `None` for a
+    /// bitmap with no pixels.
+    #[must_use]
+    pub fn main_colour(&self) -> Option<[u8; 3]> {
+        self.main_colour_outside(&[])
+    }
+
+    /// [`Self::main_colour`] over the pixels outside `skip` (in this bitmap's
+    /// own pixels): what UP-TAKE's own windows lie over is not the screen's
+    /// colour (review of `#194`, finding 1).
+    #[must_use]
+    pub fn main_colour_outside(&self, skip: &[crate::geometry::Rect]) -> Option<[u8; 3]> {
+        let mut counts: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        let width = self.width() as usize;
+        for (at, pixel) in self.pixels.chunks_exact(BYTES_PER_PIXEL).enumerate() {
+            let (x, y) = ((at % width.max(1)) as i64, (at / width.max(1)) as i64);
+            if skip.iter().any(|part| {
+                (i64::from(part.origin.x)..i64::from(part.origin.x) + i64::from(part.size.width))
+                    .contains(&x)
+                    && (i64::from(part.origin.y)
+                        ..i64::from(part.origin.y) + i64::from(part.size.height))
+                        .contains(&y)
+            }) {
+                continue;
+            }
+            let key = u32::from(pixel[0]) << 16 | u32::from(pixel[1]) << 8 | u32::from(pixel[2]);
+            *counts.entry(key).or_insert(0) += 1;
+        }
+        let (key, _) = counts
+            .into_iter()
+            .max_by_key(|&(key, count)| (count, std::cmp::Reverse(key)))?;
+        let [_, red, green, blue] = key.to_be_bytes();
+        Some([red, green, blue])
+    }
+
     /// Consumes the bitmap, returning its pixel bytes.
     #[must_use]
     pub fn into_pixels(self) -> Vec<u8> {
@@ -194,6 +246,76 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn colour_at_and_main_colour_read_the_pixels() {
+        use crate::geometry::Size;
+        let bitmap =
+            RgbaBitmap::from_pixels(Size::new(2, 1), vec![255, 0, 0, 255, 0, 0, 255, 255]).unwrap();
+        assert_eq!(bitmap.colour_at(0, 0), Some([255, 0, 0]));
+        assert_eq!(bitmap.colour_at(1, 0), Some([0, 0, 255]));
+        assert_eq!(bitmap.colour_at(2, 0), None);
+        assert_eq!(bitmap.colour_at(0, 1), None);
+        // A tie goes to the lower value, whichever order the pixels come in.
+        assert_eq!(bitmap.main_colour(), Some([0, 0, 255]));
+    }
+
+    /// Most pixels win, not the mean: a large page of one colour with a few
+    /// bright pixels is the page's colour, exactly; alpha plays no part.
+    #[test]
+    fn main_colour_is_the_most_common_exact_colour() {
+        use crate::geometry::Size;
+        let mut pixels = Vec::new();
+        for _ in 0..6 {
+            pixels.extend_from_slice(&[10, 20, 30, 255]);
+        }
+        for _ in 0..3 {
+            pixels.extend_from_slice(&[255, 255, 255, 255]);
+        }
+        // Off by one level is a different colour; with the other alpha the
+        // same colour as the six.
+        pixels.extend_from_slice(&[10, 20, 31, 255]);
+        pixels.extend_from_slice(&[10, 20, 30, 0]);
+        let bitmap = RgbaBitmap::from_pixels(Size::new(11, 1), pixels).unwrap();
+        assert_eq!(bitmap.main_colour(), Some([10, 20, 30]));
+        let empty = RgbaBitmap::from_pixels(Size::new(0, 0), Vec::new());
+        if let Some(empty) = empty {
+            assert_eq!(empty.main_colour(), None);
+        }
+    }
+
+    /// The pixels under UP-TAKE's own windows take no part in the main colour.
+    #[test]
+    fn main_colour_leaves_out_the_parts_it_is_told_to() {
+        use crate::geometry::{Rect, Size};
+        // Four pixels of 10,20,30 and six of 200,0,0 (a window over them).
+        let mut pixels = Vec::new();
+        for at in 0..10 {
+            let rgb: [u8; 3] = if at < 4 { [10, 20, 30] } else { [200, 0, 0] };
+            pixels.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+        }
+        let bitmap = RgbaBitmap::from_pixels(Size::new(10, 1), pixels).unwrap();
+        assert_eq!(bitmap.main_colour(), Some([200, 0, 0]));
+        assert_eq!(
+            bitmap.main_colour_outside(&[Rect::new(4, 0, 6, 1)]),
+            Some([10, 20, 30])
+        );
+    }
+
+    /// A monitor-sized area is quick.
+    #[test]
+    fn main_colour_of_a_monitor_is_quick() {
+        use crate::geometry::Size;
+        let mut pixels = vec![0_u8; 1920 * 1080 * 4];
+        for (n, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+            let noise = (n % 251) as u8;
+            pixel.copy_from_slice(&[noise, noise.wrapping_mul(3), 7, 255]);
+        }
+        let bitmap = RgbaBitmap::from_pixels(Size::new(1920, 1080), pixels).unwrap();
+        let start = std::time::Instant::now();
+        assert!(bitmap.main_colour().is_some());
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    }
     use crate::geometry::Rect;
 
     #[test]
