@@ -1173,7 +1173,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
     {
         clear_keeping_colours(watchers, colours);
         memory.last_scale = Some(scale.to_bits());
-        memory.last_monitors = Some(screens);
+        memory.last_monitors = Some(screens.clone());
     }
     match next(
         switched_on,
@@ -1221,7 +1221,13 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
         let on_monitor = mark_on_screen(mark(target.bounds), &monitors);
         let shown = on_monitor && host.mark_seen(target, state.0);
         let gestures = [moving, gesture_now];
-        match gate(target.id, now == state, gestures, still, shown) {
+        // The monitors are read again here, and a change since the pass began
+        // ends the pass as an overlay state change does: the next one starts
+        // the watchers again before anything is compared, rather than this
+        // one comparing a reading masked for the new monitors with a
+        // baseline masked for the old (review of `#209`, round 3).
+        let unchanged = now == state && monitors == screens;
+        match gate(target.id, unchanged, gestures, still, shown) {
             Gate::Stop => break,
             Gate::Skip => {
                 // Not read, and read again from a fresh baseline: soon, since
@@ -1513,6 +1519,9 @@ mod tests {
             /// What the page's confirmation says.
             seen: bool,
             monitor: Rect,
+            /// The monitor becomes this after that many more calls of
+            /// `monitors`: a display change in the middle of a pass.
+            monitor_later: Option<(u32, Rect)>,
             /// The grey level the screen shows.
             level: u8,
             captured: Vec<Rect>,
@@ -1558,6 +1567,7 @@ mod tests {
                     seen: true,
                     scale: 1.0,
                     monitor: Rect::new(0, 0, 1920, 1080),
+                    monitor_later: None,
                     level: 200,
                     captured: Vec::new(),
                     notified: Vec::new(),
@@ -1596,6 +1606,14 @@ mod tests {
                 self.scale
             }
             fn monitors(&mut self) -> Vec<Rect> {
+                if let Some((calls, monitor)) = &mut self.monitor_later {
+                    if *calls == 0 {
+                        self.monitor = *monitor;
+                        self.monitor_later = None;
+                    } else {
+                        *calls -= 1;
+                    }
+                }
                 vec![self.monitor]
             }
             fn hold(&mut self, regions: &[Rect]) {
@@ -2035,6 +2053,27 @@ mod tests {
             let mut memory = Memory::default();
             run(&mut fake, &mut memory, 4);
             fake.monitor = wide[0];
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "the monitors alone");
+            fake.level = 20;
+            run(&mut fake, &mut memory, 1);
+            assert_eq!(fake.notified, vec![Event::Changed]);
+        }
+
+        /// Review of `#209`, round 3: the monitors changing between the
+        /// pass's first look and the area's own read ends the pass, so the
+        /// next one starts again; the new chrome's place is not compared with
+        /// the old baseline.
+        #[test]
+        fn a_change_of_the_monitors_inside_a_pass_is_no_change_of_the_screen() {
+            let bounds = Rect::new(1876, 100, 40, 30);
+            let mut fake = Fake::new(targets(&[bounds]));
+            fake.state = (OverlayState::Living, true);
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            // The next pass's first look sees the old monitor, its area's
+            // read the new one.
+            fake.monitor_later = Some((1, Rect::new(0, 0, 2560, 1440)));
             run(&mut fake, &mut memory, 4);
             assert!(fake.notified.is_empty(), "the monitors alone");
             fake.level = 20;
