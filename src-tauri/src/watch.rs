@@ -940,7 +940,7 @@ struct Memory {
     /// area showed next, so the picture the user took was never looked for
     /// (the founder's rig pass, 2026-12-02). Held in memory only, as decided
     /// 2026-12-01.
-    snapshots: HashMap<AreaId, (u32, uptake_core::watch::Reference)>,
+    snapshots: HashMap<AreaId, KeptSnapshot>,
 }
 
 /// Keeps what `watcher`'s colour detector knows, if it has one.
@@ -952,6 +952,17 @@ fn keep_colour(
     if let Some(known) = watcher.detector.colour_memory() {
         colours.insert(id, (watcher.target, known));
     }
+}
+
+/// What a snapshot area's watcher knew, kept by the loop across the
+/// watcher's restarts (the overlay's state, the setting, a move or a
+/// resize): the snapshot and whether it showed at the last reading
+/// ([`Detector::snapshot_showing`]).
+#[derive(Debug, Clone)]
+struct KeptSnapshot {
+    number: u32,
+    reference: uptake_core::watch::Reference,
+    showing: Option<(u16, bool)>,
 }
 
 /// A new detector for `target`, taking up what a colour watcher let go for
@@ -1238,18 +1249,34 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
         // The area's tolerance (roadmap `1.61`) and, for *Notify when it
         // stops changing*, its calm, as they are now: the panel may have
         // moved them since the last reading.
-        if watcher.detector.wants_snapshot()
-            && let Some((number, kept)) = snapshots.get(&target.id)
-            && *number == target.tuning.snapshot
-        {
-            watcher.detector.restore_snapshot(*number, kept.clone());
-        }
         watcher.detector.tune(target.watch, target.tuning);
-        let event = reading.and_then(|reading| watcher.detector.observe_at(reading, at));
-        if let Some((number, taken)) = watcher.detector.snapshot()
-            && snapshots.get(&target.id).map(|(kept, _)| *kept) != Some(number)
+        // After the tuning, which a fresh detector takes from the area: the
+        // kept snapshot and whether it showed, judged at that similarity
+        // (`I-511`, [`Detector::restore_snapshot`]).
+        if watcher.detector.wants_snapshot()
+            && let Some(kept) = snapshots.get(&target.id)
+            && kept.number == target.tuning.snapshot
         {
-            snapshots.insert(target.id, (number, taken.clone()));
+            watcher
+                .detector
+                .restore_snapshot(kept.number, kept.reference.clone(), kept.showing);
+        }
+        let event = reading.and_then(|reading| watcher.detector.observe_at(reading, at));
+        if let Some((number, taken)) = watcher.detector.snapshot() {
+            let showing = watcher.detector.snapshot_showing();
+            match snapshots.get_mut(&target.id) {
+                Some(kept) if kept.number == number => kept.showing = showing,
+                _ => {
+                    snapshots.insert(
+                        target.id,
+                        KeptSnapshot {
+                            number,
+                            reference: taken.clone(),
+                            showing,
+                        },
+                    );
+                }
+            }
         }
         if let Some(event) = event
             && target.watch.notifies(event)
@@ -1682,6 +1709,36 @@ mod tests {
                 run(&mut fake, &mut memory, 3);
                 assert_eq!(fake.notified, vec![Event::Matched], "back at +{dx},+{dy}");
             }
+        }
+
+        /// The founder's rig pass of 2026-12-10 (`I-511`): he moved the area
+        /// off the picture he had taken and back onto it, and no card came.
+        /// Each move restarts the area's watcher, so the reading back on the
+        /// picture was a first reading, which says nothing. Whether the
+        /// snapshot showed is kept with it, so the return is a match; and a
+        /// move that keeps it in view is not.
+        #[test]
+        fn moving_the_area_off_its_snapshot_and_back_is_a_match() {
+            let bounds = Rect::new(100, 100, 300, 200);
+            let mut list = targets_for(&[bounds], Watch::Snapshot);
+            list[0].tuning.snapshot = 1;
+            // Not the default similarity: a fresh watcher takes it from the
+            // area, and what was kept must be judged against it.
+            list[0].tuning.similarity_permille = 970;
+            let mut fake = Fake::new(list);
+            fake.patch = Some((Rect::new(150, 130, 90, 60), 40));
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            fake.targets[0].bounds = Rect::new(700, 500, 300, 200);
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "{:?}", fake.notified);
+            fake.targets[0].bounds = bounds;
+            run(&mut fake, &mut memory, 3);
+            assert_eq!(fake.notified, vec![Event::Matched]);
+            // Moved a little, the picture still in it: no news.
+            fake.targets[0].bounds = Rect::new(104, 102, 300, 200);
+            run(&mut fake, &mut memory, 3);
+            assert_eq!(fake.notified, vec![Event::Matched]);
         }
 
         /// The same through a resize: the area made larger keeps its snapshot

@@ -1601,14 +1601,39 @@ impl Detector {
             .is_some_and(|snapshot| snapshot.reference.is_none())
     }
 
+    /// Whether the snapshot showed at the last reading, with the similarity
+    /// that judged it: the host keeps it beside the snapshot
+    /// ([`Self::restore_snapshot`]). `None` before a reading has judged it,
+    /// and for every other choice.
+    #[must_use]
+    pub fn snapshot_showing(&self) -> Option<(u16, bool)> {
+        let snapshot = self.snapshot.as_ref()?;
+        Some((snapshot.similarity_permille, snapshot.showing?))
+    }
+
     /// Gives a detector that looks for a snapshot the one the host kept,
-    /// number `taken`. Nothing is reported for it: the first reading says
-    /// whether it is there, as a first reading does.
-    pub fn restore_snapshot(&mut self, taken: u32, reference: Reference) {
+    /// number `taken`, and whether it showed when last read (`showing`,
+    /// [`Self::snapshot_showing`]). Called after [`Self::tune`]: `showing`
+    /// is taken up only when it was judged at the similarity now tuned, so a
+    /// snapshot that was not showing and is there at the next reading is
+    /// [`Event::Matched`], also across a restart of the watcher. Moving the
+    /// area restarts it, and the founder moved the area off his picture and
+    /// back and was told nothing (his rig pass, 2026-12-10, `I-511`): the
+    /// restart made the reading back on the picture a first reading, which
+    /// says nothing. Without a judgement kept, the first reading still says
+    /// nothing.
+    pub fn restore_snapshot(
+        &mut self,
+        taken: u32,
+        reference: Reference,
+        showing: Option<(u16, bool)>,
+    ) {
         if let Some(snapshot) = &mut self.snapshot {
             snapshot.taken = taken;
             snapshot.reference = Some(reference);
-            snapshot.showing = None;
+            snapshot.showing = showing
+                .filter(|(similarity, _)| *similarity == snapshot.similarity_permille)
+                .map(|(_, showing)| showing);
             snapshot.searched = None;
         }
     }
