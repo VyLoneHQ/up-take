@@ -116,6 +116,8 @@ texts! {
     MenuWatchSettles => "menu.watch.settles",
     /// That list: notify when a progress bar is full (roadmap `1.61`).
     MenuWatchFills => "menu.watch.fills",
+    /// That list: notify when a colour appears (roadmap `1.61`).
+    MenuWatchColour => "menu.watch.colour",
     /// Area menu: name the area.
     MenuRename => "menu.rename",
     /// Area menu: open the area's settings panel (roadmap `1.60`).
@@ -131,6 +133,8 @@ texts! {
     /// A card's event: the bar reached one of the area's percentages,
     /// `{n}`.
     NoticeReached => "notice.event.reached",
+    /// A card's event: the area's colour appeared (roadmap `1.61`).
+    NoticeAppeared => "notice.event.appeared",
     /// The sample card the settings window shows while a card setting
     /// changes: its name.
     NoticeSampleName => "notice.sample.name",

@@ -653,6 +653,18 @@ pub(crate) fn capture_aside<T>(
     bounds: Rect,
     capture: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
+    capture_aside_many(app, vec![bounds], capture)
+}
+
+/// [`capture_aside`] for several rectangles at once: ONE hide, one
+/// compositor wait and one reveal around the whole capture. Called once per
+/// monitor, the drawing blinked off and on again for each (the colour pick's
+/// glitch, `1.61`).
+pub(crate) fn capture_aside_many<T>(
+    app: &AppHandle,
+    bounds: Vec<Rect>,
+    capture: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     // Held for the whole capture, as the freeze holds it: the setting cannot
     // flip between deciding "nothing to hide" and taking the pixels.
     let excluded = EXCLUDED_FROM_CAPTURE
@@ -661,7 +673,7 @@ pub(crate) fn capture_aside<T>(
     if *excluded {
         return capture();
     }
-    let page = page_aside(app, vec![bounds]);
+    let page = page_aside(app, bounds);
     let _aside = crate::freeze::step_aside(&page).map_err(|_| {
         "UP-TAKE could not take its own drawing out of the picture, so nothing was captured"
             .to_string()
