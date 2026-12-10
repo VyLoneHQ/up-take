@@ -302,7 +302,8 @@ let renameField: HTMLInputElement | undefined = $state();
 /**
  * The paused label's box, in CSS pixels (`.paused-label`): at most 240 wide,
  * 12 in from the area's left; 15 tall (10 px text at 1.3, 1 px padding top
- * and bottom), 1 down from the area's top. Both offsets are from inside the
+ * and bottom), 1 down from the area's top; 4 clear of the area when it is
+ * drawn on its left (`.flipped`). The offsets are from inside the
  * area's 1.5 px border, where an absolutely placed child starts (review of
  * #210, round 5).
  */
@@ -312,20 +313,27 @@ const PAUSED_LABEL = {
   height: 15,
   top: 1,
   border: 1.5,
+  gap: 4,
 };
 
 /**
  * Where a paused area's label goes so it stays on the monitor holding the
- * area's top left corner (review of #210, rounds 1 and 2: a small area at a
- * monitor's right or bottom edge lost its label). `left`: drawn to the
- * area's left, right-aligned, when it would run off the right edge at its
- * widest. `above`: drawn above the area when it would run off the bottom.
- * The area itself is on the monitor, so the other two edges are not passed.
- * Nothing else is drawn there while the label shows: it is hidden while the
- * hover chrome is out, and a paused area draws no depth or sticky mark
- * (review of #210, round 4, on the founder's choice of 2026-12-10).
+ * area's top left corner (review of #210, rounds 1, 2, 5 and 6: a label lost
+ * past a monitor's right, bottom or left edge). `left`: drawn outside the
+ * area on its left, right-aligned, when the right side has less room than a
+ * full label and less than the left side. `width`: its largest width, the
+ * room on the side it is on, at most a full label; a longer name ends in an
+ * ellipsis rather than leaving the monitor. `above`: drawn above the area
+ * when it would run off the bottom. Nothing else is drawn where it goes: it
+ * is hidden while the hover chrome is out, and a paused area draws no depth
+ * or sticky mark (review of #210, round 4, on the founder's choice of
+ * 2026-12-10).
  */
-function pausedLabelPlace(rect: CssRect): { left: boolean; above: boolean } {
+function pausedLabelPlace(rect: CssRect): {
+  left: boolean;
+  above: boolean;
+  width: number;
+} {
   const frame = frames.find(
     (frame) =>
       rect.x >= frame.x &&
@@ -333,14 +341,18 @@ function pausedLabelPlace(rect: CssRect): { left: boolean; above: boolean } {
       rect.y >= frame.y &&
       rect.y < frame.y + frame.height,
   );
-  if (!frame) return { left: false, above: false };
+  const full = PAUSED_LABEL.maxWidth;
+  if (!frame) return { left: false, above: false, width: full };
+  const inside = rect.x + PAUSED_LABEL.border;
+  const right = frame.x + frame.width - (inside + PAUSED_LABEL.left);
+  const leftRoom = inside - PAUSED_LABEL.gap - frame.x;
+  const left = right < full && leftRoom > right;
   return {
-    left:
-      rect.x + PAUSED_LABEL.border + PAUSED_LABEL.left + PAUSED_LABEL.maxWidth >
-      frame.x + frame.width,
+    left,
     above:
       rect.y + PAUSED_LABEL.border + PAUSED_LABEL.top + PAUSED_LABEL.height >
       frame.y + frame.height,
+    width: Math.max(0, Math.min(full, left ? leftRoom : right)),
   };
 }
 
@@ -1088,6 +1100,7 @@ $effect(() => {
               class="paused-label"
               class:flipped={pausedLabelPlace(area.rect).left}
               class:raised={pausedLabelPlace(area.rect).above}
+              style="max-width: {pausedLabelPlace(area.rect).width}px"
               >{fill(language, 'area.paused.label', {
                 name: area.name || area.label,
                 state: text(language, 'area.held'),

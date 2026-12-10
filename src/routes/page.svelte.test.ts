@@ -862,6 +862,36 @@ describe('an area renders the badges its state earns and no others', () => {
     );
   });
 
+  // Review of #210, round 6: on a monitor too narrow for a full label on
+  // either side (1080 px at 250 %, 432 CSS px), the label goes to the side
+  // with more room and is no wider than that room, so its whole box is on the
+  // monitor whatever the name's length.
+  test('a paused label is never wider than the room on its monitor', async () => {
+    const { container } = await mount();
+    Object.defineProperty(window, 'devicePixelRatio', {
+      value: 2.5,
+      configurable: true,
+    });
+    await emit('overlay://state', state({ monitors: [[0, 0, 1080, 1920]] }));
+    await emit('overlay://areas', {
+      areas: [
+        area({
+          kind: 'watch',
+          held: true,
+          name: 'A name long enough to fill a whole paused label and more',
+          rect: [550, 100, 10, 10],
+        }),
+      ],
+    });
+    const label = container.querySelector<HTMLElement>('.paused-label');
+    expect(label?.classList).toContain('flipped');
+    const width = Number.parseFloat(label?.style.maxWidth ?? '');
+    // Right-aligned 4 px left of the area's inner edge (220 + 1.5 CSS px).
+    const leftEdge = 220 + 1.5 - 4 - width;
+    expect(width).toBeGreaterThan(0);
+    expect(leftEdge).toBeGreaterThanOrEqual(0);
+  });
+
   // Review of #210, round 2: a small area at its monitor's bottom edge would
   // put the label below the screen, at 100 % and at 200 %, so it is drawn
   // above the area. Away from the edge it stays inside the area.
