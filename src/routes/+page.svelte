@@ -300,89 +300,69 @@ let renameText = $state('');
 let renameField: HTMLInputElement | undefined = $state();
 
 /**
- * The paused label's box, in CSS pixels (`.paused-label`): at most 240 wide,
- * 12 in from the area's left; 15 tall (10 px text at 1.3, 1 px padding top
- * and bottom), 1 down from the area's top; 2 clear of the paused ring when
- * it has to pass it. The offsets are from inside the
- * area's 1.5 px border, where an absolutely placed child starts (review of
- * #210, round 5).
+ * The paused label, a watermark at the top centre of the area
+ * (`.paused-label`, the founder, 2026-12-10): 10 px text at 1.3, so 13 tall,
+ * 1 down from inside the area's 1.5 px border. Its sides keep clear of the
+ * paused ring (6 px, 1 in from the top left) and 2 px beyond it, on both
+ * sides so the centred text clears it.
  */
 const PAUSED_LABEL = {
-  left: 12,
-  maxWidth: 240,
-  height: 15,
+  font: '600 10px system-ui, sans-serif',
+  height: 13,
   top: 1,
   border: 1.5,
-  gap: 2,
+  ringClear: 9,
 };
 
+/** The symbol a paused area too small for the word shows (U+23F8, as text). */
+const PAUSED_SYMBOL = '⏸︎';
+
+let labelMeasure: OffscreenCanvasRenderingContext2D | null | undefined;
+
 /**
- * Where a paused area's label goes, as offsets from inside the area's border
- * (where an absolutely placed child starts) and a largest width: 12 in and 1
- * down where it fits, else moved and narrowed until its whole box is on the
- * monitor holding most of the area (review of #210, rounds 1, 2, 5, 6 and 7:
- * one edge at a time, the label was lost past a monitor's right, bottom and
- * left edges, and with the area's corner between two monitors). A longer
- * name ends in an ellipsis. Nothing else is drawn where it goes: it is hidden
- * while the hover chrome is out, and a paused area draws no depth or sticky
- * mark (review of #210, round 4, on the founder's choice of 2026-12-10).
+ * The width `text` is drawn at in the label's font. The page's own text
+ * metrics where there are any; without them (the test page has no canvas),
+ * an estimate of 6 px a character. The label's box is also capped and
+ * clipped (`max-width`, `overflow: hidden`), so a measure that is off cannot
+ * draw it outside the area.
  */
-function pausedLabelPlace(rect: CssRect): {
-  left: number;
-  top: number;
-  width: number;
-} {
-  const shared = (frame: CssRect): number =>
-    Math.max(
-      0,
-      Math.min(rect.x + rect.width, frame.x + frame.width) -
-        Math.max(rect.x, frame.x),
-    ) *
-    Math.max(
-      0,
-      Math.min(rect.y + rect.height, frame.y + frame.height) -
-        Math.max(rect.y, frame.y),
-    );
-  const frame = frames.reduce<CssRect | undefined>(
-    (best, frame) => (!best || shared(frame) > shared(best) ? frame : best),
-    undefined,
-  );
-  const insideX = rect.x + PAUSED_LABEL.border;
-  const insideY = rect.y + PAUSED_LABEL.border;
-  if (!frame) {
-    return {
-      left: PAUSED_LABEL.left,
-      top: PAUSED_LABEL.top,
-      width: PAUSED_LABEL.maxWidth,
-    };
+function labelWidth(text: string): number {
+  if (labelMeasure === undefined) {
+    labelMeasure =
+      typeof OffscreenCanvas === 'undefined'
+        ? null
+        : new OffscreenCanvas(1, 1).getContext('2d');
+    if (labelMeasure) labelMeasure.font = PAUSED_LABEL.font;
   }
-  const width = Math.min(PAUSED_LABEL.maxWidth, frame.width);
-  const clamp = (value: number, low: number, high: number): number =>
-    Math.max(low, Math.min(value, high));
-  const x = clamp(
-    insideX + PAUSED_LABEL.left,
-    frame.x,
-    frame.x + frame.width - width,
+  return labelMeasure
+    ? labelMeasure.measureText(text).width
+    : [...text].length * 6;
+}
+
+/**
+ * What a paused area's label says, and the room it has (the founder,
+ * 2026-12-10: "the text must never go outside of the area's bounds, when an
+ * area is too small render only the "paused" state and if this doesn't
+ * fit, either add a symbol or nothing at all"): its name and state where they
+ * fit, else the state alone, else the pause symbol, else nothing (`null`).
+ * The room is the area's inner width less the ring's clearance on each side,
+ * and its inner height.
+ */
+function pausedLabelText(
+  rect: CssRect,
+  full: string,
+  state: string,
+): { text: string; width: number } | null {
+  const inner = rect.width - 2 * PAUSED_LABEL.border;
+  const width = inner - 2 * PAUSED_LABEL.ringClear;
+  const tall =
+    rect.height - 2 * PAUSED_LABEL.border >=
+    PAUSED_LABEL.top + PAUSED_LABEL.height;
+  if (!tall || width <= 0) return null;
+  const text = [full, state, PAUSED_SYMBOL].find(
+    (text) => labelWidth(text) <= width,
   );
-  // The paused ring (`.held-badge`, 6 px at 1 in) is the area's mark and
-  // stays where it is: a label clamped back over its columns steps below its
-  // row, or above it with no room below (review of #210, round 8).
-  const ring = { x: insideX + 1, y: insideY + 1, size: 6 };
-  const overRing = x < ring.x + ring.size + PAUSED_LABEL.gap;
-  const tops = overRing
-    ? [
-        ring.y + ring.size + PAUSED_LABEL.gap,
-        ring.y - PAUSED_LABEL.gap - PAUSED_LABEL.height,
-      ]
-    : [insideY + PAUSED_LABEL.top];
-  const fits = (top: number): boolean =>
-    top >= frame.y && top + PAUSED_LABEL.height <= frame.y + frame.height;
-  const y = clamp(
-    tops.find(fits) ?? tops[0],
-    frame.y,
-    frame.y + frame.height - PAUSED_LABEL.height,
-  );
-  return { left: x - insideX, top: y - insideY, width };
+  return text === undefined ? null : { text, width };
 }
 
 function finishRenaming(cancel: boolean): void {
@@ -1117,7 +1097,9 @@ $effect(() => {
             >
             <!-- A paused area says which area it is (the founder, 2026-12-02):
                  its name, or its type when it has none, then the state, so
-                 paused areas can be told apart. The border and glow go grey
+                 paused areas can be told apart; a watermark at the top centre,
+                 never outside the area (the founder, 2026-12-10,
+                 `pausedLabelText`). The border and glow go grey
                  with it (`.area.watch.held`). Drawn after the mark, so it is
                  on the cover list for a later area's mark. Not while a small
                  area's hover chrome is out: its resize handles and close
@@ -1125,14 +1107,19 @@ $effect(() => {
                  (review of #200, round 5); it is back once the pointer
                  leaves. -->
             {#if renaming?.id !== area.id && !area.showBar && !area.showClose}
-            <span
-              class="paused-label"
-              style="left: {pausedLabelPlace(area.rect).left}px; top: {pausedLabelPlace(area.rect).top}px; max-width: {pausedLabelPlace(area.rect).width}px"
-              >{fill(language, 'area.paused.label', {
-                name: area.name || area.label,
-                state: text(language, 'area.held'),
-              })}</span
-            >
+              {@const label = pausedLabelText(
+                area.rect,
+                fill(language, 'area.paused.label', {
+                  name: area.name || area.label,
+                  state: text(language, 'area.held'),
+                }),
+                text(language, 'area.held'),
+              )}
+              {#if label}
+                <span class="paused-label" style="max-width: {label.width}px"
+                  >{label.text}</span
+                >
+              {/if}
             {/if}
           {/if}
           <!-- The name the user gave the area (the founder, 2026-11-03), at
@@ -1544,21 +1531,19 @@ $effect(() => {
   box-shadow: 0 0 10px rgba(170, 170, 170, 0.5);
 }
 
-/* Its label, at the top left beside the grey ring. A dark pill under light
-   text, so it is legible over any background. */
+/* Its label: a watermark at the top centre, light text with a soft shadow
+   and no backing, so the area's content reads through it. Capped to the room
+   pausedLabelText measured and clipped, so it never leaves the area. */
 .paused-label {
   position: absolute;
-  left: 12px;
+  left: 50%;
   top: 1px;
-  max-width: 240px;
+  transform: translateX(-50%);
   box-sizing: border-box;
   overflow: hidden;
-  text-overflow: ellipsis;
-  padding: 1px 5px;
-  border-radius: 3px;
-  background: rgba(28, 30, 34, 0.78);
   font: 600 10px/1.3 system-ui, sans-serif;
-  color: rgba(225, 228, 232, 0.96);
+  color: rgba(235, 237, 240, 0.5);
+  text-shadow: 0 0 2px rgba(0, 0, 0, 0.45);
   white-space: nowrap;
   pointer-events: none;
 }

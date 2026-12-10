@@ -161,35 +161,33 @@ describe('a paused area is grey', () => {
 });
 
 /**
- * Review of #200, round 2: a paused area as small as 10 px still says which
- * area it is. The label sits 12 px from the left, so a width capped to the
- * area (`100% - 14px`) leaves it no room at all on a small area. It is capped
- * by a fixed width instead and runs past the area's edge, which nothing clips.
- * jsdom does no layout, so the rule is pinned in the source.
+ * The founder, 2026-12-10: the paused label is a watermark at the top centre
+ * that never leaves its area. pausedLabelText measures it in the font this
+ * rule draws, and the rule centres it, caps it to the measured room and clips
+ * it. jsdom does no layout, so the rule is pinned in the source.
  */
-describe('the paused label does not depend on the area being wide', () => {
+describe('the paused label is a centred watermark inside its area', () => {
   const block = page.match(/\.paused-label \{([^}]*)\}/)?.[1] ?? '';
 
-  it('is placed from the same box the CSS draws', () => {
-    // pausedLabelPlace keeps the label on its monitor from these numbers.
-    expect(block).toMatch(/left: 12px;/);
-    expect(block).toMatch(/max-width: 240px;/);
+  it('is drawn in the font and box pausedLabelText measures', () => {
+    expect(block).toMatch(/font: 600 10px\/1\.3 system-ui, sans-serif;/);
+    expect(page).toMatch(/font: '600 10px system-ui, sans-serif'/);
     expect(block).toMatch(/top: 1px;/);
-    expect(block).toMatch(/font: 600 10px\/1\.3/);
-    expect(block).toMatch(/padding: 1px 5px;/);
-    // The paused ring the label steps around: 6 px, 1 in.
+    expect(page).toMatch(
+      /height: 13,\s*top: 1,\s*border: 1\.5,\s*ringClear: 9,?\s*\}/,
+    );
+    // The area's border, and the ring (6 px, 1 in) the sides keep clear of.
+    expect(page).toMatch(/\.area \{[^}]*border: 1\.5px solid/);
     expect(page.match(/\.held-badge \{([^}]*)\}/)?.[1] ?? '').toMatch(
       /left: 1px;\s*top: 1px;/,
     );
-    // The area's border, which the label's offsets start inside.
-    expect(page).toMatch(/\.area \{[^}]*border: 1\.5px solid/);
-    expect(page).toMatch(
-      /const PAUSED_LABEL = \{\s*left: 12,\s*maxWidth: 240,\s*height: 15,\s*top: 1,\s*border: 1\.5,\s*gap: 2,?\s*\}/,
-    );
   });
 
-  it('is not capped to the area', () => {
-    expect(block).not.toContain('%');
-    expect(block).toMatch(/max-width: \d+px;/);
+  it('is centred, clipped and has no backing', () => {
+    expect(block).toMatch(/left: 50%;/);
+    expect(block).toMatch(/transform: translateX\(-50%\);/);
+    expect(block).toMatch(/overflow: hidden;/);
+    expect(block).not.toMatch(/background/);
+    expect(block).not.toMatch(/padding/);
   });
 });
