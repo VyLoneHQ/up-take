@@ -931,6 +931,50 @@ describe('an area renders the badges its state earns and no others', () => {
       expect(x + width, where).toBeLessThanOrEqual(on[0] + on[2]);
       expect(y + 15, where).toBeLessThanOrEqual(on[1] + on[3]);
     }
+    // Review of #210, round 8: over a grid of places and sizes on one
+    // monitor, the box stays on it and never covers the paused ring (the
+    // area's mark, 6 px at 1 in from inside the border).
+    Object.defineProperty(window, 'devicePixelRatio', {
+      value: 1,
+      configurable: true,
+    });
+    await emit(
+      'overlay://state',
+      state({ origin: [0, 0], monitors: [[0, 0, 2560, 1440]] }),
+    );
+    for (const size of [10, 100]) {
+      for (const ax of [0, 100, 2300, 2400, 2500, 2560 - size]) {
+        for (const ay of [0, 100, 1380, 1420, 1440 - size]) {
+          await emit('overlay://areas', {
+            areas: [
+              area({
+                kind: 'watch',
+                held: true,
+                name: 'A name long enough to fill a whole paused label and more',
+                rect: [ax, ay, size, size],
+              }),
+            ],
+          });
+          const label = container.querySelector<HTMLElement>('.paused-label');
+          const x = ax + 1.5 + Number.parseFloat(label?.style.left ?? '');
+          const y = ay + 1.5 + Number.parseFloat(label?.style.top ?? '');
+          const width = Number.parseFloat(label?.style.maxWidth ?? '');
+          const where = `${ax},${ay} size ${size}`;
+          expect(x, where).toBeGreaterThanOrEqual(0);
+          expect(y, where).toBeGreaterThanOrEqual(0);
+          expect(x + width, where).toBeLessThanOrEqual(2560);
+          expect(y + 15, where).toBeLessThanOrEqual(1440);
+          const ring = { x: ax + 2.5, y: ay + 2.5 };
+          const apart =
+            x >= ring.x + 6 ||
+            x + width <= ring.x ||
+            y >= ring.y + 6 ||
+            y + 15 <= ring.y;
+          expect(apart, where).toBe(true);
+        }
+      }
+    }
+
     // Where it fits, it sits 12 in and 1 down.
     Object.defineProperty(window, 'devicePixelRatio', {
       value: 1,

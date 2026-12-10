@@ -302,7 +302,8 @@ let renameField: HTMLInputElement | undefined = $state();
 /**
  * The paused label's box, in CSS pixels (`.paused-label`): at most 240 wide,
  * 12 in from the area's left; 15 tall (10 px text at 1.3, 1 px padding top
- * and bottom), 1 down from the area's top. The offsets are from inside the
+ * and bottom), 1 down from the area's top; 2 clear of the paused ring when
+ * it has to pass it. The offsets are from inside the
  * area's 1.5 px border, where an absolutely placed child starts (review of
  * #210, round 5).
  */
@@ -312,6 +313,7 @@ const PAUSED_LABEL = {
   height: 15,
   top: 1,
   border: 1.5,
+  gap: 2,
 };
 
 /**
@@ -362,8 +364,21 @@ function pausedLabelPlace(rect: CssRect): {
     frame.x,
     frame.x + frame.width - width,
   );
+  // The paused ring (`.held-badge`, 6 px at 1 in) is the area's mark and
+  // stays where it is: a label clamped back over its columns steps below its
+  // row, or above it with no room below (review of #210, round 8).
+  const ring = { x: insideX + 1, y: insideY + 1, size: 6 };
+  const overRing = x < ring.x + ring.size + PAUSED_LABEL.gap;
+  const tops = overRing
+    ? [
+        ring.y + ring.size + PAUSED_LABEL.gap,
+        ring.y - PAUSED_LABEL.gap - PAUSED_LABEL.height,
+      ]
+    : [insideY + PAUSED_LABEL.top];
+  const fits = (top: number): boolean =>
+    top >= frame.y && top + PAUSED_LABEL.height <= frame.y + frame.height;
   const y = clamp(
-    insideY + PAUSED_LABEL.top,
+    tops.find(fits) ?? tops[0],
     frame.y,
     frame.y + frame.height - PAUSED_LABEL.height,
   );
