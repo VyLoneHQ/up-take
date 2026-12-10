@@ -1,7 +1,7 @@
 //! The host half of watch areas (roadmap `1.58`, `ADR-0048`): reading each
 //! watching area's region when its screen changes and raising UP-TAKE's own notification
 //! card (`ADR-0054`, `crate::notice`) when what it shows changes, stops
-//! changing, or, over a progress bar, is full and reaches the area's own
+//! changing, shows a colour the user chose, or, over a progress bar, is full and reaches the area's own
 //! percentages (roadmap `1.61`).
 //!
 //! The rule for *what counts* as a change is `uptake_core::watch`, which needs
@@ -24,7 +24,11 @@
 //!   `1.61`), which is the region's greyscale picture at a quarter of its
 //!   size: about 130,000 values for an area the size of a 1080p monitor. The
 //!   detector keeps up to two such readings, the last still one and the last
-//!   one. Nothing is written,
+//!   one. **An area that looks for a colour** reads each square's average
+//!   colour too, red, green and blue; it compares that reading with its
+//!   colour and drops it, keeping only whether the colour was there (and the
+//!   colour and settings it looks for), which outlives the watcher across a
+//!   change of the overlay state. Nothing is written,
 //!   logged or sent; the notification says which moment it was, never what
 //!   was read. ⚠️ **What is held in between is larger than a reading:** while
 //!   any area reads, a capture session on each monitor under one keeps that
@@ -191,7 +195,9 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use uptake_core::area::{Area, AreaId, AreaStore, AreaType};
 use uptake_core::geometry::Rect;
-use uptake_core::watch::{Detector, Event, EventGate, Fingerprint, Tuning, Watch, leave_out};
+use uptake_core::watch::{
+    ColourMemory, Detector, Event, EventGate, Fingerprint, Tuning, Watch, leave_out,
+};
 
 use crate::overlay_state::OverlayState;
 
@@ -922,6 +928,51 @@ struct Memory {
     watchers: HashMap<AreaId, Watcher>,
     /// The overlay state and the setting at the last pass.
     last_state: Option<(OverlayState, bool)>,
+    /// What each colour watcher let go for a reason that is not the screen
+    /// knew, with the target it was made for: the next watcher for the same
+    /// target takes it up, so a colour still showing does not notify again
+    /// (review of `#194`, round 7).
+    colours: HashMap<AreaId, (Target, ColourMemory)>,
+}
+
+/// Keeps what `watcher`'s colour detector knows, if it has one.
+fn keep_colour(
+    colours: &mut HashMap<AreaId, (Target, ColourMemory)>,
+    id: AreaId,
+    watcher: &Watcher,
+) {
+    if let Some(known) = watcher.detector.colour_memory() {
+        colours.insert(id, (watcher.target, known));
+    }
+}
+
+/// A new detector for `target`, taking up what a colour watcher let go for
+/// the same area, place and choice knew. Only the tuning and the label (the
+/// area's name, drawn by UP-TAKE and left out of a colour reading) may
+/// differ: the detector treats a changed closeness or share as a slider
+/// step.
+fn resumed(kept: Option<(Target, ColourMemory)>, target: Target) -> Detector {
+    let mut detector = Detector::for_watch(target.watch);
+    if let Some((was, known)) = kept
+        && (Target {
+            tuning: target.tuning,
+            label: target.label,
+            ..was
+        }) == target
+    {
+        detector.resume_colour(known);
+    }
+    detector
+}
+
+/// Keeps what every colour watcher knows, then lets them all go.
+fn clear_keeping_colours(
+    watchers: &mut HashMap<AreaId, Watcher>,
+    colours: &mut HashMap<AreaId, (Target, ColourMemory)>,
+) {
+    for (id, watcher) in watchers.drain() {
+        keep_colour(colours, id, &watcher);
+    }
 }
 
 fn run(app: &AppHandle) {
@@ -947,6 +998,7 @@ fn run(app: &AppHandle) {
 /// next: `None` means until [`wake`] rings.
 fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
     let watchers = &mut memory.watchers;
+    let colours = &mut memory.colours;
     let (targets, switched_on) = host.look();
     // What UP-TAKE draws over the screen, and whether a reading sees it
     // and leaves it out: a change of either changes every reading
@@ -954,7 +1006,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
     // (the overlay state, round 2; the setting, round 9).
     let state = host.state();
     if memory.last_state != Some(state) {
-        watchers.clear();
+        clear_keeping_colours(watchers, colours);
         memory.last_state = Some(state);
     }
     match next(
@@ -963,12 +1015,12 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
         state.0 != OverlayState::Hidden,
     ) {
         Next::Sleep => {
-            watchers.clear();
+            clear_keeping_colours(watchers, colours);
             host.release();
             return None;
         }
         Next::Look => {
-            watchers.clear();
+            clear_keeping_colours(watchers, colours);
             host.release();
             return Some(LOOK);
         }
@@ -986,6 +1038,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
     // frame, or a change settling, cannot wait for the next event.
     let mut soon: Option<Duration> = None;
     watchers.retain(|id, _| Some(*id) != moving && targets.iter().any(|target| target.id == *id));
+    colours.retain(|id, _| targets.iter().any(|target| target.id == *id));
     for target in targets {
         // Asked again right before each capture, not only once a pass: a
         // pass reads its areas one after another, each capture taking up
@@ -1033,7 +1086,9 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                         watcher.detector.hold();
                     }
                     _ => {
-                        watchers.remove(&target.id);
+                        if let Some(watcher) = watchers.remove(&target.id) {
+                            keep_colour(colours, target.id, &watcher);
+                        }
                     }
                 }
                 soon = Some(FRESH_WAIT);
@@ -1043,7 +1098,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
         }
         let watcher = watchers.entry(target.id).or_insert_with(|| Watcher {
             target,
-            detector: Detector::for_watch(target.watch),
+            detector: resumed(colours.remove(&target.id), target),
             failing: false,
             fresh: true,
             picture: None,
@@ -1057,9 +1112,14 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                 tuning: target.tuning,
                 ..watcher.target
             } == target;
+            let was = watcher.target;
             watcher.target = target;
             if !tuning_only {
-                watcher.detector = Detector::for_watch(target.watch);
+                // A colour watcher renamed keeps what it knew: its label is
+                // its own drawing, left out of a colour reading (review of
+                // `#194`, round 8). Moved, resized or another choice: anew.
+                let kept = watcher.detector.colour_memory().map(|known| (was, known));
+                watcher.detector = resumed(kept, target);
                 watcher.gate = EventGate::default();
                 watcher.fresh = true;
             }
@@ -1105,7 +1165,9 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                 // black down both ends would never fill: for the bar mode
                 // UP-TAKE's own drawing is unknown, not black (roadmap
                 // `1.61`). Every other choice compares it black, as before.
-                if target.watch == Watch::Fills {
+                // The colour mode likewise: a black border would read as a
+                // black colour appearing.
+                if matches!(target.watch, Watch::Fills | Watch::Colour) {
                     hidden.extend(own);
                 } else {
                     leave_out(&mut captured.bitmap, &own);
@@ -1118,9 +1180,20 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                 watcher.picture = Some(size);
                 // The region's own size: the GPU route reads it averaged down
                 // to one texel per cell, and the cells are the region's.
+                // Colour is kept only by an area that looks for one; every
+                // other reading is greyscale, as the privacy note says
+                // (`uptake_core::watch`, roadmap `1.61`).
                 let fingerprint =
-                    Fingerprint::of_region(&captured.bitmap, captured.rect.size, &hidden)
-                        .map(|print| print.under_own_window(windowed));
+                    Fingerprint::of_region(&captured.bitmap, captured.rect.size, &hidden).map(
+                        |print| {
+                            let print = print.under_own_window(windowed);
+                            if target.watch == Watch::Colour {
+                                print
+                            } else {
+                                print.without_colour()
+                            }
+                        },
+                    );
                 if switched {
                     // Another route: re-anchored, not compared (round 6).
                     if let Some(fingerprint) = fingerprint {
@@ -1235,6 +1308,7 @@ fn card_moment(event: Event) -> (String, String) {
             format!("reached-{percent}"),
             crate::strings::fill(Text::NoticeReached, &[("n", &percent.to_string())]),
         ),
+        Event::Appeared => ("appeared".into(), text(Text::NoticeAppeared).into()),
     }
 }
 
@@ -1745,6 +1819,82 @@ mod tests {
             fake.state = (OverlayState::Placement, false);
             let _ = pass(&mut fake, &mut memory);
             assert_eq!(fake.captured.len(), 1, "started again: waits a pass");
+        }
+
+        /// Review of `#194`, round 8: renaming a colour watch area does not
+        /// report its colour again; a real absence and return still does.
+        #[test]
+        fn renaming_a_colour_watch_area_does_not_report_its_colour_again() {
+            let mut store = AreaStore::new();
+            let bounds = Rect::new(100, 100, 600, 400);
+            let Some(id) = store.create(AreaType::Watch, bounds) else {
+                panic!("an area");
+            };
+            let target = |store: &AreaStore| {
+                let mut target = store
+                    .get(id)
+                    .map(|area| crate::watch::target_of(store, area))
+                    .unwrap_or_else(|| panic!("the area"));
+                target.watch = Watch::Colour;
+                target.tuning.colour = [20, 20, 20];
+                target
+            };
+            let before = target(&store);
+            assert!(store.set_name(id, "Build"));
+            let renamed = target(&store);
+            assert_ne!(before, renamed);
+            let mut fake = Fake::new(vec![before]);
+            fake.level = 20;
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(fake.notified, vec![Event::Appeared], "at start");
+            fake.targets = vec![renamed];
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(fake.notified, vec![Event::Appeared], "renamed");
+            fake.level = 200;
+            run(&mut fake, &mut memory, 4);
+            fake.level = 20;
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(fake.notified, vec![Event::Appeared, Event::Appeared]);
+        }
+
+        /// Review of `#194`, round 7: a colour watcher let go for a reason that
+        /// is not the screen (the overlay state changing, the page's word on
+        /// its mark missing after a slider step) hands what it knew to the
+        /// next, so a colour still showing does not notify again. A colour that
+        /// really goes and comes back still does.
+        #[test]
+        fn a_colour_still_showing_is_not_reported_again_after_a_reset() {
+            let mut list = targets_for(&[Rect::new(100, 100, 600, 400)], Watch::Colour);
+            list[0].tuning.colour = [20, 20, 20];
+            let mut fake = Fake::new(list);
+            fake.level = 20;
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(fake.notified, vec![Event::Appeared], "at start");
+            // Placement and back.
+            fake.state = (OverlayState::Placement, false);
+            run(&mut fake, &mut memory, 4);
+            fake.state = (OverlayState::Living, false);
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(fake.notified, vec![Event::Appeared], "a mode change");
+            // A slider step, and the page's word missing for a pass.
+            fake.targets[0].tuning.closeness_permille = 60;
+            fake.seen = false;
+            run(&mut fake, &mut memory, 2);
+            fake.seen = true;
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(
+                fake.notified,
+                vec![Event::Appeared],
+                "unconfirmed after a slider step"
+            );
+            // Control: gone, then back.
+            fake.level = 200;
+            run(&mut fake, &mut memory, 4);
+            fake.level = 20;
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(fake.notified, vec![Event::Appeared, Event::Appeared]);
         }
 
         /// Round 14: an area that moved between two passes (a sticky area
@@ -2427,6 +2577,31 @@ mod tests {
                 old.ok().map(|tuning| (tuning.direction, tuning.marks)),
                 Some((Direction::Auto, [0; MARKS]))
             );
+            // Roadmap 1.61's colour mode: a tuning saved before it reads with
+            // its defaults, and the mode and its fields cross whole.
+            let old: Result<Tuning, _> = serde_json::from_str(r#"{"notify":"each"}"#);
+            assert_eq!(
+                old.ok().map(|tuning| (
+                    tuning.colour,
+                    tuning.closeness_permille,
+                    tuning.colour_from_area
+                )),
+                Some((
+                    uptake_core::watch::COLOUR_DEFAULT,
+                    uptake_core::watch::CLOSENESS_PERMILLE_DEFAULT,
+                    false
+                ))
+            );
+            let colour = Tuning {
+                colour: [12, 34, 56],
+                closeness_permille: 250,
+                colour_from_area: true,
+                ..Tuning::default()
+            };
+            let json = serde_json::to_string(&(Watch::Colour, colour)).unwrap_or_default();
+            assert!(json.contains(r#""colour""#), "{json}");
+            let back: Result<(Watch, Tuning), _> = serde_json::from_str(&json);
+            assert_eq!(back.ok(), Some((Watch::Colour, colour)));
         }
 
         /// Roadmap `1.65`: an area with a sampling rate of one reading a
