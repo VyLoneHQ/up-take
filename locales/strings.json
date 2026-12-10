@@ -695,6 +695,96 @@
       "de": "Benachrichtigungen anzeigen",
       "de_from": "fae48728"
     },
+    "settings.notice_position.name": {
+      "en": "Card position",
+      "de": "Kartenposition",
+      "de_from": "4169cbe2"
+    },
+    "settings.notice_position.about": {
+      "en": "Where on the monitor the cards appear.",
+      "de": "Wo auf dem Bildschirm die Karten erscheinen.",
+      "de_from": "f9b013b1"
+    },
+    "settings.notice_position.top": {
+      "en": "Top",
+      "de": "Oben",
+      "de_from": "099b73dc"
+    },
+    "settings.notice_position.middle": {
+      "en": "Middle",
+      "de": "Mitte",
+      "de_from": "9d92c238"
+    },
+    "settings.notice_position.bottom": {
+      "en": "Bottom",
+      "de": "Unten",
+      "de_from": "22b5f34a"
+    },
+    "settings.notice_position.left": {
+      "en": "Left",
+      "de": "Links",
+      "de_from": "92773890"
+    },
+    "settings.notice_position.centre": {
+      "en": "Centre",
+      "de": "Mitte",
+      "de_from": "2acee8e6"
+    },
+    "settings.notice_position.right": {
+      "en": "Right",
+      "de": "Rechts",
+      "de_from": "1e9e9f85"
+    },
+    "settings.notice_theme.name": {
+      "en": "Card theme",
+      "de": "Kartendesign",
+      "de_from": "92bab64a"
+    },
+    "settings.notice_theme.about": {
+      "en": "Light or dark as Windows is, or always one of them.",
+      "de": "Hell oder dunkel wie Windows, oder immer eines davon.",
+      "de_from": "34aeba64"
+    },
+    "settings.notice_theme.system": {
+      "en": "As Windows",
+      "de": "Wie Windows",
+      "de_from": "690ea09c"
+    },
+    "settings.notice_theme.light": {
+      "en": "Light",
+      "de": "Hell",
+      "de_from": "8ad2f8cf"
+    },
+    "settings.notice_theme.dark": {
+      "en": "Dark",
+      "de": "Dunkel",
+      "de_from": "45570065"
+    },
+    "settings.notice_size.name": {
+      "en": "Card size",
+      "de": "Kartengröße",
+      "de_from": "28b11cc4"
+    },
+    "settings.notice_size.about": {
+      "en": "How large the cards are.",
+      "de": "Wie groß die Karten sind.",
+      "de_from": "cce6a216"
+    },
+    "settings.notice_seconds.name": {
+      "en": "Cards stay for",
+      "de": "Karten bleiben",
+      "de_from": "3ee9b1da"
+    },
+    "settings.notice_seconds.about": {
+      "en": "How long a card stays after its last event. Pointing at the cards keeps them.",
+      "de": "Wie lange eine Karte nach ihrem letzten Ereignis bleibt. Zeigt der Mauszeiger auf die Karten, bleiben sie.",
+      "de_from": "5b8cce29"
+    },
+    "settings.notice_seconds.value": {
+      "en": "{n} s",
+      "de": "{n} s",
+      "de_from": "37ea8f6e"
+    },
     "settings.notices_on.name": {
       "en": "Show cards on",
       "de": "Karten anzeigen auf",
@@ -716,9 +806,9 @@
       "de_from": "881a5271"
     },
     "settings.notifications.about": {
-      "en": "UP-TAKE's own card at the top of the screen, for example when a watch area changes. Windows' notification settings do not affect it.",
-      "de": "Die eigene Karte von UP-TAKE oben am Bildschirm, zum Beispiel wenn sich ein Beobachtungsbereich ändert. Die Benachrichtigungseinstellungen von Windows wirken sich nicht darauf aus.",
-      "de_from": "d9d13b04"
+      "en": "UP-TAKE's own cards, for example when a watch area changes. Windows' notification settings do not affect them.",
+      "de": "Die eigenen Karten von UP-TAKE, zum Beispiel wenn sich ein Beobachtungsbereich ändert. Die Benachrichtigungseinstellungen von Windows wirken sich nicht darauf aus.",
+      "de_from": "6e7d533f"
     },
     "menu.rename": {
       "en": "Rename…",
@@ -754,6 +844,16 @@
       "en": "reached {n}%",
       "de": "{n} % erreicht",
       "de_from": "f9796b10"
+    },
+    "notice.sample.name": {
+      "en": "Sample card",
+      "de": "Beispielkarte",
+      "de_from": "0cdca83f"
+    },
+    "notice.sample.body": {
+      "en": "This is how your cards will look.",
+      "de": "So sehen Ihre Karten aus.",
+      "de_from": "1c9435d2"
     },
     "menu.settings": {
       "en": "Settings…",

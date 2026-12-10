@@ -131,6 +131,11 @@ texts! {
     /// A card's event: the bar reached one of the area's percentages,
     /// `{n}`.
     NoticeReached => "notice.event.reached",
+    /// The sample card the settings window shows while a card setting
+    /// changes: its name.
+    NoticeSampleName => "notice.sample.name",
+    /// The same card's second part, in the place of an area type.
+    NoticeSampleBody => "notice.sample.body",
     /// Area menu: pause the area's ongoing work (`ADR-0053`). Only on a type
     /// that keeps working.
     MenuPause => "menu.pause",
