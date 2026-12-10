@@ -231,16 +231,6 @@ pub struct Fingerprint {
     /// Like `cells`, held in memory for the comparison and dropped with the
     /// reading.
     colours: Vec<[u8; 3]>,
-    /// Every pixel's colour, red, green and blue, row by row, and the
-    /// picture's width and height (`0, 0` without pixels, so a reading of
-    /// either route compares equal): kept only by a [`Watch::Colour`] reading
-    /// of a picture read at full size ([`Self::with_pixels`]), so a colour
-    /// smaller than a cell is seen (the founder's rig pass of `#194`, 2026-12-10:
-    /// *"The event doesn't fire when too little of the color is shown"*: a
-    /// cell's average mixes a small patch with what is around it). Held in
-    /// memory for the comparison and dropped with the reading, as `colours`.
-    pixels: Vec<[u8; 3]>,
-    picture: (u32, u32),
     /// Cells that were under one of UP-TAKE's own windows when this was read
     /// (a notification card, the settings panel): what the screen shows there
     /// is unknown, so every comparison skips them (`I-480`, review of `#160`,
@@ -410,8 +400,6 @@ impl Fingerprint {
             rows,
             cells,
             colours,
-            pixels: Vec::new(),
-            picture: (0, 0),
             hidden: vec![false; (columns * rows) as usize],
             edge: (last(region.width, columns), last(region.height, rows)),
             windowed: false,
@@ -501,28 +489,6 @@ impl Fingerprint {
     #[must_use]
     pub fn without_colour(mut self) -> Self {
         self.colours = Vec::new();
-        self.pixels = Vec::new();
-        self
-    }
-
-    /// This reading with every pixel's colour of `bitmap` kept, the picture
-    /// it was made from, so [`Self::shows_colour`] counts pixels rather than
-    /// cell averages. Only a picture read at full size has pixels to keep:
-    /// for one averaged down (the GPU route) the reading is returned as it
-    /// is, and the cell averages decide.
-    #[must_use]
-    pub fn with_pixels(mut self, bitmap: &RgbaBitmap) -> Self {
-        if self.columns != bitmap.width().div_ceil(CELL).max(1)
-            || self.rows != bitmap.height().div_ceil(CELL).max(1)
-        {
-            return self;
-        }
-        self.pixels = bitmap
-            .pixels()
-            .chunks_exact(4)
-            .map(|pixel| [pixel[0], pixel[1], pixel[2]])
-            .collect();
-        self.picture = (bitmap.width(), bitmap.height());
         self
     }
 
@@ -532,10 +498,7 @@ impl Fingerprint {
     /// 8-bit red, green and blue, whose largest is black to white) hold at
     /// least `share_permille` thousandths of the pixels in the cells this
     /// reading knows, and at least one cell matches. Each cell weighs the
-    /// pixels it holds, as in [`Self::differs_by`]. **A reading that kept its
-    /// pixels** ([`Self::with_pixels`]) counts pixels instead of cells: the
-    /// pixels within the closeness, against the pixels of the cells it knows,
-    /// so the lowest share (*Any amount*) is one pixel of the colour.
+    /// pixels it holds, as in [`Self::differs_by`].
     #[must_use]
     pub fn shows_colour(
         &self,
@@ -555,27 +518,6 @@ impl Fingerprint {
             distance * 1_000_000 <= limit
         };
         let share = u64::from(share_permille.min(SHARE_PERMILLE_MAX));
-        let (width, height) = self.picture;
-        if !self.pixels.is_empty()
-            && self.pixels.len() as u64 == u64::from(width) * u64::from(height)
-        {
-            // Pixel by pixel: one pixel at full size is one pixel of the
-            // region, and its cell is `x / CELL, y / CELL`.
-            let (mut known, mut matched) = (0_u64, 0_u64);
-            for (at, pixel) in self.pixels.iter().enumerate() {
-                let (x, y) = (at as u32 % width.max(1), at as u32 / width.max(1));
-                let cell = ((y / CELL).min(self.rows - 1) * self.columns
-                    + (x / CELL).min(self.columns - 1)) as usize;
-                if self.hidden.get(cell).copied().unwrap_or(true) {
-                    continue;
-                }
-                known += 1;
-                if near(pixel) {
-                    matched += 1;
-                }
-            }
-            return matched > 0 && matched * 1000 >= known * share;
-        }
         let (mut known, mut matched) = (0_u64, 0_u64);
         for (at, (cell, &hidden)) in self.colours.iter().zip(&self.hidden).enumerate() {
             if hidden {
@@ -1030,12 +972,13 @@ impl ColourWatch {
         {
             self.quiet = true;
         }
-        // A colour not seen while one of UP-TAKE's own windows (a card, the
-        // panel) lies over the area may only be covered: that reading leaves
-        // the state as it was, so the window going does not read as the
-        // colour appearing (review of `#194`, round 3). A slider step waits
+        // While one of UP-TAKE's own windows (a card, the panel) lies over
+        // the area, a reading cannot tell: a colour not seen may only be
+        // covered (review of `#194`, round 3), and covering the rest of the
+        // area can lift the colour's share without anything changing (round
+        // 5). Such a reading leaves the state as it was. A slider step waits
         // for a reading that is not covered (round 4).
-        if !now && reading.windowed && self.showing.is_some() {
+        if reading.windowed && self.showing.is_some() {
             return None;
         }
         if std::mem::take(&mut self.quiet) {
@@ -5667,8 +5610,6 @@ mod real_bars {
                             cells,
                             // The trace recorded brightness only: no colour.
                             colours: Vec::new(),
-                            pixels: Vec::new(),
-                            picture: (0, 0),
                             hidden,
                             edge: (number(3), number(4)),
                             // The trace did not record the host's word on
@@ -7400,7 +7341,6 @@ mod colour_target {
             Fingerprint::of_hiding(&shot, &[Rect::new(4, 4, 16, 16)])
                 .unwrap_or_else(|| unreachable!("a bitmap"))
                 .under_own_window(true)
-                .with_pixels(&shot)
         };
         let mut detector = colour_detector(green());
         assert_eq!(detector.observe(lit(GREEN)), Some(Event::Appeared));
@@ -7431,6 +7371,28 @@ mod colour_target {
         assert_eq!(detector.observe(lit(GREEN)), Some(Event::Appeared));
     }
 
+    /// Covering only the rest of the area lifts the colour's share of what is
+    /// seen, and is not the colour appearing (review of `#194`, round 5).
+    #[test]
+    fn covering_the_rest_of_the_area_is_not_the_colour_appearing() {
+        // Green over the left quarter of 64 by 32: 25 %, under a 50 % share.
+        let shot = || bitmap((64, 32), PAGE, Some(((0, 0, 16, 32), GREEN)));
+        let half = Tuning {
+            share_permille: 500,
+            ..green()
+        };
+        let mut detector = colour_detector(half);
+        let open = Fingerprint::of(&shot()).unwrap_or_else(|| unreachable!("a bitmap"));
+        assert_eq!(detector.observe(open.clone()), None, "25 % is not 50 %");
+        // A panel over the right 40 columns: green is 16 of 24 seen, 67 %.
+        let covered = Fingerprint::of_hiding(&shot(), &[Rect::new(24, 0, 40, 32)])
+            .unwrap_or_else(|| unreachable!("a bitmap"))
+            .under_own_window(true);
+        assert!(covered.shows_colour(GREEN, Tuning::default().closeness_permille, 500));
+        assert_eq!(detector.observe(covered), None, "covered");
+        assert_eq!(detector.observe(open), None, "uncovered");
+    }
+
     /// Moving the share slider sends no card either: a step that makes a
     /// showing colour count again re-takes it silently.
     #[test]
@@ -7450,71 +7412,6 @@ mod colour_target {
         assert_eq!(detector.observe(lit(GREEN)), None, "lowered back");
         assert_eq!(detector.observe(page()), None);
         assert_eq!(detector.observe(lit(GREEN)), Some(Event::Appeared));
-    }
-
-    /// A colour smaller than a cell, or across a cell's edge, is lost in the
-    /// cells' averages, and seen once the reading keeps its pixels (the
-    /// founder's rig pass of `#194`, 2026-12-10: *"The event doesn't fire
-    /// when too little of the color is shown"*). At the lowest share one
-    /// pixel is enough.
-    #[test]
-    fn a_colour_smaller_than_a_cell_is_seen_pixel_by_pixel() {
-        let closeness = Tuning::default().closeness_permille;
-        // Two by two pixels across four cells' corners: each cell is a
-        // quarter green at most, far from green on average.
-        let dot = bitmap((32, 32), PAGE, Some(((3, 3, 2, 2), GREEN)));
-        let averaged = Fingerprint::of(&dot).unwrap_or_else(|| unreachable!("a bitmap"));
-        assert!(
-            !averaged.shows_colour(GREEN, closeness, 0),
-            "lost in the averages"
-        );
-        let pixels = averaged.with_pixels(&dot);
-        assert!(pixels.shows_colour(GREEN, closeness, 0), "Any amount");
-        // 4 of 1,024 pixels is 3.9 thousandths.
-        assert!(pixels.shows_colour(GREEN, closeness, 3));
-        assert!(!pixels.shows_colour(GREEN, closeness, 4));
-        // One pixel.
-        let one = bitmap((32, 32), PAGE, Some(((17, 9, 1, 1), GREEN)));
-        let one = Fingerprint::of(&one)
-            .unwrap_or_else(|| unreachable!("a bitmap"))
-            .with_pixels(&one);
-        assert!(one.shows_colour(GREEN, closeness, 0));
-        // A page without it shows none.
-        let none = bitmap((32, 32), PAGE, None);
-        let none = Fingerprint::of(&none)
-            .unwrap_or_else(|| unreachable!("a bitmap"))
-            .with_pixels(&none);
-        assert!(!none.shows_colour(GREEN, closeness, 0));
-        // And through a detector, at the lowest share.
-        let mut detector = colour_detector(Tuning {
-            share_permille: 0,
-            ..green()
-        });
-        let blank = || {
-            let page = bitmap((32, 32), PAGE, None);
-            Fingerprint::of(&page)
-                .unwrap_or_else(|| unreachable!("a bitmap"))
-                .with_pixels(&page)
-        };
-        assert_eq!(detector.observe(blank()), None);
-        assert_eq!(detector.observe(pixels), Some(Event::Appeared));
-    }
-
-    /// A pixel under one of UP-TAKE's own windows (a hidden cell) is not
-    /// counted, and a picture averaged down keeps no pixels.
-    #[test]
-    fn pixels_skip_hidden_cells_and_need_a_full_size_picture() {
-        let closeness = Tuning::default().closeness_permille;
-        let dot = bitmap((32, 32), PAGE, Some(((1, 1, 1, 1), GREEN)));
-        let hidden = Fingerprint::of_hiding(&dot, &[Rect::new(0, 0, 4, 4)])
-            .unwrap_or_else(|| unreachable!("a bitmap"))
-            .with_pixels(&dot);
-        assert!(!hidden.shows_colour(GREEN, closeness, 0));
-        // An 8 by 8 picture of a 32 by 32 region (the GPU route): no pixels.
-        let small = bitmap((8, 8), PAGE, Some(((0, 0, 1, 1), GREEN)));
-        let print = Fingerprint::of_region(&small, Size::new(32, 32), &[])
-            .unwrap_or_else(|| unreachable!("a bitmap"));
-        assert_eq!(print.clone().with_pixels(&small), print);
     }
 
     /// A route switch re-anchors without a report: the colour already showing
