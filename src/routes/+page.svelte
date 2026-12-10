@@ -302,8 +302,7 @@ let renameField: HTMLInputElement | undefined = $state();
 /**
  * The paused label's box, in CSS pixels (`.paused-label`): at most 240 wide,
  * 12 in from the area's left; 15 tall (10 px text at 1.3, 1 px padding top
- * and bottom), 1 down from the area's top; 4 clear of the area when it is
- * drawn on its left (`.flipped`). The offsets are from inside the
+ * and bottom), 1 down from the area's top. The offsets are from inside the
  * area's 1.5 px border, where an absolutely placed child starts (review of
  * #210, round 5).
  */
@@ -313,47 +312,62 @@ const PAUSED_LABEL = {
   height: 15,
   top: 1,
   border: 1.5,
-  gap: 4,
 };
 
 /**
- * Where a paused area's label goes so it stays on the monitor holding the
- * area's top left corner (review of #210, rounds 1, 2, 5 and 6: a label lost
- * past a monitor's right, bottom or left edge). `left`: drawn outside the
- * area on its left, right-aligned, when the right side has less room than a
- * full label and less than the left side. `width`: its largest width, the
- * room on the side it is on, at most a full label; a longer name ends in an
- * ellipsis rather than leaving the monitor. `above`: drawn above the area
- * when it would run off the bottom. Nothing else is drawn where it goes: it
- * is hidden while the hover chrome is out, and a paused area draws no depth
- * or sticky mark (review of #210, round 4, on the founder's choice of
- * 2026-12-10).
+ * Where a paused area's label goes, as offsets from inside the area's border
+ * (where an absolutely placed child starts) and a largest width: 12 in and 1
+ * down where it fits, else moved and narrowed until its whole box is on the
+ * monitor holding most of the area (review of #210, rounds 1, 2, 5, 6 and 7:
+ * one edge at a time, the label was lost past a monitor's right, bottom and
+ * left edges, and with the area's corner between two monitors). A longer
+ * name ends in an ellipsis. Nothing else is drawn where it goes: it is hidden
+ * while the hover chrome is out, and a paused area draws no depth or sticky
+ * mark (review of #210, round 4, on the founder's choice of 2026-12-10).
  */
 function pausedLabelPlace(rect: CssRect): {
-  left: boolean;
-  above: boolean;
+  left: number;
+  top: number;
   width: number;
 } {
-  const frame = frames.find(
-    (frame) =>
-      rect.x >= frame.x &&
-      rect.x < frame.x + frame.width &&
-      rect.y >= frame.y &&
-      rect.y < frame.y + frame.height,
+  const shared = (frame: CssRect): number =>
+    Math.max(
+      0,
+      Math.min(rect.x + rect.width, frame.x + frame.width) -
+        Math.max(rect.x, frame.x),
+    ) *
+    Math.max(
+      0,
+      Math.min(rect.y + rect.height, frame.y + frame.height) -
+        Math.max(rect.y, frame.y),
+    );
+  const frame = frames.reduce<CssRect | undefined>(
+    (best, frame) => (!best || shared(frame) > shared(best) ? frame : best),
+    undefined,
   );
-  const full = PAUSED_LABEL.maxWidth;
-  if (!frame) return { left: false, above: false, width: full };
-  const inside = rect.x + PAUSED_LABEL.border;
-  const right = frame.x + frame.width - (inside + PAUSED_LABEL.left);
-  const leftRoom = inside - PAUSED_LABEL.gap - frame.x;
-  const left = right < full && leftRoom > right;
-  return {
-    left,
-    above:
-      rect.y + PAUSED_LABEL.border + PAUSED_LABEL.top + PAUSED_LABEL.height >
-      frame.y + frame.height,
-    width: Math.max(0, Math.min(full, left ? leftRoom : right)),
-  };
+  const insideX = rect.x + PAUSED_LABEL.border;
+  const insideY = rect.y + PAUSED_LABEL.border;
+  if (!frame) {
+    return {
+      left: PAUSED_LABEL.left,
+      top: PAUSED_LABEL.top,
+      width: PAUSED_LABEL.maxWidth,
+    };
+  }
+  const width = Math.min(PAUSED_LABEL.maxWidth, frame.width);
+  const clamp = (value: number, low: number, high: number): number =>
+    Math.max(low, Math.min(value, high));
+  const x = clamp(
+    insideX + PAUSED_LABEL.left,
+    frame.x,
+    frame.x + frame.width - width,
+  );
+  const y = clamp(
+    insideY + PAUSED_LABEL.top,
+    frame.y,
+    frame.y + frame.height - PAUSED_LABEL.height,
+  );
+  return { left: x - insideX, top: y - insideY, width };
 }
 
 function finishRenaming(cancel: boolean): void {
@@ -1098,9 +1112,7 @@ $effect(() => {
             {#if renaming?.id !== area.id && !area.showBar && !area.showClose}
             <span
               class="paused-label"
-              class:flipped={pausedLabelPlace(area.rect).left}
-              class:raised={pausedLabelPlace(area.rect).above}
-              style="max-width: {pausedLabelPlace(area.rect).width}px"
+              style="left: {pausedLabelPlace(area.rect).left}px; top: {pausedLabelPlace(area.rect).top}px; max-width: {pausedLabelPlace(area.rect).width}px"
               >{fill(language, 'area.paused.label', {
                 name: area.name || area.label,
                 state: text(language, 'area.held'),
@@ -1534,19 +1546,6 @@ $effect(() => {
   color: rgba(225, 228, 232, 0.96);
   white-space: nowrap;
   pointer-events: none;
-}
-
-/* Near its monitor's right edge, outside the area on its left, right-aligned,
-   so it stays on screen (pausedLabelPlace). */
-.paused-label.flipped {
-  left: auto;
-  right: calc(100% + 4px);
-}
-
-/* Near its monitor's bottom edge, above the area (pausedLabelPlace). */
-.paused-label.raised {
-  top: auto;
-  bottom: calc(100% + 4px);
 }
 
 /* The depth and sticky marks sit right of the status dot when the area has

@@ -842,96 +842,107 @@ describe('an area renders the badges its state earns and no others', () => {
     ).toHaveLength(2);
   });
 
-  // Review of #210, round 1, finding 3: a small area at its monitor's right
-  // edge would put the label past the screen, so it is drawn to the area's
-  // left. One away from the edge keeps it on the right.
-  test('a paused label near the right edge of its monitor flips left', async () => {
+  // Review of #210, rounds 1, 2, 5, 6 and 7: the paused label's whole box
+  // stays on the monitor holding most of the area, whichever edge the area
+  // is near, at any ratio, and with the area's corner between two monitors.
+  // The box is the area's inner corner (1.5 px border) plus the label's
+  // offsets, at its largest width.
+  test('a paused label stays on the monitor holding most of its area', async () => {
     const { container } = await mount();
-    await emit('overlay://state', state());
-    await emit('overlay://areas', {
-      areas: [area({ kind: 'watch', held: true, rect: [4470, 100, 10, 10] })],
+    const cases: {
+      dpr: number;
+      origin: [number, number];
+      monitors: [number, number, number, number][];
+      rect: [number, number, number, number];
+      on: [number, number, number, number];
+    }[] = [
+      // Right edge, bottom edge, the border alone tipping it (CSS y 703).
+      {
+        dpr: 1,
+        origin: [0, 0],
+        monitors: [[0, 0, 2560, 1440]],
+        rect: [2550, 100, 10, 10],
+        on: [0, 0, 2560, 1440],
+      },
+      {
+        dpr: 1,
+        origin: [0, 0],
+        monitors: [[0, 0, 2560, 1440]],
+        rect: [200, 1430, 10, 10],
+        on: [0, 0, 2560, 1440],
+      },
+      {
+        dpr: 2,
+        origin: [0, 0],
+        monitors: [[0, 0, 2560, 1440]],
+        rect: [200, 1406, 50, 50],
+        on: [0, 0, 1280, 720],
+      },
+      // Too narrow for a full label on either side (1080 px at 250 %).
+      {
+        dpr: 2.5,
+        origin: [0, 0],
+        monitors: [[0, 0, 1080, 1920]],
+        rect: [550, 100, 10, 10],
+        on: [0, 0, 432, 768],
+      },
+      // The corner between two staggered monitors (round 7).
+      {
+        dpr: 1,
+        origin: [0, -1080],
+        monitors: [
+          [0, 0, 1920, 1080],
+          [1920, -1080, 1920, 1080],
+        ],
+        rect: [1500, -200, 800, 400],
+        on: [0, 1080, 1920, 1080],
+      },
+    ];
+    for (const { dpr, origin, monitors, rect, on } of cases) {
+      Object.defineProperty(window, 'devicePixelRatio', {
+        value: dpr,
+        configurable: true,
+      });
+      await emit('overlay://state', state({ origin, monitors }));
+      await emit('overlay://areas', {
+        areas: [
+          area({
+            kind: 'watch',
+            held: true,
+            name: 'A name long enough to fill a whole paused label and more',
+            rect,
+          }),
+        ],
+      });
+      const label = container.querySelector<HTMLElement>('.paused-label');
+      const x =
+        (rect[0] - origin[0]) / dpr +
+        1.5 +
+        Number.parseFloat(label?.style.left ?? '');
+      const y =
+        (rect[1] - origin[1]) / dpr +
+        1.5 +
+        Number.parseFloat(label?.style.top ?? '');
+      const width = Number.parseFloat(label?.style.maxWidth ?? '');
+      const where = `${rect} at ${dpr}`;
+      expect(width, where).toBeGreaterThan(0);
+      expect(x, where).toBeGreaterThanOrEqual(on[0]);
+      expect(y, where).toBeGreaterThanOrEqual(on[1]);
+      expect(x + width, where).toBeLessThanOrEqual(on[0] + on[2]);
+      expect(y + 15, where).toBeLessThanOrEqual(on[1] + on[3]);
+    }
+    // Where it fits, it sits 12 in and 1 down.
+    Object.defineProperty(window, 'devicePixelRatio', {
+      value: 1,
+      configurable: true,
     });
-    expect(container.querySelector('.paused-label')?.classList).toContain(
-      'flipped',
-    );
+    await emit('overlay://state', state());
     await emit('overlay://areas', {
       areas: [area({ kind: 'watch', held: true, rect: [100, 100, 10, 10] })],
     });
-    expect(container.querySelector('.paused-label')?.classList).not.toContain(
-      'flipped',
-    );
-  });
-
-  // Review of #210, round 6: on a monitor too narrow for a full label on
-  // either side (1080 px at 250 %, 432 CSS px), the label goes to the side
-  // with more room and is no wider than that room, so its whole box is on the
-  // monitor whatever the name's length.
-  test('a paused label is never wider than the room on its monitor', async () => {
-    const { container } = await mount();
-    Object.defineProperty(window, 'devicePixelRatio', {
-      value: 2.5,
-      configurable: true,
-    });
-    await emit('overlay://state', state({ monitors: [[0, 0, 1080, 1920]] }));
-    await emit('overlay://areas', {
-      areas: [
-        area({
-          kind: 'watch',
-          held: true,
-          name: 'A name long enough to fill a whole paused label and more',
-          rect: [550, 100, 10, 10],
-        }),
-      ],
-    });
     const label = container.querySelector<HTMLElement>('.paused-label');
-    expect(label?.classList).toContain('flipped');
-    const width = Number.parseFloat(label?.style.maxWidth ?? '');
-    // Right-aligned 4 px left of the area's inner edge (220 + 1.5 CSS px).
-    const leftEdge = 220 + 1.5 - 4 - width;
-    expect(width).toBeGreaterThan(0);
-    expect(leftEdge).toBeGreaterThanOrEqual(0);
-  });
-
-  // Review of #210, round 2: a small area at its monitor's bottom edge would
-  // put the label below the screen, at 100 % and at 200 %, so it is drawn
-  // above the area. Away from the edge it stays inside the area.
-  test('a paused label near the bottom of its monitor goes above the area', async () => {
-    const { container } = await mount();
-    await emit('overlay://state', state());
-    await emit('overlay://areas', {
-      areas: [area({ kind: 'watch', held: true, rect: [200, 1430, 10, 10] })],
-    });
-    expect(container.querySelector('.paused-label')?.classList).toContain(
-      'raised',
-    );
-    await emit('overlay://areas', {
-      areas: [area({ kind: 'watch', held: true, rect: [200, 100, 10, 10] })],
-    });
-    expect(container.querySelector('.paused-label')?.classList).not.toContain(
-      'raised',
-    );
-
-    Object.defineProperty(window, 'devicePixelRatio', {
-      value: 2,
-      configurable: true,
-    });
-    await emit('overlay://state', state());
-    await emit('overlay://areas', {
-      areas: [area({ kind: 'watch', held: true, rect: [200, 1412, 50, 50] })],
-    });
-    expect(container.querySelector('.paused-label')?.classList).toContain(
-      'raised',
-    );
-
-    // Review of #210, round 5: the label starts inside the area's 1.5 px
-    // border. At CSS y 703 it ends at 720.5, past the monitor's 720, which
-    // only the border tips over.
-    await emit('overlay://areas', {
-      areas: [area({ kind: 'watch', held: true, rect: [200, 1406, 50, 50] })],
-    });
-    expect(container.querySelector('.paused-label')?.classList).toContain(
-      'raised',
-    );
+    expect(label?.style.left).toBe('12px');
+    expect(label?.style.top).toBe('1px');
   });
 
   // Review of #200, round 3: on a small area the name badge (bottom left)
