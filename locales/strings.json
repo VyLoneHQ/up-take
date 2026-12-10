@@ -335,6 +335,11 @@
       "de": "angehalten",
       "de_from": "0a1997cb"
     },
+    "area.paused.label": {
+      "en": "{name} // {state}",
+      "de": "{name} // {state}",
+      "de_from": "5736aa9f"
+    },
     "menu.click_through": {
       "en": "Click-through",
       "de": "Durchklickbar",

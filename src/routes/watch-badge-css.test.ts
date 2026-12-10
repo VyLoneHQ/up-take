@@ -132,3 +132,55 @@ describe('the pulse timer', () => {
     expect(page).toContain('clearInterval(pulsing);');
   });
 });
+
+/**
+ * The founder's rig pass of 2026-12-02: a paused area's border and outer glow
+ * are grey, in every state it can be in, hover included. The rule has to come
+ * after the type's and the hover's own, which have the same specificity, so
+ * it is pinned in the source (jsdom draws no cascade).
+ */
+describe('a paused area is grey', () => {
+  const rest = page.match(/\.area\.watch\.held \{([^}]*)\}/)?.[1] ?? '';
+  const hover =
+    page.match(/\.area\.watch\.held\.hovered \{([^}]*)\}/)?.[1] ?? '';
+  const grey = /rgba\((\d+), \1, \1,/;
+
+  it('greys the border and the glow', () => {
+    for (const block of [rest, hover]) {
+      expect(block.match(/border-color: ([^;]*);/)?.[1]).toMatch(grey);
+      expect(block.match(/box-shadow: ([^;]*);/)?.[1]).toMatch(grey);
+    }
+  });
+
+  it('is written after the watch type and its hover, which it must win against', () => {
+    const at = (needle: string) => page.indexOf(needle);
+    expect(at('.area.watch.held {')).toBeGreaterThan(
+      at('.area.watch.hovered {'),
+    );
+  });
+});
+
+/**
+ * Review of #200, round 2: a paused area as small as 10 px still says which
+ * area it is. The label sits 12 px from the left, so a width capped to the
+ * area (`100% - 14px`) leaves it no room at all on a small area. It is capped
+ * by a fixed width instead and runs past the area's edge, which nothing clips.
+ * jsdom does no layout, so the rule is pinned in the source.
+ */
+describe('the paused label does not depend on the area being wide', () => {
+  const block = page.match(/\.paused-label \{([^}]*)\}/)?.[1] ?? '';
+
+  it('drops below the close control when that is inside the area', () => {
+    const lowered =
+      page.match(/\.paused-label\.below-close \{([^}]*)\}/)?.[1] ?? '';
+    // The control is 18 px tall at the top edge.
+    expect(Number(lowered.match(/top: (\d+)px;/)?.[1])).toBeGreaterThanOrEqual(
+      19,
+    );
+  });
+
+  it('is not capped to the area', () => {
+    expect(block).not.toContain('%');
+    expect(block).toMatch(/max-width: \d+px;/);
+  });
+});
