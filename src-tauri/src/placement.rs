@@ -4159,13 +4159,17 @@ fn gesture_rect(gesture: Gesture, pointer: Point) -> Option<(i32, i32, u32, u32)
                 interaction::snap_move(drawn, &monitors)
             }
         }
-        Gesture::Move { start, .. } => {
+        Gesture::Move { id, start } => {
             let moved = interaction::move_by(start, dx, dy);
-            if free {
+            let rect = if free {
                 interaction::contain(moved, &monitors)
             } else {
                 interaction::settle_move(moved, &monitors)
+            };
+            if left_its_place(start, rect) {
+                crate::watch::note_moved(id);
             }
+            rect
         }
         Gesture::Resize { start, resize, .. } => {
             let resized = interaction::resize_by(start, resize, dx, dy);
@@ -4184,6 +4188,16 @@ fn gesture_rect(gesture: Gesture, pointer: Point) -> Option<(i32, i32, u32, u32)
         }
     };
     Some(overlay::as_tuple(rect))
+}
+
+/// Whether a move gesture has taken its area somewhere else: the rectangle
+/// it would put the area at is not the one it started from. Asked at every
+/// step of the drag, so an area dragged away and straight back has left its
+/// place though it ends where it began, and a press that never moves it has
+/// not (review of `#211`, round 3: the button being down was taken as a
+/// move). What it means for a snapshot: [`crate::watch::note_moved`].
+fn left_its_place(start: Rect, rect: Rect) -> bool {
+    rect != start
 }
 
 /// Whether the user is holding `Alt`, which suppresses edge snapping.
@@ -5050,18 +5064,6 @@ pub(crate) fn area_in_gesture() -> Option<AreaId> {
     }
 }
 
-/// The area the user is dragging to another place, once the press has
-/// become a drag: a move, never a resize, and not a press that has not moved
-/// (the founder, 2026-12-15, `CQ-20261210-9239`: moving a snapshot area
-/// counts as its snapshot gone; review of `#211`, round 2: a resize is told
-/// from a move by the gesture, not by the size it ends at).
-pub(crate) fn area_being_moved() -> Option<AreaId> {
-    match *lock(&GESTURE) {
-        Some(Gesture::Move { id, .. }) if is_dragging() => Some(id),
-        _ => None,
-    }
-}
-
 /// Locks a mutex, treating poisoning as recoverable: everything under these
 /// locks is plain data that stays valid after a panic, and architecture §5
 /// forbids `unwrap`.
@@ -5083,6 +5085,19 @@ mod tests {
     use uptake_core::interaction;
 
     use crate::payload_keys::{assert_keys, assert_payload_coverage};
+
+    /// Review of `#211`, round 3, finding 1: a press on an area that never
+    /// takes it anywhere is no move, and a drag that does is one, wherever
+    /// it ends.
+    #[test]
+    fn only_a_move_that_left_its_place_is_noted() {
+        let start = Rect::new(100, 100, 300, 200);
+        assert!(
+            !super::left_its_place(start, start),
+            "a press that did not move it"
+        );
+        assert!(super::left_its_place(start, Rect::new(101, 100, 300, 200)));
+    }
 
     /// The founder's 2026-09-23 reports: Placement's keys did nothing when
     /// another program had the keyboard. The hook takes exactly those keys, in

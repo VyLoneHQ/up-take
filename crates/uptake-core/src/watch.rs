@@ -878,9 +878,11 @@ impl Pixels {
             .is_some_and(|table| self.square(table, x, y) != 0)
     }
 
-    /// This picture as a reference: its whole [`CELL`] squares from the top
-    /// left (a part-square at the right or bottom edge is left out), each
-    /// weighing its pixels, with the squares under a window left out.
+    /// This picture as a reference: [`CELL`] squares from the top left, the
+    /// last column and row flush with the right and bottom edges where a side
+    /// is not a multiple of [`CELL`] ([`square_start`]), so every pixel is in
+    /// one; each weighs a whole square, and the squares under a window are
+    /// left out.
     fn reference(&self) -> Reference {
         // Where a side is not a multiple of CELL, the last square sits flush
         // with the edge and shares a few pixels with the one before it, so
