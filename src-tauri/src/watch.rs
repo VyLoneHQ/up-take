@@ -391,6 +391,19 @@ fn look(app: &AppHandle) -> (Vec<Target>, bool) {
     (targets, switched_on)
 }
 
+/// The snapshot areas the store holds, reading or not: a paused or switched
+/// off area keeps its snapshot for when it reads again (review of `#211`,
+/// round 1).
+fn snapshot_areas(app: &AppHandle) -> Vec<AreaId> {
+    let store = app.state::<Mutex<AreaStore>>();
+    let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+    store
+        .iter()
+        .filter(|area| area.kind == AreaType::Watch && area.watch == Watch::Snapshot)
+        .map(|area| area.id)
+        .collect()
+}
+
 /// Whether `target` is still what the store holds and still reads: switched
 /// on, unmoved, not renamed, not paused. Checked right before its capture.
 fn still_watching(app: &AppHandle, target: Target) -> bool {
@@ -735,6 +748,8 @@ fn mark_on_screen(mark: Rect, monitors: &[Rect]) -> bool {
 trait Host {
     /// The areas to read, and whether any watch area is switched on.
     fn look(&mut self) -> (Vec<Target>, bool);
+    /// Every snapshot area the store holds, reading or not.
+    fn snapshot_areas(&mut self) -> Vec<AreaId>;
     /// The overlay state, and whether UP-TAKE's drawing is in captures.
     fn state(&mut self) -> (OverlayState, bool);
     /// The area a move or resize is under way on, if any.
@@ -836,6 +851,9 @@ impl AppHost<'_> {
 impl Host for AppHost<'_> {
     fn look(&mut self) -> (Vec<Target>, bool) {
         look(self.app)
+    }
+    fn snapshot_areas(&mut self) -> Vec<AreaId> {
+        snapshot_areas(self.app)
     }
     fn hold(&mut self, regions: &[Rect]) {
         let _ = uptake_capture::warm::watch_hold(regions);
@@ -1059,11 +1077,12 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
     let mut soon: Option<Duration> = None;
     watchers.retain(|id, _| Some(*id) != moving && targets.iter().any(|target| target.id == *id));
     colours.retain(|id, _| targets.iter().any(|target| target.id == *id));
-    snapshots.retain(|id, _| {
-        targets
-            .iter()
-            .any(|target| target.id == *id && target.watch == Watch::Snapshot)
-    });
+    // A snapshot is kept while its area is a snapshot area, whether it
+    // reads or not: kept only for the areas reading, a paused area lost it
+    // whenever another area read, and took whatever it showed next as its
+    // snapshot when it read again (review of `#211`, round 1).
+    let snapshot_areas = host.snapshot_areas();
+    snapshots.retain(|id, _| snapshot_areas.contains(id));
     for target in targets {
         // Asked again right before each capture, not only once a pass: a
         // pass reads its areas one after another, each capture taking up
@@ -1434,6 +1453,8 @@ mod tests {
             /// Win+Shift+S: every pixel left of this desktop x darkened to
             /// six tenths, the rest shown bright as a selection shows it.
             dim_left_of: Option<i32>,
+            /// Snapshot areas the store holds that do not read: paused.
+            resting: Vec<AreaId>,
         }
 
         impl Fake {
@@ -1459,6 +1480,7 @@ mod tests {
                     patch: None,
                     track: None,
                     dim_left_of: None,
+                    resting: Vec::new(),
                 }
             }
         }
@@ -1466,6 +1488,14 @@ mod tests {
         impl Host for Fake {
             fn look(&mut self) -> (Vec<Target>, bool) {
                 (self.targets.clone(), !self.targets.is_empty())
+            }
+            fn snapshot_areas(&mut self) -> Vec<AreaId> {
+                self.targets
+                    .iter()
+                    .filter(|target| target.watch == Watch::Snapshot)
+                    .map(|target| target.id)
+                    .chain(self.resting.iter().copied())
+                    .collect()
             }
             fn state(&mut self) -> (OverlayState, bool) {
                 self.state
@@ -1737,6 +1767,35 @@ mod tests {
             assert_eq!(fake.notified, vec![Event::Matched]);
             // Moved a little, the picture still in it: no news.
             fake.targets[0].bounds = Rect::new(104, 102, 300, 200);
+            run(&mut fake, &mut memory, 3);
+            assert_eq!(fake.notified, vec![Event::Matched]);
+        }
+
+        /// Review of `#211`, round 1, finding 1: snapshots were kept only for
+        /// the areas reading, so pausing one while another read dropped its
+        /// snapshot, and it took whatever it showed when it read again. A
+        /// paused area keeps it: its picture gone while paused and back
+        /// after is a match.
+        #[test]
+        fn a_paused_area_keeps_its_snapshot() {
+            let bounds = Rect::new(100, 100, 300, 200);
+            let mut list = targets_for(&[bounds, Rect::new(900, 100, 300, 200)], Watch::Snapshot);
+            list[0].tuning.snapshot = 1;
+            let mut fake = Fake::new(list);
+            let mark = Rect::new(150, 130, 90, 60);
+            fake.patch = Some((mark, 40));
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            // Paused, while the other area goes on reading.
+            let paused = fake.targets.remove(0);
+            fake.resting = vec![paused.id];
+            run(&mut fake, &mut memory, 4);
+            fake.patch = None;
+            fake.targets.insert(0, paused);
+            fake.resting.clear();
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "{:?}", fake.notified);
+            fake.patch = Some((mark, 40));
             run(&mut fake, &mut memory, 3);
             assert_eq!(fake.notified, vec![Event::Matched]);
         }
