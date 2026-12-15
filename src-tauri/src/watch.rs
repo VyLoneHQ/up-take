@@ -1838,12 +1838,15 @@ mod tests {
 
         /// The founder's rig pass of 2026-12-10 (`I-511`): he moved the area
         /// off the picture he had taken and back onto it, and no card came.
-        /// Each move restarts the area's watcher, so the reading back on the
-        /// picture was a first reading, which says nothing. Whether the
-        /// snapshot showed is kept with it, so the return is a match; and a
-        /// move that keeps it in view is not.
+        /// Each change of the area's bounds restarts its watcher, so the
+        /// reading back on the picture was a first reading, which says
+        /// nothing. Whether the snapshot showed is kept with it, so the return
+        /// is a match. The bounds change here with no move noted, as when an
+        /// area follows its window (a move by the user is
+        /// [`a_move_of_the_area_counts_as_its_snapshot_gone`]), so a change
+        /// that keeps the picture in view is no news.
         #[test]
-        fn moving_the_area_off_its_snapshot_and_back_is_a_match() {
+        fn the_area_carried_off_its_snapshot_and_back_is_a_match() {
             let bounds = Rect::new(100, 100, 300, 200);
             let mut list = targets_for(&[bounds], Watch::Snapshot);
             list[0].tuning.snapshot = 1;
@@ -1860,7 +1863,8 @@ mod tests {
             fake.targets[0].bounds = bounds;
             run(&mut fake, &mut memory, 3);
             assert_eq!(fake.notified, vec![Event::Matched]);
-            // Moved a little, the picture still in it: no news.
+            // Carried a little, with no move noted, the picture still in it:
+            // no news.
             fake.targets[0].bounds = Rect::new(104, 102, 300, 200);
             run(&mut fake, &mut memory, 3);
             assert_eq!(fake.notified, vec![Event::Matched]);
