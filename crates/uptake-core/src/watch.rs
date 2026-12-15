@@ -708,6 +708,16 @@ impl Fingerprint {
     }
 }
 
+/// Where the square of the cell at `column, row` of a picture `width` by
+/// `height` pixels starts: on the [`CELL`] grid, except that the last column
+/// and row sit flush with the right and bottom edges.
+fn square_start(column: u32, row: u32, (width, height): (u32, u32)) -> (u32, u32) {
+    (
+        (column * CELL).min(width.saturating_sub(CELL)),
+        (row * CELL).min(height.saturating_sub(CELL)),
+    )
+}
+
 /// A snapshot to search for ([`Fingerprint::holds`]): the quarter-size
 /// greyscale picture a watch area already compares with, cell by cell, kept
 /// with its own size. Never a screenshot (the founder's decision of
@@ -720,6 +730,10 @@ pub struct Reference {
     rows: u32,
     cells: Vec<(u32, u32, u8, u64)>,
     total: u64,
+    /// For a reference taken from a reading's pixels ([`Pixels::reference`]),
+    /// its size in pixels: its last column and row of squares sit flush with
+    /// its right and bottom edges, so no pixel of it is left out.
+    pixels: Option<(u32, u32)>,
 }
 
 impl Reference {
@@ -740,6 +754,7 @@ impl Reference {
         known.sort_by_key(|&(_, _, level, _)| std::cmp::Reverse(level.abs_diff(background)));
         let total = known.iter().map(|&(_, _, _, weight)| weight).sum();
         Self {
+            pixels: None,
             columns,
             rows,
             cells: known,
@@ -751,6 +766,19 @@ impl Reference {
     #[must_use]
     pub const fn grid(&self) -> (u32, u32) {
         (self.columns, self.rows)
+    }
+
+    /// Its size in pixels: what a reading must at least be to hold it.
+    fn span(&self) -> (u32, u32) {
+        self.pixels
+            .unwrap_or((self.columns * CELL, self.rows * CELL))
+    }
+
+    /// Where the square of the cell at `column, row` starts, in pixels from
+    /// the reference's top left: flush with the edge for the last column
+    /// and row of a picture whose side is not a multiple of [`CELL`].
+    fn square_at(&self, column: u32, row: u32) -> (u32, u32) {
+        square_start(column, row, self.span())
     }
 }
 
@@ -854,17 +882,26 @@ impl Pixels {
     /// left (a part-square at the right or bottom edge is left out), each
     /// weighing its pixels, with the squares under a window left out.
     fn reference(&self) -> Reference {
-        let (columns, rows) = (self.width / CELL, self.height / CELL);
+        // Where a side is not a multiple of CELL, the last square sits flush
+        // with the edge and shares a few pixels with the one before it, so
+        // every pixel of the picture is compared (review of `#211`, round 2:
+        // a 15 by 15 snapshot kept only its top-left 12 by 12 pixels). Each
+        // square is a whole square of the picture, so each weighs the same.
+        let sides = |side: u32| if side < CELL { 0 } else { side.div_ceil(CELL) };
+        let (columns, rows) = (sides(self.width), sides(self.height));
+        let size = (self.width, self.height);
         let mut known = Vec::new();
         for row in 0..rows {
             for column in 0..columns {
-                let (x, y) = (column * CELL, row * CELL);
+                let (x, y) = square_start(column, row, size);
                 if !self.is_hidden(x, y) {
                     known.push((column, row, self.level(x, y), u64::from(CELL * CELL)));
                 }
             }
         }
-        Reference::ordered(columns, rows, known)
+        let mut reference = Reference::ordered(columns, rows, known);
+        reference.pixels = Some(size);
+        reference
     }
 
     /// [`Fingerprint::holds`] at every pixel offset. A square of `reference`
@@ -872,7 +909,7 @@ impl Pixels {
     /// picture that came back shifted by any number of whole pixels reads
     /// exactly as it did.
     fn holds(&self, reference: &Reference, needed_permille: u16) -> bool {
-        let (span_x, span_y) = (reference.columns * CELL, reference.rows * CELL);
+        let (span_x, span_y) = reference.span();
         if reference.cells.is_empty() || span_x > self.width || span_y > self.height {
             return false;
         }
@@ -881,7 +918,8 @@ impl Pixels {
         let try_at = |dx: u32, dy: u32| -> bool {
             let (mut known, mut missed) = (0_u64, 0_u64);
             for &(column, row, level, weight) in &reference.cells {
-                let (x, y) = (dx + column * CELL, dy + row * CELL);
+                let (x, y) = reference.square_at(column, row);
+                let (x, y) = (dx + x, dy + y);
                 if self.is_hidden(x, y) {
                     continue;
                 }
@@ -943,7 +981,8 @@ impl Pixels {
                 let running = first..last;
                 block_missed[running.clone()].fill(0);
                 for &(column, row, level, _) in block {
-                    let start = (dy + (row * CELL) as usize) * across + (column * CELL) as usize;
+                    let (x, y) = reference.square_at(column, row);
+                    let start = (dy + y as usize) * across + x as usize;
                     let squares = &levels[start + first..start + last];
                     let counts = &mut block_missed[running.clone()];
                     if let Some(hidden) = &hidden {
@@ -8558,6 +8597,45 @@ mod snapshot_target {
             }
         }
         assert!(searched(width, height, &area).holds(&reference, SIMILARITY_PERMILLE_DEFAULT));
+    }
+
+    /// Review of `#211`, round 2, finding 1: a snapshot whose sides are not a
+    /// multiple of [`CELL`] kept only its whole squares, so a 15 by 15
+    /// picture was 12 by 12: a change only in its last three columns and rows
+    /// still matched at 100 %, and an area of 14 by 14 could hold it. Every
+    /// pixel of it now counts, and it is still found wherever it is.
+    #[test]
+    fn every_pixel_of_a_snapshot_counts() {
+        let picture = noise_pixels(15, 15, 21);
+        let reference = searched(15, 15, &picture).as_reference();
+        assert!(searched(15, 15, &picture).holds(&reference, 1000));
+        let mut edged = picture.clone();
+        for (at, pixel) in edged.chunks_exact_mut(4).enumerate() {
+            let (x, y) = (at % 15, at / 15);
+            if x >= 12 || y >= 12 {
+                let far = 255 - pixel[0];
+                pixel[..3].copy_from_slice(&[far, far, far]);
+            }
+        }
+        assert!(
+            !searched(15, 15, &edged).holds(&reference, 1000),
+            "its edge changed"
+        );
+        let smaller: Vec<u8> = picture
+            .chunks_exact(15 * 4)
+            .take(14)
+            .flat_map(|line| line[..14 * 4].to_vec())
+            .collect();
+        assert!(
+            !searched(14, 14, &smaller).holds(&reference, SIMILARITY_PERMILLE.0),
+            "an area smaller than the snapshot cannot hold it"
+        );
+        let mut area = noise_pixels(40, 30, 22);
+        paste(&mut area, 40, &picture, 15, 3, 5);
+        assert!(
+            searched(40, 30, &area).holds(&reference, 1000),
+            "found at +3,+5"
+        );
     }
 
     /// Review of `#211`, round 1, finding 3: the last search's answer was

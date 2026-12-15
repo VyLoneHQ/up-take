@@ -5050,6 +5050,18 @@ pub(crate) fn area_in_gesture() -> Option<AreaId> {
     }
 }
 
+/// The area the user is dragging to another place, once the press has
+/// become a drag: a move, never a resize, and not a press that has not moved
+/// (the founder, 2026-12-15, `CQ-20261210-9239`: moving a snapshot area
+/// counts as its snapshot gone; review of `#211`, round 2: a resize is told
+/// from a move by the gesture, not by the size it ends at).
+pub(crate) fn area_being_moved() -> Option<AreaId> {
+    match *lock(&GESTURE) {
+        Some(Gesture::Move { id, .. }) if is_dragging() => Some(id),
+        _ => None,
+    }
+}
+
 /// Locks a mutex, treating poisoning as recoverable: everything under these
 /// locks is plain data that stays valid after a panic, and architecture §5
 /// forbids `unwrap`.

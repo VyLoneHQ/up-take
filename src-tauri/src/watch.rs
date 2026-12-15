@@ -754,6 +754,9 @@ trait Host {
     fn state(&mut self) -> (OverlayState, bool);
     /// The area a move or resize is under way on, if any.
     fn in_gesture(&mut self) -> Option<AreaId>;
+    /// The area the user is dragging to another place, if any: a move past
+    /// the drag threshold, never a resize.
+    fn area_being_moved(&mut self) -> Option<AreaId>;
     /// Whether `target` is still what the store holds and still reads.
     fn still_watching(&mut self, target: Target) -> bool;
     /// Whether the page's latest confirmation says `target`'s mark is seen,
@@ -871,6 +874,9 @@ impl Host for AppHost<'_> {
     fn in_gesture(&mut self) -> Option<AreaId> {
         crate::placement::area_in_gesture()
     }
+    fn area_being_moved(&mut self) -> Option<AreaId> {
+        crate::placement::area_being_moved()
+    }
     fn still_watching(&mut self, target: Target) -> bool {
         still_watching(self.app, target)
     }
@@ -981,27 +987,24 @@ struct KeptSnapshot {
     number: u32,
     reference: uptake_core::watch::Reference,
     showing: Option<(u16, bool)>,
-    /// Where the area was when last read.
-    bounds: Rect,
-    /// Whether the user has moved or resized the area since it was last
-    /// read ([`Host::in_gesture`]).
-    dragged: bool,
+    /// Whether the user has dragged the area to another place since it was
+    /// last read ([`Host::area_being_moved`]).
+    moved: bool,
 }
 
 impl KeptSnapshot {
-    /// Takes the area's bounds before a fresh watcher is given the snapshot.
-    /// The user MOVING the area counts as the snapshot gone, so finding it
-    /// after the move always notifies, also when the area was dragged off
-    /// the picture and straight back, where no reading happened in between
-    /// (the founder, 2026-12-15, `CQ-20261210-9239`: *"Yes, a move counts"*).
-    /// A gesture that changed the area's size is a resize, which keeps the
-    /// judgement, and so does an area following its window, which is no
-    /// gesture of the user's.
-    fn arrive(&mut self, bounds: Rect, similarity_permille: u16) {
-        if std::mem::take(&mut self.dragged) && bounds.size == self.bounds.size {
+    /// Before a fresh watcher is given the snapshot: the user MOVING the
+    /// area counts as the snapshot gone, so finding it after the move always
+    /// notifies, also when the area was dragged off the picture and straight
+    /// back, where no reading happened in between (the founder, 2026-12-15,
+    /// `CQ-20261210-9239`: *"Yes, a move counts"*). A resize keeps the
+    /// judgement, whatever size it ends at (review of `#211`, round 2), and
+    /// so does an area following its window, which is no gesture of the
+    /// user's.
+    fn arrive(&mut self, similarity_permille: u16) {
+        if std::mem::take(&mut self.moved) {
             self.showing = Some((similarity_permille, false));
         }
-        self.bounds = bounds;
     }
 }
 
@@ -1105,8 +1108,11 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
     // snapshot when it read again (review of `#211`, round 1).
     let snapshot_areas = host.snapshot_areas();
     snapshots.retain(|id, _| snapshot_areas.contains(id));
-    if let Some(kept) = moving.and_then(|id| snapshots.get_mut(&id)) {
-        kept.dragged = true;
+    if let Some(kept) = host
+        .area_being_moved()
+        .and_then(|id| snapshots.get_mut(&id))
+    {
+        kept.moved = true;
     }
     for target in targets {
         // Asked again right before each capture, not only once a pass: a
@@ -1123,10 +1129,10 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
         // latest confirmation for these bounds in this overlay state.
         let on_monitor = mark_on_screen(mark(target.bounds), &monitors);
         let shown = on_monitor && host.mark_seen(target, state.0);
-        if gesture_now == Some(target.id)
+        if host.area_being_moved() == Some(target.id)
             && let Some(kept) = snapshots.get_mut(&target.id)
         {
-            kept.dragged = true;
+            kept.moved = true;
         }
         let gestures = [moving, gesture_now];
         match gate(target.id, now == state, gestures, still, shown) {
@@ -1306,7 +1312,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
             && let Some(kept) = snapshots.get_mut(&target.id)
             && kept.number == target.tuning.snapshot
         {
-            kept.arrive(target.bounds, target.tuning.similarity_permille);
+            kept.arrive(target.tuning.similarity_permille);
             watcher
                 .detector
                 .restore_snapshot(kept.number, kept.reference.clone(), kept.showing);
@@ -1323,8 +1329,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                             number,
                             reference: taken.clone(),
                             showing,
-                            bounds: target.bounds,
-                            dragged: false,
+                            moved: false,
                         },
                     );
                 }
@@ -1488,6 +1493,8 @@ mod tests {
             dim_left_of: Option<i32>,
             /// Snapshot areas the store holds that do not read: paused.
             resting: Vec<AreaId>,
+            /// What [`Host::area_being_moved`] answers, one ask at a time.
+            moves: VecDeque<Option<AreaId>>,
         }
 
         impl Fake {
@@ -1514,6 +1521,7 @@ mod tests {
                     track: None,
                     dim_left_of: None,
                     resting: Vec::new(),
+                    moves: VecDeque::new(),
                 }
             }
         }
@@ -1535,6 +1543,9 @@ mod tests {
             }
             fn in_gesture(&mut self) -> Option<AreaId> {
                 self.gestures.pop_front().flatten()
+            }
+            fn area_being_moved(&mut self) -> Option<AreaId> {
+                self.moves.pop_front().flatten()
             }
             fn still_watching(&mut self, _target: Target) -> bool {
                 self.still
@@ -1837,7 +1848,8 @@ mod tests {
         /// the area off his picture and straight back, no reading happened in
         /// between, and no card came. A move of the area counts as the
         /// snapshot gone, so finding it after the move notifies, though the
-        /// area ends where it began. A resize does not.
+        /// area ends where it began. A resize does not, whatever size it ends
+        /// at (review of `#211`, round 2).
         #[test]
         fn a_move_of_the_area_counts_as_its_snapshot_gone() {
             let bounds = Rect::new(100, 100, 300, 200);
@@ -1850,10 +1862,16 @@ mod tests {
             run(&mut fake, &mut memory, 4);
             // Dragged away and back: only the gesture is seen.
             fake.gestures = std::iter::repeat_n(Some(id), 6).collect();
+            fake.moves = std::iter::repeat_n(Some(id), 6).collect();
             run(&mut fake, &mut memory, 3);
             run(&mut fake, &mut memory, 3);
             assert_eq!(fake.notified, vec![Event::Matched]);
-            // Made larger by a gesture, the picture still in it: no news.
+            // Resized away and back to the same size: no news.
+            fake.gestures = std::iter::repeat_n(Some(id), 6).collect();
+            run(&mut fake, &mut memory, 3);
+            run(&mut fake, &mut memory, 3);
+            assert_eq!(fake.notified, vec![Event::Matched]);
+            // Made larger by a resize, the picture still in it: no news.
             fake.gestures = std::iter::repeat_n(Some(id), 6).collect();
             run(&mut fake, &mut memory, 3);
             fake.targets[0].bounds = Rect::new(100, 100, 400, 300);
