@@ -1111,6 +1111,14 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
     let notes = host.notes();
     let snapshot_areas = host.snapshot_areas();
     snapshots.retain(|id, _| snapshot_areas.contains(id) && !notes.rechosen.contains(id));
+    // Its watcher too: an area switched to another choice and back between
+    // two passes has the same target as before, so its watcher would keep
+    // the old snapshot and give it back (review of `#211`, round 4).
+    for id in &notes.rechosen {
+        if let Some(watcher) = watchers.remove(id) {
+            keep_colour(colours, *id, &watcher);
+        }
+    }
     // A moved snapshot area starts again, so its fresh watcher is given the
     // snapshot as gone ([`KeptSnapshot::arrive`]): an area dragged away and
     // straight back between two passes is where it was, and its watcher
@@ -1962,6 +1970,28 @@ mod tests {
             fake.patch = None;
             fake.targets.push(paused);
             fake.resting.clear();
+            run(&mut fake, &mut memory, 4);
+            fake.patch = Some((mark, 40));
+            run(&mut fake, &mut memory, 3);
+            assert!(fake.notified.is_empty(), "{:?}", fake.notified);
+        }
+
+        /// Review of `#211`, round 4: the same while the area reads. Switched
+        /// away and back between two passes, its target is as it was, so its
+        /// watcher kept the old snapshot.
+        #[test]
+        fn a_reading_snapshot_area_chosen_again_takes_a_new_snapshot() {
+            let bounds = Rect::new(100, 100, 300, 200);
+            let mut list = targets_for(&[bounds], Watch::Snapshot);
+            list[0].tuning.snapshot = 1;
+            let id = list[0].id;
+            let mut fake = Fake::new(list);
+            let mark = Rect::new(150, 130, 90, 60);
+            fake.patch = Some((mark, 40));
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            fake.notes.rechosen.insert(id);
+            fake.patch = None;
             run(&mut fake, &mut memory, 4);
             fake.patch = Some((mark, 40));
             run(&mut fake, &mut memory, 3);
