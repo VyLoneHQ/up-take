@@ -1127,20 +1127,25 @@ fn keep_colour(
 /// paused area watches, were never seen).
 #[derive(Debug, Default)]
 struct Notes {
-    /// Areas the user moved somewhere else (`placement`'s move gesture).
-    moved: std::collections::HashSet<AreaId>,
+    /// Areas the user moved somewhere else or resized (`placement`'s move
+    /// and resize gestures).
+    moved_or_resized: std::collections::HashSet<AreaId>,
     /// Areas whose choice of what to watch changed.
     rechosen: std::collections::HashSet<AreaId>,
 }
 
 static NOTES: Mutex<Option<Notes>> = Mutex::new(None);
 
-/// The user moved area `id` somewhere else, by a drag that left its place.
+/// The user moved or resized area `id`, by a drag that left its place.
 /// For a snapshot area this counts as its snapshot gone (the founder,
-/// 2026-12-15, `CQ-20261210-9239`: *"Yes, a move counts"*).
-pub(crate) fn note_moved(id: AreaId) {
+/// 2026-12-15, `CQ-20261210-9239`: *"Yes, a move counts"*; and 2026-12-16,
+/// `CQ-20261215-859e`: *"Resize counts too"*).
+pub(crate) fn note_moved_or_resized(id: AreaId) {
     let mut notes = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
-    notes.get_or_insert_with(Notes::default).moved.insert(id);
+    notes
+        .get_or_insert_with(Notes::default)
+        .moved_or_resized
+        .insert(id);
 }
 
 /// What area `id` watches changed: a snapshot it kept is not looked for
@@ -1168,22 +1173,24 @@ struct KeptSnapshot {
     number: u32,
     reference: uptake_core::watch::Reference,
     showing: Option<(u16, bool)>,
-    /// Whether the user has dragged the area to another place since it was
-    /// last read ([`note_moved`]).
-    moved: bool,
+    /// Whether the user has moved or resized the area since it was last
+    /// read ([`note_moved_or_resized`]).
+    moved_or_resized: bool,
 }
 
 impl KeptSnapshot {
-    /// Before a fresh watcher is given the snapshot: the user MOVING the
-    /// area counts as the snapshot gone, so finding it after the move always
-    /// notifies, also when the area was dragged off the picture and straight
-    /// back, where no reading happened in between (the founder, 2026-12-15,
-    /// `CQ-20261210-9239`: *"Yes, a move counts"*). A resize keeps the
-    /// judgement, whatever size it ends at (review of `#211`, round 2), and
-    /// so does an area following its window, which is no gesture of the
-    /// user's.
+    /// Before a fresh watcher is given the snapshot: the user MOVING or
+    /// RESIZING the area counts as the snapshot gone, so finding it after
+    /// the gesture always notifies, also when the area was dragged off the
+    /// picture and straight back, or resized away and back, where no reading
+    /// happened in between (the founder, 2026-12-15, `CQ-20261210-9239`:
+    /// *"Yes, a move counts"*; 2026-12-16, `CQ-20261215-859e`: *"Resize
+    /// counts too"*, which replaces round 2's rule that a resize keeps the
+    /// judgement). An area following its window keeps it, which is no
+    /// gesture of the user's, and so does a press that never changes the
+    /// area.
     fn arrive(&mut self, similarity_permille: u16) {
-        if std::mem::take(&mut self.moved) {
+        if std::mem::take(&mut self.moved_or_resized) {
             self.showing = Some((similarity_permille, false));
         }
     }
@@ -1261,13 +1268,14 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
             keep_colour(colours, *id, &watcher);
         }
     }
-    // A moved snapshot area starts again, so its fresh watcher is given the
-    // snapshot as gone ([`KeptSnapshot::arrive`]): an area dragged away and
-    // straight back between two passes is where it was, and its watcher
+    // A moved or resized snapshot area starts again, so its fresh watcher is
+    // given the snapshot as gone ([`KeptSnapshot::arrive`]): an area dragged
+    // or resized away and straight back between two passes is where it was,
+    // and its watcher
     // would otherwise keep judging it as before.
-    for id in &notes.moved {
+    for id in &notes.moved_or_resized {
         if let Some(kept) = snapshots.get_mut(id) {
-            kept.moved = true;
+            kept.moved_or_resized = true;
             if let Some(watcher) = watchers.remove(id) {
                 keep_colour(colours, *id, &watcher);
             }
@@ -1550,7 +1558,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                             number,
                             reference: taken.clone(),
                             showing,
-                            moved: false,
+                            moved_or_resized: false,
                         },
                     );
                 }
@@ -2119,10 +2127,11 @@ mod tests {
         /// the area off his picture and straight back, no reading happened in
         /// between, and no card came. A move of the area counts as the
         /// snapshot gone, so finding it after the move notifies, though the
-        /// area ends where it began. A resize does not, whatever size it ends
-        /// at (review of `#211`, round 2).
+        /// area ends where it began. A resize counts too, whatever size it
+        /// ends at (his answer of 2026-12-16, `CQ-20261215-859e`: *"Resize
+        /// counts too"*); a press that never changes the area does not.
         #[test]
-        fn a_move_of_the_area_counts_as_its_snapshot_gone() {
+        fn a_move_or_resize_of_the_area_counts_as_its_snapshot_gone() {
             let bounds = Rect::new(100, 100, 300, 200);
             let mut list = targets_for(&[bounds], Watch::Snapshot);
             list[0].tuning.snapshot = 1;
@@ -2133,7 +2142,7 @@ mod tests {
             run(&mut fake, &mut memory, 4);
             // Dragged away and back: only the gesture and its note are seen.
             fake.gestures = std::iter::repeat_n(Some(id), 6).collect();
-            fake.notes.moved.insert(id);
+            fake.notes.moved_or_resized.insert(id);
             run(&mut fake, &mut memory, 3);
             run(&mut fake, &mut memory, 3);
             assert_eq!(fake.notified, vec![Event::Matched]);
@@ -2144,25 +2153,34 @@ mod tests {
             fake.patch = Some((Rect::new(150, 130, 90, 60), 40));
             run(&mut fake, &mut memory, 3);
             assert_eq!(fake.notified, vec![Event::Matched, Event::Matched]);
-            fake.notes.moved.insert(id);
+            fake.notes.moved_or_resized.insert(id);
             run(&mut fake, &mut memory, 4);
             assert_eq!(
                 fake.notified,
                 vec![Event::Matched, Event::Matched, Event::Matched]
             );
             fake.notified.clear();
-            // Pressed and held without moving, or resized away and back to
-            // the same size: a gesture, and no note. No news.
+            // Pressed and held without changing it: a gesture, and no note.
+            // No news.
             fake.gestures = std::iter::repeat_n(Some(id), 6).collect();
             run(&mut fake, &mut memory, 3);
             run(&mut fake, &mut memory, 3);
             assert!(fake.notified.is_empty(), "{:?}", fake.notified);
-            // Made larger by a resize, the picture still in it: no news.
+            // Resized away and back to the same size: a gesture and its
+            // note. The snapshot is found again, so a card.
             fake.gestures = std::iter::repeat_n(Some(id), 6).collect();
+            fake.notes.moved_or_resized.insert(id);
+            run(&mut fake, &mut memory, 3);
+            run(&mut fake, &mut memory, 3);
+            assert_eq!(fake.notified, vec![Event::Matched]);
+            fake.notified.clear();
+            // Made larger by a resize, the picture still in it: a card.
+            fake.gestures = std::iter::repeat_n(Some(id), 6).collect();
+            fake.notes.moved_or_resized.insert(id);
             run(&mut fake, &mut memory, 3);
             fake.targets[0].bounds = Rect::new(100, 100, 400, 300);
             run(&mut fake, &mut memory, 3);
-            assert!(fake.notified.is_empty(), "{:?}", fake.notified);
+            assert_eq!(fake.notified, vec![Event::Matched]);
         }
 
         /// Review of `#211`, round 3, finding 3: with every area paused the
