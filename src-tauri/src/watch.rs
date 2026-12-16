@@ -2066,9 +2066,9 @@ mod tests {
         /// reading back on the picture was a first reading, which says
         /// nothing. Whether the snapshot showed is kept with it, so the return
         /// is a match. The bounds change here with no move noted, as when an
-        /// area follows its window (a move by the user is
-        /// [`a_move_of_the_area_counts_as_its_snapshot_gone`]), so a change
-        /// that keeps the picture in view is no news.
+        /// area follows its window (a move or resize by the user is
+        /// [`a_move_or_resize_of_the_area_counts_as_its_snapshot_gone`]), so
+        /// a change that keeps the picture in view is no news.
         #[test]
         fn the_area_carried_off_its_snapshot_and_back_is_a_match() {
             let bounds = Rect::new(100, 100, 300, 200);
