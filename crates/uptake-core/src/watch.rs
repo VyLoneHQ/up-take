@@ -25,12 +25,15 @@
 //! an area set to [`Watch::Colour`] keeps each cell's average colour too**
 //! (roadmap `1.61`): every other choice drops it as the reading is made
 //! ([`Fingerprint::without_colour`]), so what they hold stays greyscale.
-//! **An area set to [`Watch::Snapshot`] keeps more** (roadmap `1.61`): its
-//! snapshot, a quarter-size greyscale picture like a reading, kept until a
-//! new one is taken; and, between two searches, the last reading it searched
-//! with that reading's brightness at every pixel (two summed-area tables,
-//! `Pixels`), so an unchanged reading is not searched again. Both stay in
-//! memory and greyscale, and go with the area or its next snapshot.
+//! **An area set to [`Watch::Snapshot`] keeps more, and in colour**
+//! (roadmap `1.61`; colour since the founder's choice of 2026-12-16, after
+//! his rig pass, which replaces the greyscale of his decision of
+//! 2026-12-01): its snapshot, a quarter-size picture of the area's inside,
+//! one brightness and one average colour for every [`CELL`] by [`CELL`]
+//! square, kept until a new one is taken; and, between two searches, the
+//! last reading it searched with that reading's brightness and colour at
+//! every pixel (`Pixels`), so an unchanged reading is not searched again.
+//! Both stay in memory only, and go with the area or its next snapshot.
 //! (Until roadmap `1.61` it was at most 16 by 16 averages whatever the
 //! region's size; [`CELL`] says why that changed.)
 //!
@@ -90,8 +93,10 @@ pub enum Watch {
     Colour,
     /// Notify when the snapshot appears anywhere inside the area (roadmap
     /// `1.61`, the founder's decisions of 2026-12-01 and 2026-12-02): the
-    /// reference is the area's own greyscale reading at a quarter of its
-    /// size, never a screenshot, taken from the first reading after the area
+    /// reference is the area's own reading at a quarter of its size, inside
+    /// a margin ([`snapshot_margin`]), with each square's average colour since
+    /// 2026-12-16, never a full screenshot, taken from the first reading in
+    /// which something stands out after the area
     /// is set to this choice or after the user asks for a new one
     /// ([`Tuning::snapshot`]), and it keeps its own size. Each reading is
     /// searched for the position where the reference fits best, at the same
@@ -667,9 +672,7 @@ impl Fingerprint {
         if let Some(pixels) = &self.pixels {
             return pixels.holds(reference, needed_permille);
         }
-        if reference.cells.is_empty()
-            || reference.columns > self.columns
-            || reference.rows > self.rows
+        if !reference.stands_out() || reference.columns > self.columns || reference.rows > self.rows
         {
             return false;
         }
@@ -678,21 +681,18 @@ impl Fingerprint {
         let (spare_columns, spare_rows) =
             (self.columns - reference.columns, self.rows - reference.rows);
         let try_at = |dx: u32, dy: u32| -> bool {
-            let (mut known, mut missed) = (0_u64, 0_u64);
-            for &(column, row, level, weight) in &reference.cells {
-                let at = ((row + dy) * self.columns + column + dx) as usize;
-                if self.hidden[at] {
+            let mut tally = Tally::default();
+            for (at, &(column, row, level, weight)) in reference.cells.iter().enumerate() {
+                let cell = ((row + dy) * self.columns + column + dx) as usize;
+                if self.hidden[cell] {
                     continue;
                 }
-                known += weight;
-                if self.cells[at].abs_diff(level) > CELL_DELTA {
-                    missed += weight;
-                    if missed * 1000 > allowed {
-                        return false;
-                    }
+                let missed = self.cells[cell].abs_diff(level) > CELL_DELTA;
+                if !tally.count(at < reference.marks, weight, missed, allowed) {
+                    return false;
                 }
             }
-            known > 0 && (known - missed) * 1000 >= known * needed
+            tally.matches(needed)
         };
         if try_at(0, 0) {
             return true;
@@ -724,10 +724,74 @@ fn square_start(column: u32, row: u32, (width, height): (u32, u32)) -> (u32, u32
     )
 }
 
+/// One cell of a [`Reference`]: its column, row, brightness and weight.
+type Cell = (u32, u32, u8, u64);
+
+/// How far in from each edge of a reading its snapshot is taken, on a side
+/// `side` pixels long: a sixth of the side, at least 2 and at most 12
+/// pixels, and never so much that less than one [`CELL`] is left. An area
+/// put back that far off in each direction still holds all of its snapshot
+/// (the founder's choice of 2026-12-16, after his rig pass: an area the
+/// size of its snapshot had to be put back to the pixel). What lies in the
+/// margin is not compared.
+fn snapshot_margin(side: u32) -> u32 {
+    (side / 6).clamp(2, 12).min(side.saturating_sub(CELL) / 2)
+}
+
+/// How far one channel of a square's average colour, red, green or blue,
+/// may move in a snapshot's comparison before the square counts as
+/// different, in levels of 255. Four times [`CELL_DELTA`]: wide enough for
+/// the colour noise of a screen, narrow enough that a green mark and a grey
+/// one of the same brightness differ (the founder, 2026-12-16).
+pub const COLOUR_DELTA: u8 = 4 * CELL_DELTA;
+
+/// Whether two colours differ by more than [`COLOUR_DELTA`] in any channel.
+fn colour_differs(a: [u8; 3], b: [u8; 3]) -> bool {
+    a.iter().zip(b).any(|(&a, b)| a.abs_diff(b) > COLOUR_DELTA)
+}
+
+/// One position's comparison with a snapshot, cell by cell: the share that
+/// looks as it did, over the whole snapshot and over the cells that stand
+/// out on their own ([`Reference::marks`]). Both must reach the share asked
+/// for, so a match is the mark found, not only the page around it.
+#[derive(Debug, Default)]
+struct Tally {
+    known: u64,
+    missed: u64,
+    marked: u64,
+    marks_missed: u64,
+}
+
+impl Tally {
+    /// Counts one known cell; `false` once the misses are more than
+    /// `allowed` (the whole snapshot's weight times the share that may miss,
+    /// in thousandths), which no later cell can undo.
+    fn count(&mut self, mark: bool, weight: u64, missed: bool, allowed: u64) -> bool {
+        self.known += weight;
+        if mark {
+            self.marked += weight;
+        }
+        if missed {
+            self.missed += weight;
+            if mark {
+                self.marks_missed += weight;
+            }
+        }
+        self.missed * 1000 <= allowed
+    }
+
+    fn matches(&self, needed: u64) -> bool {
+        self.marked > 0
+            && (self.marked - self.marks_missed) * 1000 >= self.marked * needed
+            && (self.known - self.missed) * 1000 >= self.known * needed
+    }
+}
+
 /// A snapshot to search for ([`Fingerprint::holds`]): the quarter-size
-/// greyscale picture a watch area already compares with, cell by cell, kept
-/// with its own size. Never a screenshot (the founder's decision of
-/// 2026-12-01). Its cells are in the order the search tries them, most
+/// picture a watch area already compares with, cell by cell, kept with its
+/// own size, and for one taken from pixels each square's average colour
+/// too (the founder, 2026-12-16). Never a full screenshot (the founder's
+/// decision of 2026-12-01). Its cells are in the order the search tries them, most
 /// distinctive first, and carry their position, brightness and weight (the
 /// pixels the cell holds).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -736,20 +800,48 @@ pub struct Reference {
     rows: u32,
     cells: Vec<(u32, u32, u8, u64)>,
     total: u64,
+    /// How many of `cells`, from the first, stand out from the picture's
+    /// background ([`Reference::ordered_with`]): those must look as they did
+    /// on their own, so a blank page is never taken for a mark on one (the
+    /// founder's rig pass of 2026-12-16: a checkmark's snapshot matched an
+    /// empty page). None standing out, and there is nothing to look for.
+    marks: usize,
+    /// Each cell's average colour, in the order of `cells`, for a reference
+    /// taken from a reading's pixels: a green mark and a grey one of the same
+    /// brightness are not alike (the founder, 2026-12-16). `None` for one
+    /// taken from cells, which are greyscale.
+    colours: Option<Vec<[u8; 3]>>,
     /// For a reference taken from a reading's pixels ([`Pixels::reference`]),
     /// its size in pixels: its last column and row of squares sit flush with
     /// its right and bottom edges, so no pixel of it is left out.
     pixels: Option<(u32, u32)>,
+    /// Where it was taken in its reading, in pixels: the margin left around
+    /// it ([`Pixels::reference`]), and the first place it is looked for.
+    origin: (u32, u32),
 }
 
 impl Reference {
     /// A reference of `known` cells (column, row, brightness, weight), put in
     /// the order the search tries them: the most distinctive first.
-    fn ordered(columns: u32, rows: u32, mut known: Vec<(u32, u32, u8, u64)>) -> Self {
+    fn ordered(columns: u32, rows: u32, known: Vec<(u32, u32, u8, u64)>) -> Self {
+        Self::ordered_with(
+            columns,
+            rows,
+            known.into_iter().map(|cell| (cell, None)).collect(),
+        )
+    }
+
+    /// [`Self::ordered`], each cell with its average colour where the
+    /// picture has one. The cells that stand out from the background come
+    /// first, most distinctive first, and are counted in `marks`: a cell
+    /// stands out when its brightness is more than [`CELL_DELTA`] from the
+    /// level most of the picture has, or its colour more than
+    /// [`COLOUR_DELTA`] from that level's average colour.
+    fn ordered_with(columns: u32, rows: u32, mut known: Vec<(Cell, Option<[u8; 3]>)>) -> Self {
         // The level most of the picture has: a picture that is mostly one
         // flat colour is told from the rest by the cells that are not it.
         let mut levels = [0_u64; 256];
-        for &(_, _, level, weight) in &known {
+        for &((_, _, level, weight), _) in &known {
             levels[usize::from(level)] += weight;
         }
         let background = levels
@@ -757,15 +849,58 @@ impl Reference {
             .enumerate()
             .max_by_key(|&(level, &weight)| (weight, std::cmp::Reverse(level)))
             .map_or(0, |(level, _)| level as u8);
-        known.sort_by_key(|&(_, _, level, _)| std::cmp::Reverse(level.abs_diff(background)));
-        let total = known.iter().map(|&(_, _, _, weight)| weight).sum();
+        let (mut sum, mut count) = ([0_u64; 3], 0_u64);
+        for &((_, _, level, _), colour) in &known {
+            if let Some(colour) = colour.filter(|_| level == background) {
+                for (total, channel) in sum.iter_mut().zip(colour) {
+                    *total += u64::from(channel);
+                }
+                count += 1;
+            }
+        }
+        let back = (count > 0).then(|| sum.map(|total| (total / count) as u8));
+        let stands_out = |level: u8, colour: Option<[u8; 3]>| -> bool {
+            level.abs_diff(background) > CELL_DELTA
+                || matches!((colour, back), (Some(colour), Some(back)) if colour_differs(colour, back))
+        };
+        known.sort_by_key(|&((_, _, level, _), colour)| {
+            (
+                !stands_out(level, colour),
+                std::cmp::Reverse(level.abs_diff(background)),
+            )
+        });
+        let marks = known
+            .iter()
+            .take_while(|&&((_, _, level, _), colour)| stands_out(level, colour))
+            .count();
+        let total = known.iter().map(|&((_, _, _, weight), _)| weight).sum();
+        let colours = known
+            .first()
+            .is_some_and(|&(_, colour)| colour.is_some())
+            .then(|| {
+                known
+                    .iter()
+                    .map(|&(_, colour)| colour.unwrap_or_default())
+                    .collect()
+            });
         Self {
             pixels: None,
+            origin: (0, 0),
             columns,
             rows,
-            cells: known,
+            cells: known.into_iter().map(|(cell, _)| cell).collect(),
             total,
+            marks,
+            colours,
         }
+    }
+
+    /// Whether anything in it stands out from its background: a reference
+    /// with nothing that does would be found on any blank page of its
+    /// colour, so it is never kept as a snapshot.
+    #[must_use]
+    pub fn stands_out(&self) -> bool {
+        self.marks > 0
     }
 
     /// How many cells across and down the reference is.
@@ -808,6 +943,9 @@ struct Pixels {
     bright: Vec<u32>,
     /// The same for pixels UP-TAKE's own windows lie over, when any do.
     hidden: Option<Vec<u32>>,
+    /// Every pixel's colour, red, green and blue, row-major: what a square's
+    /// colour is checked against once its brightness matches.
+    colour: Vec<[u8; 3]>,
 }
 
 impl Pixels {
@@ -816,6 +954,7 @@ impl Pixels {
         let (w, h) = (width as usize, height as usize);
         let stride = w + 1;
         let mut bright = vec![0_u32; stride * (h + 1)];
+        let mut colour = vec![[0_u8; 3]; w * h];
         let pixels = bitmap.pixels();
         for y in 0..h {
             let mut row = 0_u32;
@@ -823,6 +962,7 @@ impl Pixels {
                 let at = (y * w + x) * 4;
                 if let Some(&[r, g, b, _]) = pixels.get(at..at + 4) {
                     row = row.wrapping_add(u32::from(luma(r, g, b)));
+                    colour[y * w + x] = [r, g, b];
                 }
                 bright[(y + 1) * stride + x + 1] = bright[y * stride + x + 1].wrapping_add(row);
             }
@@ -857,7 +997,22 @@ impl Pixels {
             height,
             bright,
             hidden,
+            colour,
         }
+    }
+
+    /// The average colour of the square at `x, y`.
+    fn colour_at(&self, x: u32, y: u32) -> [u8; 3] {
+        let w = self.width as usize;
+        let mut sum = [0_u32; 3];
+        for row in y as usize..(y + CELL) as usize {
+            for pixel in &self.colour[row * w + x as usize..row * w + (x + CELL) as usize] {
+                for (total, &channel) in sum.iter_mut().zip(pixel) {
+                    *total += u32::from(channel);
+                }
+            }
+        }
+        sum.map(|total| (total / (CELL * CELL)) as u8)
     }
 
     /// The sum over the [`CELL`] square whose top left is `x, y` in `table`.
@@ -890,25 +1045,36 @@ impl Pixels {
     /// one; each weighs a whole square, and the squares under a window are
     /// left out.
     fn reference(&self) -> Reference {
+        // Taken from inside the picture, [`snapshot_margin`] in from each
+        // edge, so an area put back by hand a few pixels off still holds
+        // all of it (the founder's rig pass of 2026-12-16: an area the size
+        // of its snapshot had to be put back to the pixel).
+        let (left, top) = (snapshot_margin(self.width), snapshot_margin(self.height));
+        let size = (self.width - 2 * left, self.height - 2 * top);
         // Where a side is not a multiple of CELL, the last square sits flush
         // with the edge and shares a few pixels with the one before it, so
-        // every pixel of the picture is compared (review of `#211`, round 2:
-        // a 15 by 15 snapshot kept only its top-left 12 by 12 pixels). Each
-        // square is a whole square of the picture, so each weighs the same.
+        // every pixel of the snapshot is compared (review of `#211`, round
+        // 2: a 15 by 15 snapshot kept only its top-left 12 by 12 pixels).
+        // Each square is a whole square of the picture, so each weighs the
+        // same.
         let sides = |side: u32| if side < CELL { 0 } else { side.div_ceil(CELL) };
-        let (columns, rows) = (sides(self.width), sides(self.height));
-        let size = (self.width, self.height);
+        let (columns, rows) = (sides(size.0), sides(size.1));
         let mut known = Vec::new();
         for row in 0..rows {
             for column in 0..columns {
                 let (x, y) = square_start(column, row, size);
+                let (x, y) = (left + x, top + y);
                 if !self.is_hidden(x, y) {
-                    known.push((column, row, self.level(x, y), u64::from(CELL * CELL)));
+                    known.push((
+                        (column, row, self.level(x, y), u64::from(CELL * CELL)),
+                        Some(self.colour_at(x, y)),
+                    ));
                 }
             }
         }
-        let mut reference = Reference::ordered(columns, rows, known);
+        let mut reference = Reference::ordered_with(columns, rows, known);
         reference.pixels = Some(size);
+        reference.origin = (left, top);
         reference
     }
 
@@ -918,30 +1084,38 @@ impl Pixels {
     /// exactly as it did.
     fn holds(&self, reference: &Reference, needed_permille: u16) -> bool {
         let (span_x, span_y) = reference.span();
-        if reference.cells.is_empty() || span_x > self.width || span_y > self.height {
+        if !reference.stands_out() || span_x > self.width || span_y > self.height {
             return false;
         }
         let needed = u64::from(needed_permille.min(1000));
         let allowed = reference.total * (1000 - needed);
+        // The whole comparison at one position, colour included: a square
+        // misses when its brightness is more than [`CELL_DELTA`] off, or
+        // any of its colour's channels more than [`COLOUR_DELTA`].
         let try_at = |dx: u32, dy: u32| -> bool {
-            let (mut known, mut missed) = (0_u64, 0_u64);
-            for &(column, row, level, weight) in &reference.cells {
+            let mut tally = Tally::default();
+            for (at, &(column, row, level, weight)) in reference.cells.iter().enumerate() {
                 let (x, y) = reference.square_at(column, row);
                 let (x, y) = (dx + x, dy + y);
                 if self.is_hidden(x, y) {
                     continue;
                 }
-                known += weight;
-                if self.level(x, y).abs_diff(level) > CELL_DELTA {
-                    missed += weight;
-                    if missed * 1000 > allowed {
-                        return false;
-                    }
+                let missed = self.level(x, y).abs_diff(level) > CELL_DELTA
+                    || reference
+                        .colours
+                        .as_ref()
+                        .and_then(|colours| colours.get(at))
+                        .is_some_and(|&colour| colour_differs(self.colour_at(x, y), colour));
+                if !tally.count(at < reference.marks, weight, missed, allowed) {
+                    return false;
                 }
             }
-            known > 0 && (known - missed) * 1000 >= known * needed
+            tally.matches(needed)
         };
-        if try_at(0, 0) {
+        // Where it was taken first: an area that did not move finds it there
+        // at once.
+        let (ox, oy) = reference.origin;
+        if ox + span_x <= self.width && oy + span_y <= self.height && try_at(ox, oy) {
             return true;
         }
         // Every pixel offset is some 500,000 positions in a 1080p area. Each
@@ -956,8 +1130,14 @@ impl Pixels {
         // the share is counted in cells. A position with more misses than
         // `most` fails `try_at`'s comparison whatever its unknown cells,
         // since those only lower what may be missed.
+        // The brightness alone narrows the positions, the cells that stand
+        // out first and on their own; a position left is then compared
+        // whole, colour included ([`Tally`], `try_at`).
         let cells = reference.cells.len() as u64;
         let most = cells * (1000 - needed) / 1000;
+        let marks = reference.marks as u64;
+        let most_marks = marks * (1000 - needed) / 1000;
+        let (marked, rest) = reference.cells.split_at(reference.marks);
         let across = (self.width - CELL + 1) as usize;
         let down = (self.height - CELL + 1) as usize;
         let mut levels = vec![0_u8; across * down];
@@ -976,16 +1156,31 @@ impl Pixels {
         // positions to an instruction where the totals' words take four.
         let mut block_missed = vec![0_u8; positions];
         let mut block_unknown = vec![0_u8; positions];
-        let matches = |missed: u32, unknown: u32| -> bool {
-            let known = cells - u64::from(unknown);
+        let matches = |of: u64, missed: u32, unknown: u32| -> bool {
+            let known = of - u64::from(unknown);
             known > 0 && (known - u64::from(missed)) * 1000 >= known * needed
         };
+        // Each position's misses and unknowns among the marks alone, kept
+        // when the rest begin.
+        let mut marks_missed = vec![0_u32; positions];
+        let mut marks_unknown = vec![0_u32; positions];
         for dy in 0..=(self.height - span_y) as usize {
             missed.fill(0);
             unknown.fill(0);
             // The positions of this row still in the running, `first..last`.
             let (mut first, mut last) = (0, positions);
-            for block in reference.cells.chunks(NARROW_EVERY) {
+            let mut kept = false;
+            let blocks = marked
+                .chunks(NARROW_EVERY)
+                .map(|block| (true, block))
+                .chain(rest.chunks(NARROW_EVERY).map(|block| (false, block)));
+            for (of_marks, block) in blocks {
+                if !of_marks && !kept {
+                    marks_missed[first..last].copy_from_slice(&missed[first..last]);
+                    marks_unknown[first..last].copy_from_slice(&unknown[first..last]);
+                    kept = true;
+                }
+                let most = if of_marks { most_marks } else { most };
                 let running = first..last;
                 block_missed[running.clone()].fill(0);
                 for &(column, row, level, _) in block {
@@ -1033,7 +1228,15 @@ impl Pixels {
                     break;
                 }
             }
-            if (first..last).any(|dx| matches(missed[dx], unknown[dx])) {
+            if !kept {
+                marks_missed[first..last].copy_from_slice(&missed[first..last]);
+                marks_unknown[first..last].copy_from_slice(&unknown[first..last]);
+            }
+            if (first..last).any(|dx| {
+                matches(marks, marks_missed[dx], marks_unknown[dx])
+                    && matches(cells, missed[dx], unknown[dx])
+                    && try_at(dx as u32, dy as u32)
+            }) {
                 return true;
             }
         }
@@ -1440,8 +1643,8 @@ pub struct Detector {
 /// 2026-12-02).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SnapshotWatch {
-    /// The snapshot: brightness only (the founder's decision: a greyscale
-    /// picture at a quarter of the area's size), `None` until taken.
+    /// The snapshot: a picture at a quarter of the area's size, brightness
+    /// and colour ([`Reference`]), `None` until taken.
     reference: Option<Reference>,
     similarity_permille: u16,
     /// Which snapshot the area asked for ([`Tuning::snapshot`]).
@@ -1511,11 +1714,13 @@ impl SnapshotWatch {
             // neither is one with no pixel left to compare: a tiny area whose
             // every square the border mask hides would keep a snapshot that
             // can never match, also after it is made larger (review of
-            // `#211`, round 6). The next reading that shows something is
-            // taken instead.
+            // `#211`, round 6), and neither is one where nothing stands out
+            // from the background, which any blank page of its colour would
+            // match (the founder's rig pass of 2026-12-16). The next reading
+            // that shows something is taken instead.
             if !reading.windowed {
                 let taken = reading.as_reference();
-                if !taken.cells.is_empty() {
+                if taken.stands_out() {
                     self.reference = Some(taken);
                     self.showing = Some(true);
                     self.searched = None;
@@ -8248,8 +8453,11 @@ mod snapshot_target {
     use crate::bitmap::RgbaBitmap;
     use crate::geometry::{Rect, Size};
 
-    /// A 64 by 32 grey picture of `level`, with the left `covered` columns
-    /// painted `patch`.
+    /// A 64 by 32 grey picture of `level` with a small mark on it, an 8 by 8
+    /// square at 40, 12 of the opposite brightness, and the left `covered`
+    /// columns painted `patch` over both. A page with nothing on it is never
+    /// a snapshot ([`super::Reference::stands_out`]), so every picture here
+    /// carries the mark.
     fn picture(level: u8, covered: u32, patch: u8) -> Fingerprint {
         Fingerprint::of(&bitmap(level, covered, patch))
             .unwrap_or_else(|| unreachable!("a non-empty bitmap"))
@@ -8257,9 +8465,16 @@ mod snapshot_target {
 
     fn bitmap(level: u8, covered: u32, patch: u8) -> RgbaBitmap {
         let mut pixels = Vec::with_capacity(64 * 32 * 4);
-        for _y in 0..32_u32 {
+        for y in 0..32_u32 {
             for x in 0..64_u32 {
-                let value = if x < covered { patch } else { level };
+                let mark = (40..48).contains(&x) && (12..20).contains(&y);
+                let value = if x < covered {
+                    patch
+                } else if mark {
+                    level ^ 0x80
+                } else {
+                    level
+                };
                 pixels.extend_from_slice(&[value, value, value, 255]);
             }
         }
@@ -8623,33 +8838,53 @@ mod snapshot_target {
 
     /// Review of `#211`, round 2, finding 1: a snapshot whose sides are not a
     /// multiple of [`CELL`] kept only its whole squares, so a 15 by 15
-    /// picture was 12 by 12: a change only in its last three columns and rows
-    /// still matched at 100 %, and an area of 14 by 14 could hold it. Every
-    /// pixel of it now counts, and it is still found wherever it is.
+    /// picture was 12 by 12. Every pixel of the snapshot counts. Since the
+    /// founder's rig pass of 2026-12-16 the snapshot is taken from inside its
+    /// reading, [`super::snapshot_margin`] in from each edge (2 pixels on a
+    /// 15 pixel side, leaving 11): the margin is not compared, and an area
+    /// smaller than the reading but not than the snapshot holds it.
     #[test]
     fn every_pixel_of_a_snapshot_counts() {
+        assert_eq!(super::snapshot_margin(15), 2);
         let picture = noise_pixels(15, 15, 21);
         let reference = searched(15, 15, &picture).as_reference();
         assert!(searched(15, 15, &picture).holds(&reference, 1000));
-        let mut edged = picture.clone();
-        for (at, pixel) in edged.chunks_exact_mut(4).enumerate() {
-            let (x, y) = (at % 15, at / 15);
-            if x >= 12 || y >= 12 {
-                let far = 255 - pixel[0];
-                pixel[..3].copy_from_slice(&[far, far, far]);
+        let flipped = |inside: &dyn Fn(usize, usize) -> bool| {
+            let mut edged = picture.clone();
+            for (at, pixel) in edged.chunks_exact_mut(4).enumerate() {
+                if inside(at % 15, at / 15) {
+                    let far = 255 - pixel[0];
+                    pixel[..3].copy_from_slice(&[far, far, far]);
+                }
             }
-        }
+            edged
+        };
+        // The snapshot's own last column and row of pixels, 12, flush with
+        // its edge at 2 + 11.
+        let edge = flipped(&|x, y| x == 12 || y == 12);
         assert!(
-            !searched(15, 15, &edged).holds(&reference, 1000),
+            !searched(15, 15, &edge).holds(&reference, 1000),
             "its edge changed"
         );
-        let smaller: Vec<u8> = picture
-            .chunks_exact(15 * 4)
-            .take(14)
-            .flat_map(|line| line[..14 * 4].to_vec())
-            .collect();
+        let margin = flipped(&|x, y| x < 2 || y < 2 || x > 12 || y > 12);
         assert!(
-            !searched(14, 14, &smaller).holds(&reference, SIMILARITY_PERMILLE.0),
+            searched(15, 15, &margin).holds(&reference, 1000),
+            "only the margin changed"
+        );
+        let cut = |side: usize| -> Vec<u8> {
+            picture
+                .chunks_exact(15 * 4)
+                .skip(1)
+                .take(side)
+                .flat_map(|line| line[4..4 + side * 4].to_vec())
+                .collect()
+        };
+        assert!(
+            searched(13, 13, &cut(13)).holds(&reference, 1000),
+            "an area put back one pixel off on each side still holds it"
+        );
+        assert!(
+            !searched(10, 10, &cut(10)).holds(&reference, SIMILARITY_PERMILLE.0),
             "an area smaller than the snapshot cannot hold it"
         );
         let mut area = noise_pixels(40, 30, 22);
@@ -8925,6 +9160,103 @@ mod snapshot_target {
         assert!(!detector.wants_snapshot());
         assert_eq!(detector.observe(picture(30, 0, 0)), None);
         assert_eq!(detector.observe(picture(200, 0, 0)), Some(Event::Matched));
+    }
+
+    /// A `width` by `height` picture of the page colour `page` with a
+    /// `size` pixel square of `ink` whose top left is at `x, y`, and a
+    /// one-pixel line of `ink` through it, as a mark on a page is drawn.
+    fn marked(
+        (width, height): (u32, u32),
+        page: [u8; 3],
+        ink: [u8; 3],
+        (x, y, size): (u32, u32, u32),
+    ) -> Vec<u8> {
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for py in 0..height {
+            for px in 0..width {
+                let inside = (x..x + size).contains(&px) && (y..y + size).contains(&py);
+                let line = py == y + size / 2 && (x.saturating_sub(4)..x + size + 4).contains(&px);
+                let [r, g, b] = if inside || line { ink } else { page };
+                pixels.extend_from_slice(&[r, g, b, 255]);
+            }
+        }
+        pixels
+    }
+
+    /// The founder's rig pass of 2026-12-16: a checkmark's snapshot, a small
+    /// green mark on a dark page, notified over the empty page, at the
+    /// default similarity and at 100 %. The empty page scored 80.9 % against
+    /// it, all of it page. What stands out must look as it did on its own.
+    #[test]
+    fn a_blank_page_is_not_a_mark_on_it() {
+        const PAGE: [u8; 3] = [23, 30, 38];
+        let check = marked((27, 28), PAGE, [63, 185, 80], (10, 10, 7));
+        let reference = searched(27, 28, &check).as_reference();
+        assert!(reference.stands_out());
+        let blank = marked((27, 28), PAGE, PAGE, (0, 0, 0));
+        for needed in [SIMILARITY_PERMILLE.0, SIMILARITY_PERMILLE_DEFAULT, 1000] {
+            assert!(
+                !searched(27, 28, &blank).holds(&reference, needed),
+                "the empty page at {needed}"
+            );
+        }
+        assert!(searched(27, 28, &check).holds(&reference, 1000));
+        // And the empty page is never taken as a snapshot.
+        let mut detector = snapshot_detector(Tuning::default());
+        assert_eq!(detector.observe(searched(27, 28, &blank)), None);
+        assert!(detector.wants_snapshot(), "nothing stands out");
+        assert_eq!(detector.observe(searched(27, 28, &check)), None);
+        assert!(!detector.wants_snapshot(), "the mark is taken");
+    }
+
+    /// The same rig pass: an area put back over its label by hand, a few
+    /// pixels off, never found it, since the snapshot was the whole area and
+    /// a move keeps the size. Taken from inside the area, it is found
+    /// wherever the area lands within its margin.
+    #[test]
+    fn an_area_put_back_a_few_pixels_off_finds_its_snapshot() {
+        const PAGE: [u8; 3] = [23, 30, 38];
+        let screen = marked((200, 80), PAGE, [46, 160, 67], (60, 30, 20));
+        let area = |left: u32, top: u32| -> Vec<u8> {
+            screen
+                .chunks_exact(200 * 4)
+                .skip(top as usize)
+                .take(37)
+                .flat_map(|line| line[(left * 4) as usize..((left + 86) * 4) as usize].to_vec())
+                .collect()
+        };
+        let reference = searched(86, 37, &area(27, 22)).as_reference();
+        for (left, top) in [(27, 22), (28, 22), (27, 23), (25, 20), (33, 26)] {
+            assert!(
+                searched(86, 37, &area(left, top)).holds(&reference, SIMILARITY_PERMILLE_DEFAULT),
+                "put back at {left}, {top}"
+            );
+        }
+        assert!(
+            !searched(86, 37, &area(100, 22)).holds(&reference, SIMILARITY_PERMILLE.0),
+            "moved off the mark, it is nowhere in the area"
+        );
+    }
+
+    /// The founder, 2026-12-16 (fix C): a green mark and a grey one of the
+    /// same brightness are not alike, and the same green is. At a very low
+    /// similarity they still are: the squares along the mark's edge are
+    /// mostly page, and their colours differ by less than [`super::COLOUR_DELTA`].
+    #[test]
+    fn a_mark_of_another_colour_is_not_the_snapshot() {
+        const PAGE: [u8; 3] = [23, 30, 38];
+        let green = [46, 160, 67];
+        let grey = [super::luma(46, 160, 67); 3];
+        let reference =
+            searched(40, 40, &marked((40, 40), PAGE, green, (14, 14, 12))).as_reference();
+        assert!(
+            !searched(40, 40, &marked((40, 40), PAGE, grey, (14, 14, 12)))
+                .holds(&reference, SIMILARITY_PERMILLE_DEFAULT),
+            "grey of the same brightness"
+        );
+        assert!(
+            searched(40, 40, &marked((40, 40), PAGE, green, (14, 14, 12))).holds(&reference, 1000)
+        );
     }
 
     /// The similarity is kept in its range, and only this mode notifies of a

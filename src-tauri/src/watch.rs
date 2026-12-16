@@ -25,9 +25,10 @@
 //!   size: about 130,000 values for an area the size of a 1080p monitor. The
 //!   detector keeps up to two such readings, the last still one and the last
 //!   one. **An area that looks for a snapshot** keeps that snapshot, a
-//!   picture of the same size, and between two searches the last reading
-//!   it searched with its brightness at every pixel, in memory and greyscale
-//!   (`uptake_core::watch`'s introduction says how). **An area that looks for a colour** reads each square's average
+//!   picture of the same size with each square's average colour, and
+//!   between two searches the last reading it searched with its brightness
+//!   and colour at every pixel, in memory only (`uptake_core::watch`'s
+//!   introduction says how). **An area that looks for a colour** reads each square's average
 //!   colour too, red, green and blue; it compares that reading with its
 //!   colour and drops it, keeping only whether the colour was there (and the
 //!   colour and settings it looks for), which outlives the watcher across a
@@ -1493,9 +1494,9 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                 watcher.picture = Some(size);
                 // The region's own size: the GPU route reads it averaged down
                 // to one texel per cell, and the cells are the region's.
-                // Colour is kept only by an area that looks for one; every
-                // other reading is greyscale, as the privacy note says
-                // (`uptake_core::watch`, roadmap `1.61`).
+                // Colour is kept only by an area that looks for a colour or
+                // a snapshot; every other reading is greyscale, as the
+                // privacy note says (`uptake_core::watch`, roadmap `1.61`).
                 let fingerprint =
                     Fingerprint::of_region(&captured.bitmap, captured.rect.size, &hidden).map(
                         |print| {
@@ -2039,7 +2040,9 @@ mod tests {
         /// The founder's live check of 2026-12-02 (`104129e`): with UP-TAKE in
         /// captures its own border and mark are left out of every reading,
         /// and the snapshot must still be found at the original spot and at
-        /// other pixel offsets of the larger area.
+        /// other pixel offsets of the larger area. The picture is a mark on
+        /// the page, inside the area: a page with nothing on it is never a
+        /// snapshot (the founder's rig pass of 2026-12-16).
         #[test]
         fn a_snapshot_is_found_with_the_overlay_in_captures() {
             for (dx, dy) in [(0, 0), (10, 320), (60, 133)] {
@@ -2048,7 +2051,7 @@ mod tests {
                 list[0].tuning.snapshot = 1;
                 let mut fake = Fake::new(list);
                 fake.state = (OverlayState::Living, true);
-                let mark = Rect::new(104, 104, 160, 160);
+                let mark = Rect::new(130, 130, 80, 80);
                 fake.patch = Some((mark, 40));
                 let mut memory = Memory::default();
                 run(&mut fake, &mut memory, 4);
@@ -2056,7 +2059,7 @@ mod tests {
                 fake.patch = None;
                 run(&mut fake, &mut memory, 4);
                 assert!(fake.notified.is_empty(), "{:?}", fake.notified);
-                let back = Rect::new(104 + dx, 104 + dy, 160, 160);
+                let back = Rect::new(130 + dx, 130 + dy, 80, 80);
                 fake.patch = Some((back, 40));
                 run(&mut fake, &mut memory, 3);
                 assert_eq!(fake.notified, vec![Event::Matched], "back at +{dx},+{dy}");
