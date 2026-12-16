@@ -33,6 +33,7 @@ export const COVERS: readonly string[] = [
   'layer-badge',
   'sticky-badge',
   'held-badge',
+  'paused-label',
   'zoom-badge',
   'name-badge',
   'rename',
