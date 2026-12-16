@@ -2093,6 +2093,10 @@ mod tests {
             fake.patch = Some((mark, 40));
             run(&mut fake, &mut memory, 3);
             assert_eq!(fake.notified, vec![Event::Matched]);
+            // Roadmap `1.80`: nothing was asked for, so no snapshot is shown
+            // as taken, at the start or after the watchers started again
+            // (review of `#217`, round 1).
+            assert!(fake.taken.is_empty(), "{:?}", fake.taken);
         }
 
         /// The founder's live check of 2026-12-02 (`104129e`): with UP-TAKE in
