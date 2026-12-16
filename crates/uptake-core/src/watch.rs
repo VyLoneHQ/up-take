@@ -25,6 +25,12 @@
 //! an area set to [`Watch::Colour`] keeps each cell's average colour too**
 //! (roadmap `1.61`): every other choice drops it as the reading is made
 //! ([`Fingerprint::without_colour`]), so what they hold stays greyscale.
+//! **An area set to [`Watch::Snapshot`] keeps more** (roadmap `1.61`): its
+//! snapshot, a quarter-size greyscale picture like a reading, kept until a
+//! new one is taken; and, between two searches, the last reading it searched
+//! with that reading's brightness at every pixel (two summed-area tables,
+//! `Pixels`), so an unchanged reading is not searched again. Both stay in
+//! memory and greyscale, and go with the area or its next snapshot.
 //! (Until roadmap `1.61` it was at most 16 by 16 averages whatever the
 //! region's size; [`CELL`] says why that changed.)
 //!
@@ -1750,6 +1756,12 @@ impl Detector {
     /// restart made the reading back on the picture a first reading, which
     /// says nothing. Without a judgement kept, the first reading still says
     /// nothing.
+    ///
+    /// One of two places a snapshot is installed; the other is the first
+    /// reading taken (`SnapshotWatch::observe`), which refuses a reading
+    /// with nothing to compare (review of `#211`, round 6). The `reference`
+    /// given here is only ever one [`Self::snapshot`] returned, so it was
+    /// taken there and is not empty either (review of `#211`, round 7).
     pub fn restore_snapshot(
         &mut self,
         taken: u32,
