@@ -1699,6 +1699,7 @@ pub(crate) fn set_area_watch(app: &AppHandle, id: AreaId, watch: Watch) -> bool 
         lock(&store).set_watch(id, watch)
     };
     if changed {
+        crate::watch::note_watch_chosen(id);
         crate::watch::wake(app);
     }
     changed

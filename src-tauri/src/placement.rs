@@ -4183,7 +4183,38 @@ fn gesture_rect(gesture: Gesture, pointer: Point) -> Option<(i32, i32, u32, u32)
             return None;
         }
     };
+    if let Some(id) = changed_by(gesture, rect) {
+        crate::watch::note_moved_or_resized(id);
+    }
     Some(overlay::as_tuple(rect))
+}
+
+/// The area a gesture has changed, when the rectangle it would put the area
+/// at has left the one it started from ([`left_its_place`]): a move's, and
+/// a resize's too (the founder, 2026-12-16, `CQ-20261215-859e`: *"Resize
+/// counts too"*). Every other gesture changes no area's place.
+fn changed_by(gesture: Gesture, rect: Rect) -> Option<AreaId> {
+    match gesture {
+        Gesture::Move { id, start } | Gesture::Resize { id, start, .. } => {
+            left_its_place(start, rect).then_some(id)
+        }
+        Gesture::Create
+        | Gesture::Close { .. }
+        | Gesture::MenuItem { .. }
+        | Gesture::Coach { .. }
+        | Gesture::Select { .. }
+        | Gesture::Inert => None,
+    }
+}
+
+/// Whether a move or resize gesture has changed its area: the rectangle it
+/// would put the area at is not the one it started from. Asked at every
+/// step of the drag, so an area dragged or resized away and straight back
+/// has left its place though it ends where it began, and a press that never
+/// changes it has not (review of `#211`, round 3: the button being down was taken as a
+/// move). What it means for a snapshot: [`crate::watch::note_moved_or_resized`].
+fn left_its_place(start: Rect, rect: Rect) -> bool {
+    rect != start
 }
 
 /// Whether the user is holding `Alt`, which suppresses edge snapping.
@@ -4732,6 +4763,7 @@ fn menu_rows(area: &overlay::AreaSummary) -> Vec<MenuRow> {
                 (Watch::Settles, Text::MenuWatchSettles),
                 (Watch::Fills, Text::MenuWatchFills),
                 (Watch::Colour, Text::MenuWatchColour),
+                (Watch::Snapshot, Text::MenuWatchSnapshot),
             ]
             .into_iter()
             .map(|(watch, label)| {
@@ -5070,6 +5102,49 @@ mod tests {
     use uptake_core::interaction;
 
     use crate::payload_keys::{assert_keys, assert_payload_coverage};
+
+    /// Review of `#211`, round 3, finding 1: a press on an area that never
+    /// takes it anywhere is no move, and a drag that does is one, wherever
+    /// it ends. A resize is asked the same question (the founder,
+    /// 2026-12-16, `CQ-20261215-859e`: *"Resize counts too"*).
+    #[test]
+    fn only_a_move_or_resize_that_left_its_place_is_noted() {
+        let start = Rect::new(100, 100, 300, 200);
+        assert!(
+            !super::left_its_place(start, start),
+            "a press that did not change it"
+        );
+        assert!(super::left_its_place(start, Rect::new(101, 100, 300, 200)));
+        assert!(
+            super::left_its_place(start, Rect::new(100, 100, 301, 200)),
+            "a resize by one pixel"
+        );
+    }
+
+    /// The founder, 2026-12-16 (`CQ-20261215-859e`): *"Resize counts too"*.
+    /// A resize that changed the area is noted as a move is; a press on a
+    /// handle that changed nothing is not, and no other gesture is.
+    #[test]
+    fn a_resize_that_changed_the_area_is_noted_as_a_move_is() {
+        use super::{Gesture, changed_by};
+        use uptake_core::interaction::Resize;
+        let start = Rect::new(100, 100, 300, 200);
+        let id = uptake_core::area::AreaStore::new()
+            .create(AreaType::Default, start)
+            .unwrap();
+        let wider = Rect::new(100, 100, 340, 200);
+        let resize = Gesture::Resize {
+            id,
+            resize: Resize::East,
+            start,
+        };
+        assert_eq!(changed_by(resize, wider), Some(id));
+        assert_eq!(changed_by(resize, start), None, "a press on a handle");
+        let moved = Gesture::Move { id, start };
+        assert_eq!(changed_by(moved, Rect::new(140, 100, 300, 200)), Some(id));
+        assert_eq!(changed_by(moved, start), None, "a press that held still");
+        assert_eq!(changed_by(Gesture::Create, wider), None);
+    }
 
     /// The founder's 2026-09-23 reports: Placement's keys did nothing when
     /// another program had the keyboard. The hook takes exactly those keys, in
@@ -6660,7 +6735,13 @@ mod tests {
             let rows = menu_rows(&summary(kind, Layer::Auto, Input::Interactive));
             assert_eq!(list(&rows).is_some(), kind == AreaType::Watch, "{kind:?}");
         }
-        for watch in [Watch::Changes, Watch::Settles, Watch::Fills, Watch::Colour] {
+        for watch in [
+            Watch::Changes,
+            Watch::Settles,
+            Watch::Fills,
+            Watch::Colour,
+            Watch::Snapshot,
+        ] {
             let area = crate::overlay::AreaSummary {
                 watch,
                 ..summary(AreaType::Watch, Layer::Auto, Input::PassThrough)
@@ -6690,6 +6771,11 @@ mod tests {
                         "Notify when a colour appears",
                         MenuAction::SetWatch(Watch::Colour),
                         watch == Watch::Colour
+                    ),
+                    (
+                        "Notify when it looks like a snapshot",
+                        MenuAction::SetWatch(Watch::Snapshot),
+                        watch == Watch::Snapshot
                     ),
                 ],
                 "{watch:?}"

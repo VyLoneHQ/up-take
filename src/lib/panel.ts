@@ -6,7 +6,12 @@
  */
 
 /** What a watch area tells the user about. */
-export type PanelWatch = 'changes' | 'settles' | 'fills' | 'colour';
+export type PanelWatch =
+  | 'changes'
+  | 'settles'
+  | 'fills'
+  | 'colour'
+  | 'snapshot';
 
 /** The watch choices, in the order the panel shows them (the menu's). */
 export const WATCHES: readonly PanelWatch[] = [
@@ -14,6 +19,7 @@ export const WATCHES: readonly PanelWatch[] = [
   'settles',
   'fills',
   'colour',
+  'snapshot',
 ];
 
 /** Which end a bar fills from, for "fills" (roadmap 1.61). */
@@ -67,6 +73,11 @@ export interface PanelTuning {
   /** For "colour": how close a cell must be, in thousandths of the largest
    * distance, 10 to 1000 (Rust's `CLOSENESS_PERMILLE`). */
   closeness_permille: number;
+  /** For "snapshot": how much of the area must look as it did, in
+   * thousandths, 10 to 1000 (Rust's `SIMILARITY_PERMILLE`). */
+  similarity_permille: number;
+  /** For "snapshot": which snapshot; counting it up asks for a new one. */
+  snapshot: number;
   /** For "colour": the colour was taken with *Area's main colour*, so the
    * first reading is a baseline (Rust's `Tuning::colour_from_area`). */
   colour_from_area: boolean;
@@ -143,6 +154,15 @@ export const MARK_RANGE: SliderRange = { min: 0, max: 99, step: 1 };
  * largest distance: 1 % on the left to the whole distance on the right, 1 %
  * a step (Rust's `CLOSENESS_PERMILLE`). */
 export const CLOSENESS_RANGE: SliderRange = { min: 10, max: 1_000, step: 10 };
+
+/** The similarity slider, for "snapshot" (roadmap 1.61), in thousandths of
+ * the area: 1 % on the left to all of it on the right, 1 % a step (Rust's
+ * `SIMILARITY_PERMILLE`). */
+export const SIMILARITY_RANGE: SliderRange = {
+  min: 10,
+  max: 1_000,
+  step: 10,
+};
 
 /** `#rrggbb` for a colour as Rust sends it. */
 export function toHex(colour: readonly number[]): string {
@@ -221,10 +241,19 @@ export function fraction(range: SliderRange, value: number): number {
 const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 0;
 
+/** The largest value Rust's `u32` holds. */
+const U32_MAX = 4_294_967_295;
+
 /** Whether a value from Rust is a whole number inside `range`, as Rust clamps
  * it. */
 const inRange = (value: unknown, range: SliderRange): value is number =>
   isCount(value) && value >= range.min && value <= range.max;
+
+/** The next snapshot number after `snapshot`, wrapping at Rust's `u32` so a
+ * new snapshot is always a different number. */
+export function nextSnapshot(snapshot: number): number {
+  return snapshot >= U32_MAX ? 0 : snapshot + 1;
+}
 
 /** Whether a value from Rust is a watch area's tuning. */
 export function isPanelTuning(value: unknown): value is PanelTuning {
@@ -247,6 +276,9 @@ export function isPanelTuning(value: unknown): value is PanelTuning {
     tuning.colour.length === 3 &&
     tuning.colour.every((channel) => isCount(channel) && channel <= 255) &&
     inRange(tuning.closeness_permille, CLOSENESS_RANGE) &&
+    inRange(tuning.similarity_permille, SIMILARITY_RANGE) &&
+    isCount(tuning.snapshot) &&
+    tuning.snapshot <= U32_MAX &&
     typeof tuning.colour_from_area === 'boolean'
   );
 }

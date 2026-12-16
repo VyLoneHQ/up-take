@@ -24,7 +24,11 @@
 //!   `1.61`), which is the region's greyscale picture at a quarter of its
 //!   size: about 130,000 values for an area the size of a 1080p monitor. The
 //!   detector keeps up to two such readings, the last still one and the last
-//!   one. **An area that looks for a colour** reads each square's average
+//!   one. **An area that looks for a snapshot** keeps that snapshot, a
+//!   picture of the same size with each square's average colour, and
+//!   between two searches the last reading it searched with its brightness
+//!   and colour at every pixel, in memory only (`uptake_core::watch`'s
+//!   introduction says how). **An area that looks for a colour** reads each square's average
 //!   colour too, red, green and blue; it compares that reading with its
 //!   colour and drops it, keeping only whether the colour was there (and the
 //!   colour and settings it looks for), which outlives the watcher across a
@@ -392,6 +396,19 @@ fn look(app: &AppHandle) -> (Vec<Target>, bool) {
         .map(|area| target_of(&store, area))
         .collect();
     (targets, switched_on)
+}
+
+/// The snapshot areas the store holds, reading or not: a paused or switched
+/// off area keeps its snapshot for when it reads again (review of `#211`,
+/// round 1).
+fn snapshot_areas(app: &AppHandle) -> Vec<AreaId> {
+    let store = app.state::<Mutex<AreaStore>>();
+    let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+    store
+        .iter()
+        .filter(|area| area.kind == AreaType::Watch && area.watch == Watch::Snapshot)
+        .map(|area| area.id)
+        .collect()
 }
 
 /// Whether `target` is still what the store holds and still reads: switched
@@ -870,10 +887,14 @@ fn mark_on_screen(mark: Rect, monitors: &[Rect]) -> bool {
 trait Host {
     /// The areas to read, and whether any watch area is switched on.
     fn look(&mut self) -> (Vec<Target>, bool);
+    /// Every snapshot area the store holds, reading or not.
+    fn snapshot_areas(&mut self) -> Vec<AreaId>;
     /// The overlay state, and whether UP-TAKE's drawing is in captures.
     fn state(&mut self) -> (OverlayState, bool);
     /// The area a move or resize is under way on, if any.
     fn in_gesture(&mut self) -> Option<AreaId>;
+    /// What was noted about areas since the last pass ([`take_notes`]).
+    fn notes(&mut self) -> Notes;
     /// Whether `target` is still what the store holds and still reads.
     fn still_watching(&mut self, target: Target) -> bool;
     /// Whether the page's latest confirmation says `target`'s mark is seen,
@@ -973,6 +994,9 @@ impl Host for AppHost<'_> {
     fn look(&mut self) -> (Vec<Target>, bool) {
         look(self.app)
     }
+    fn snapshot_areas(&mut self) -> Vec<AreaId> {
+        snapshot_areas(self.app)
+    }
     fn hold(&mut self, regions: &[Rect]) {
         let _ = uptake_capture::warm::watch_hold(regions);
     }
@@ -988,6 +1012,9 @@ impl Host for AppHost<'_> {
     }
     fn in_gesture(&mut self) -> Option<AreaId> {
         crate::placement::area_in_gesture()
+    }
+    fn notes(&mut self) -> Notes {
+        take_notes()
     }
     fn still_watching(&mut self, target: Target) -> bool {
         still_watching(self.app, target)
@@ -1075,6 +1102,14 @@ struct Memory {
     /// target takes it up, so a colour still showing does not notify again
     /// (review of `#194`, round 7).
     colours: HashMap<AreaId, (Target, ColourMemory)>,
+    /// Each snapshot area's snapshot and which one it is
+    /// (`Tuning::snapshot`), kept apart from the watchers: they start again
+    /// whenever the overlay state changes or the area is moved or resized,
+    /// and a snapshot that went with them was taken again from whatever the
+    /// area showed next, so the picture the user took was never looked for
+    /// (the founder's rig pass, 2026-12-02). Held in memory only, as decided
+    /// 2026-12-01.
+    snapshots: HashMap<AreaId, KeptSnapshot>,
 }
 
 /// Keeps what `watcher`'s colour detector knows, if it has one.
@@ -1085,6 +1120,83 @@ fn keep_colour(
 ) {
     if let Some(known) = watcher.detector.colour_memory() {
         colours.insert(id, (watcher.target, known));
+    }
+}
+
+/// What happened to areas between two passes of the loop, noted by the code
+/// that did it and taken by the next pass ([`take_notes`]). The loop looks at
+/// the store only now and then, and sleeps for seconds between passes, so
+/// what it would have to catch in the act is noted instead (review of
+/// `#211`, round 3: a move made between two passes, and a change of what a
+/// paused area watches, were never seen).
+#[derive(Debug, Default)]
+struct Notes {
+    /// Areas the user moved somewhere else or resized (`placement`'s move
+    /// and resize gestures).
+    moved_or_resized: std::collections::HashSet<AreaId>,
+    /// Areas whose choice of what to watch changed.
+    rechosen: std::collections::HashSet<AreaId>,
+}
+
+static NOTES: Mutex<Option<Notes>> = Mutex::new(None);
+
+/// The user moved or resized area `id`, by a drag that left its place.
+/// For a snapshot area this counts as its snapshot gone (the founder,
+/// 2026-12-15, `CQ-20261210-9239`: *"Yes, a move counts"*; and 2026-12-16,
+/// `CQ-20261215-859e`: *"Resize counts too"*).
+pub(crate) fn note_moved_or_resized(id: AreaId) {
+    let mut notes = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
+    notes
+        .get_or_insert_with(Notes::default)
+        .moved_or_resized
+        .insert(id);
+}
+
+/// What area `id` watches changed: a snapshot it kept is not looked for
+/// again, also when it is a snapshot area again by the next pass.
+pub(crate) fn note_watch_chosen(id: AreaId) {
+    let mut notes = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
+    notes.get_or_insert_with(Notes::default).rechosen.insert(id);
+}
+
+/// Everything noted since the last pass took it.
+fn take_notes() -> Notes {
+    NOTES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .unwrap_or_default()
+}
+
+/// What a snapshot area's watcher knew, kept by the loop across the
+/// watcher's restarts (the overlay's state, the setting, a move or a
+/// resize): the snapshot and whether it showed at the last reading
+/// ([`Detector::snapshot_showing`]).
+#[derive(Debug, Clone)]
+struct KeptSnapshot {
+    number: u32,
+    reference: uptake_core::watch::Reference,
+    showing: Option<(u16, bool)>,
+    /// Whether the user has moved or resized the area since it was last
+    /// read ([`note_moved_or_resized`]).
+    moved_or_resized: bool,
+}
+
+impl KeptSnapshot {
+    /// Before a fresh watcher is given the snapshot: the user MOVING or
+    /// RESIZING the area counts as the snapshot gone, so finding it after
+    /// the gesture always notifies, also when the area was dragged off the
+    /// picture and straight back, or resized away and back, where no reading
+    /// happened in between (the founder, 2026-12-15, `CQ-20261210-9239`:
+    /// *"Yes, a move counts"*; 2026-12-16, `CQ-20261215-859e`: *"Resize
+    /// counts too"*, which replaces round 2's rule that a resize keeps the
+    /// judgement). An area following its window keeps it, which is no
+    /// gesture of the user's, and so does a press that never changes the
+    /// area.
+    fn arrive(&mut self, similarity_permille: u16) {
+        if std::mem::take(&mut self.moved_or_resized) {
+            self.showing = Some((similarity_permille, false));
+        }
     }
 }
 
@@ -1141,7 +1253,38 @@ fn run(app: &AppHandle) {
 fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
     let watchers = &mut memory.watchers;
     let colours = &mut memory.colours;
+    let snapshots = &mut memory.snapshots;
     let (targets, switched_on) = host.look();
+    // Before anything returns early: a paused area's snapshot is settled
+    // here too, whether anything reads or not (review of `#211`, round 3).
+    // A snapshot is kept while its area is a snapshot area, whether it reads
+    // or not (round 1: kept only for the areas reading, a paused area lost
+    // it whenever another area read), and not once what the area watches
+    // was chosen again.
+    let notes = host.notes();
+    let snapshot_areas = host.snapshot_areas();
+    snapshots.retain(|id, _| snapshot_areas.contains(id) && !notes.rechosen.contains(id));
+    // Its watcher too: an area switched to another choice and back between
+    // two passes has the same target as before, so its watcher would keep
+    // the old snapshot and give it back (review of `#211`, round 4).
+    for id in &notes.rechosen {
+        if let Some(watcher) = watchers.remove(id) {
+            keep_colour(colours, *id, &watcher);
+        }
+    }
+    // A moved or resized snapshot area starts again, so its fresh watcher is
+    // given the snapshot as gone ([`KeptSnapshot::arrive`]): an area dragged
+    // or resized away and straight back between two passes is where it was,
+    // and its watcher
+    // would otherwise keep judging it as before.
+    for id in &notes.moved_or_resized {
+        if let Some(kept) = snapshots.get_mut(id) {
+            kept.moved_or_resized = true;
+            if let Some(watcher) = watchers.remove(id) {
+                keep_colour(colours, *id, &watcher);
+            }
+        }
+    }
     // What UP-TAKE draws over the screen, and whether a reading sees it
     // and leaves it out: a change of either changes every reading
     // without the screen changing, so every watcher starts again
@@ -1306,7 +1449,8 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
             continue;
         }
         watcher.read_at = Some(at);
-        let reading = match host.capture(target.bounds, state.1) {
+        let reading = match host.capture(target.bounds, state.1 || target.watch == Watch::Snapshot)
+        {
             Ok(None) => {
                 // No frame held yet for a monitor it covers: try again soon.
                 soon = Some(FRESH_WAIT);
@@ -1337,7 +1481,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                 // `1.61`). Every other choice compares it black, as before.
                 // The colour mode likewise: a black border would read as a
                 // black colour appearing.
-                if matches!(target.watch, Watch::Fills | Watch::Colour) {
+                if matches!(target.watch, Watch::Fills | Watch::Colour | Watch::Snapshot) {
                     hidden.extend(own);
                 } else {
                     leave_out(&mut captured.bitmap, &own);
@@ -1350,15 +1494,23 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                 watcher.picture = Some(size);
                 // The region's own size: the GPU route reads it averaged down
                 // to one texel per cell, and the cells are the region's.
-                // Colour is kept only by an area that looks for one; every
-                // other reading is greyscale, as the privacy note says
-                // (`uptake_core::watch`, roadmap `1.61`).
+                // Colour is kept only by an area that looks for a colour or
+                // a snapshot; every other reading is greyscale, as the
+                // privacy note says (`uptake_core::watch`, roadmap `1.61`).
                 let fingerprint =
                     Fingerprint::of_region(&captured.bitmap, captured.rect.size, &hidden).map(
                         |print| {
                             let print = print.under_own_window(windowed);
                             if target.watch == Watch::Colour {
                                 print
+                            } else if target.watch == Watch::Snapshot {
+                                // Searched at every pixel offset, not only
+                                // at the cell grid's.
+                                print.without_colour().with_pixels(
+                                    &captured.bitmap,
+                                    captured.rect.size,
+                                    &hidden,
+                                )
                             } else {
                                 print.without_colour()
                             }
@@ -1386,7 +1538,37 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
         // stops changing*, its calm, as they are now: the panel may have
         // moved them since the last reading.
         watcher.detector.tune(target.watch, target.tuning);
-        if let Some(event) = reading.and_then(|reading| watcher.detector.observe_at(reading, at))
+        // After the tuning, which a fresh detector takes from the area: the
+        // kept snapshot and whether it showed, judged at that similarity
+        // (`I-511`, [`Detector::restore_snapshot`]).
+        if watcher.detector.wants_snapshot()
+            && let Some(kept) = snapshots.get_mut(&target.id)
+            && kept.number == target.tuning.snapshot
+        {
+            kept.arrive(target.tuning.similarity_permille);
+            watcher
+                .detector
+                .restore_snapshot(kept.number, kept.reference.clone(), kept.showing);
+        }
+        let event = reading.and_then(|reading| watcher.detector.observe_at(reading, at));
+        if let Some((number, taken)) = watcher.detector.snapshot() {
+            let showing = watcher.detector.snapshot_showing();
+            match snapshots.get_mut(&target.id) {
+                Some(kept) if kept.number == number => kept.showing = showing,
+                _ => {
+                    snapshots.insert(
+                        target.id,
+                        KeptSnapshot {
+                            number,
+                            reference: taken.clone(),
+                            showing,
+                            moved_or_resized: false,
+                        },
+                    );
+                }
+            }
+        }
+        if let Some(event) = event
             && target.watch.notifies(event)
             && watcher.gate.admit(target.tuning, at).notifies
         {
@@ -1479,6 +1661,7 @@ fn card_moment(event: Event) -> (String, String) {
             crate::strings::fill(Text::NoticeReached, &[("n", &percent.to_string())]),
         ),
         Event::Appeared => ("appeared".into(), text(Text::NoticeAppeared).into()),
+        Event::Matched => ("matched".into(), text(Text::NoticeMatched).into()),
     }
 }
 
@@ -1493,7 +1676,7 @@ mod tests {
     /// found; each goes red if its line in [`pass`] is undone.
     mod the_loop {
         use super::super::{
-            CONFIRMATION_LIFETIME, Confirmation, Host, Memory, Target, pass, seen_by,
+            CONFIRMATION_LIFETIME, Confirmation, Host, Memory, Notes, Target, pass, seen_by,
         };
         use crate::overlay_state::OverlayState;
         use std::collections::VecDeque;
@@ -1552,6 +1735,10 @@ mod tests {
             /// Win+Shift+S: every pixel left of this desktop x darkened to
             /// six tenths, the rest shown bright as a selection shows it.
             dim_left_of: Option<i32>,
+            /// Snapshot areas the store holds that do not read: paused.
+            resting: Vec<AreaId>,
+            /// What [`Host::notes`] answers next.
+            notes: Notes,
         }
 
         impl Fake {
@@ -1580,6 +1767,8 @@ mod tests {
                     patch: None,
                     track: None,
                     dim_left_of: None,
+                    resting: Vec::new(),
+                    notes: Notes::default(),
                 }
             }
         }
@@ -1588,11 +1777,22 @@ mod tests {
             fn look(&mut self) -> (Vec<Target>, bool) {
                 (self.targets.clone(), !self.targets.is_empty())
             }
+            fn snapshot_areas(&mut self) -> Vec<AreaId> {
+                self.targets
+                    .iter()
+                    .filter(|target| target.watch == Watch::Snapshot)
+                    .map(|target| target.id)
+                    .chain(self.resting.iter().copied())
+                    .collect()
+            }
             fn state(&mut self) -> (OverlayState, bool) {
                 self.state
             }
             fn in_gesture(&mut self) -> Option<AreaId> {
                 self.gestures.pop_front().flatten()
+            }
+            fn notes(&mut self) -> Notes {
+                std::mem::take(&mut self.notes)
             }
             fn still_watching(&mut self, _target: Target) -> bool {
                 self.still
@@ -1806,6 +2006,260 @@ mod tests {
             for _ in 0..passes {
                 let _ = pass(fake, memory);
             }
+        }
+
+        /// The founder's rig pass of 2026-12-02: *"The snapshot feature doesn't
+        /// seem to work at all."* The reference lived in the area's watcher,
+        /// and the loop drops every watcher whenever the overlay state or the
+        /// recordings setting changes (and on a resize), so the next reading
+        /// became the new "snapshot": whatever the area showed then. Taken
+        /// with the mark on screen, then the overlay changing state, the
+        /// mark's return was never a match. Through the loop, so it is the
+        /// loop's memory that is under test.
+        #[test]
+        fn a_snapshot_survives_the_watchers_starting_again() {
+            let bounds = Rect::new(100, 100, 300, 200);
+            let mut list = targets_for(&[bounds], Watch::Snapshot);
+            list[0].tuning.snapshot = 1;
+            let mut fake = Fake::new(list);
+            let mark = Rect::new(150, 130, 90, 60);
+            fake.patch = Some((mark, 40));
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "{:?}", fake.notified);
+            // The overlay changes state: every watcher starts again.
+            fake.state = (OverlayState::Living, true);
+            fake.patch = None;
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "{:?}", fake.notified);
+            fake.patch = Some((mark, 40));
+            run(&mut fake, &mut memory, 3);
+            assert_eq!(fake.notified, vec![Event::Matched]);
+        }
+
+        /// The founder's live check of 2026-12-02 (`104129e`): with UP-TAKE in
+        /// captures its own border and mark are left out of every reading,
+        /// and the snapshot must still be found at the original spot and at
+        /// other pixel offsets of the larger area. The picture is a mark on
+        /// the page, inside the area: a page with nothing on it is never a
+        /// snapshot (the founder's rig pass of 2026-12-16).
+        #[test]
+        fn a_snapshot_is_found_with_the_overlay_in_captures() {
+            for (dx, dy) in [(0, 0), (10, 320), (60, 133)] {
+                let bounds = Rect::new(100, 100, 168, 168);
+                let mut list = targets_for(&[bounds], Watch::Snapshot);
+                list[0].tuning.snapshot = 1;
+                let mut fake = Fake::new(list);
+                fake.state = (OverlayState::Living, true);
+                let mark = Rect::new(130, 130, 80, 80);
+                fake.patch = Some((mark, 40));
+                let mut memory = Memory::default();
+                run(&mut fake, &mut memory, 4);
+                fake.targets[0].bounds = Rect::new(100, 100, 250, 520);
+                fake.patch = None;
+                run(&mut fake, &mut memory, 4);
+                assert!(fake.notified.is_empty(), "{:?}", fake.notified);
+                let back = Rect::new(130 + dx, 130 + dy, 80, 80);
+                fake.patch = Some((back, 40));
+                run(&mut fake, &mut memory, 3);
+                assert_eq!(fake.notified, vec![Event::Matched], "back at +{dx},+{dy}");
+            }
+        }
+
+        /// The founder's rig pass of 2026-12-10 (`I-511`): he moved the area
+        /// off the picture he had taken and back onto it, and no card came.
+        /// Each change of the area's bounds restarts its watcher, so the
+        /// reading back on the picture was a first reading, which says
+        /// nothing. Whether the snapshot showed is kept with it, so the return
+        /// is a match. The bounds change here with no move noted, as when an
+        /// area follows its window (a move or resize by the user is
+        /// [`a_move_or_resize_of_the_area_counts_as_its_snapshot_gone`]), so
+        /// a change that keeps the picture in view is no news.
+        #[test]
+        fn the_area_carried_off_its_snapshot_and_back_is_a_match() {
+            let bounds = Rect::new(100, 100, 300, 200);
+            let mut list = targets_for(&[bounds], Watch::Snapshot);
+            list[0].tuning.snapshot = 1;
+            // Not the default similarity: a fresh watcher takes it from the
+            // area, and what was kept must be judged against it.
+            list[0].tuning.similarity_permille = 970;
+            let mut fake = Fake::new(list);
+            fake.patch = Some((Rect::new(150, 130, 90, 60), 40));
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            fake.targets[0].bounds = Rect::new(700, 500, 300, 200);
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "{:?}", fake.notified);
+            fake.targets[0].bounds = bounds;
+            run(&mut fake, &mut memory, 3);
+            assert_eq!(fake.notified, vec![Event::Matched]);
+            // Carried a little, with no move noted, the picture still in it:
+            // no news.
+            fake.targets[0].bounds = Rect::new(104, 102, 300, 200);
+            run(&mut fake, &mut memory, 3);
+            assert_eq!(fake.notified, vec![Event::Matched]);
+        }
+
+        /// Review of `#211`, round 1, finding 1: snapshots were kept only for
+        /// the areas reading, so pausing one while another read dropped its
+        /// snapshot, and it took whatever it showed when it read again. A
+        /// paused area keeps it: its picture gone while paused and back
+        /// after is a match.
+        #[test]
+        fn a_paused_area_keeps_its_snapshot() {
+            let bounds = Rect::new(100, 100, 300, 200);
+            let mut list = targets_for(&[bounds, Rect::new(900, 100, 300, 200)], Watch::Snapshot);
+            list[0].tuning.snapshot = 1;
+            let mut fake = Fake::new(list);
+            let mark = Rect::new(150, 130, 90, 60);
+            fake.patch = Some((mark, 40));
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            // Paused, while the other area goes on reading.
+            let paused = fake.targets.remove(0);
+            fake.resting = vec![paused.id];
+            run(&mut fake, &mut memory, 4);
+            fake.patch = None;
+            fake.targets.insert(0, paused);
+            fake.resting.clear();
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "{:?}", fake.notified);
+            fake.patch = Some((mark, 40));
+            run(&mut fake, &mut memory, 3);
+            assert_eq!(fake.notified, vec![Event::Matched]);
+        }
+
+        /// The founder's answer of 2026-12-15 (`CQ-20261210-9239`): he dragged
+        /// the area off his picture and straight back, no reading happened in
+        /// between, and no card came. A move of the area counts as the
+        /// snapshot gone, so finding it after the move notifies, though the
+        /// area ends where it began. A resize counts too, whatever size it
+        /// ends at (his answer of 2026-12-16, `CQ-20261215-859e`: *"Resize
+        /// counts too"*); a press that never changes the area does not.
+        #[test]
+        fn a_move_or_resize_of_the_area_counts_as_its_snapshot_gone() {
+            let bounds = Rect::new(100, 100, 300, 200);
+            let mut list = targets_for(&[bounds], Watch::Snapshot);
+            list[0].tuning.snapshot = 1;
+            let id = list[0].id;
+            let mut fake = Fake::new(list);
+            fake.patch = Some((Rect::new(150, 130, 90, 60), 40));
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            // Dragged away and back: only the gesture and its note are seen.
+            fake.gestures = std::iter::repeat_n(Some(id), 6).collect();
+            fake.notes.moved_or_resized.insert(id);
+            run(&mut fake, &mut memory, 3);
+            run(&mut fake, &mut memory, 3);
+            assert_eq!(fake.notified, vec![Event::Matched]);
+            // Dragged away and back wholly between two passes (review of
+            // `#211`, round 3): no gesture is seen, only the note.
+            fake.patch = None;
+            run(&mut fake, &mut memory, 3);
+            fake.patch = Some((Rect::new(150, 130, 90, 60), 40));
+            run(&mut fake, &mut memory, 3);
+            assert_eq!(fake.notified, vec![Event::Matched, Event::Matched]);
+            fake.notes.moved_or_resized.insert(id);
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(
+                fake.notified,
+                vec![Event::Matched, Event::Matched, Event::Matched]
+            );
+            fake.notified.clear();
+            // Pressed and held without changing it: a gesture, and no note.
+            // No news.
+            fake.gestures = std::iter::repeat_n(Some(id), 6).collect();
+            run(&mut fake, &mut memory, 3);
+            run(&mut fake, &mut memory, 3);
+            assert!(fake.notified.is_empty(), "{:?}", fake.notified);
+            // Resized away and back to the same size: a gesture and its
+            // note. The snapshot is found again, so a card.
+            fake.gestures = std::iter::repeat_n(Some(id), 6).collect();
+            fake.notes.moved_or_resized.insert(id);
+            run(&mut fake, &mut memory, 3);
+            run(&mut fake, &mut memory, 3);
+            assert_eq!(fake.notified, vec![Event::Matched]);
+            fake.notified.clear();
+            // Made larger by a resize, the picture still in it: a card.
+            fake.gestures = std::iter::repeat_n(Some(id), 6).collect();
+            fake.notes.moved_or_resized.insert(id);
+            run(&mut fake, &mut memory, 3);
+            fake.targets[0].bounds = Rect::new(100, 100, 400, 300);
+            run(&mut fake, &mut memory, 3);
+            assert_eq!(fake.notified, vec![Event::Matched]);
+        }
+
+        /// Review of `#211`, round 3, finding 3: with every area paused the
+        /// loop returned before it settled the kept snapshots, so a paused
+        /// area switched to another choice and back to *Snapshot* was given
+        /// its old snapshot. What it watches chosen again, the next reading is
+        /// its snapshot.
+        #[test]
+        fn a_snapshot_area_chosen_again_while_paused_takes_a_new_snapshot() {
+            let bounds = Rect::new(100, 100, 300, 200);
+            let mut list = targets_for(&[bounds], Watch::Snapshot);
+            list[0].tuning.snapshot = 1;
+            let id = list[0].id;
+            let mut fake = Fake::new(list);
+            let mark = Rect::new(150, 130, 90, 60);
+            fake.patch = Some((mark, 40));
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            // Paused, the only area; another choice and back to Snapshot.
+            let paused = fake.targets.remove(0);
+            fake.resting = vec![id];
+            fake.notes.rechosen.insert(id);
+            run(&mut fake, &mut memory, 2);
+            // It shows something else now, and reads again.
+            fake.patch = None;
+            fake.targets.push(paused);
+            fake.resting.clear();
+            run(&mut fake, &mut memory, 4);
+            fake.patch = Some((mark, 40));
+            run(&mut fake, &mut memory, 3);
+            assert!(fake.notified.is_empty(), "{:?}", fake.notified);
+        }
+
+        /// Review of `#211`, round 4: the same while the area reads. Switched
+        /// away and back between two passes, its target is as it was, so its
+        /// watcher kept the old snapshot.
+        #[test]
+        fn a_reading_snapshot_area_chosen_again_takes_a_new_snapshot() {
+            let bounds = Rect::new(100, 100, 300, 200);
+            let mut list = targets_for(&[bounds], Watch::Snapshot);
+            list[0].tuning.snapshot = 1;
+            let id = list[0].id;
+            let mut fake = Fake::new(list);
+            let mark = Rect::new(150, 130, 90, 60);
+            fake.patch = Some((mark, 40));
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            fake.notes.rechosen.insert(id);
+            fake.patch = None;
+            run(&mut fake, &mut memory, 4);
+            fake.patch = Some((mark, 40));
+            run(&mut fake, &mut memory, 3);
+            assert!(fake.notified.is_empty(), "{:?}", fake.notified);
+        }
+
+        /// The same through a resize: the area made larger keeps its snapshot
+        /// (his decision, 2026-12-02), which is then found at another offset.
+        #[test]
+        fn a_snapshot_survives_the_area_being_made_larger() {
+            let bounds = Rect::new(100, 100, 300, 200);
+            let mut list = targets_for(&[bounds], Watch::Snapshot);
+            list[0].tuning.snapshot = 1;
+            let mut fake = Fake::new(list);
+            fake.patch = Some((Rect::new(150, 130, 90, 60), 40));
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            fake.targets[0].bounds = Rect::new(100, 100, 600, 400);
+            fake.patch = None;
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.notified.is_empty(), "{:?}", fake.notified);
+            fake.patch = Some((Rect::new(400, 300, 90, 60), 40));
+            run(&mut fake, &mut memory, 3);
+            assert_eq!(fake.notified, vec![Event::Matched]);
         }
 
         /// Review of `#160`, round 1 (`I-480`): with *Show UP-TAKE in screen
@@ -3056,6 +3510,14 @@ mod tests {
                 colour_from_area: true,
                 ..Tuning::default()
             };
+            let snapshot = Tuning {
+                similarity_permille: 800,
+                snapshot: 3,
+                ..Tuning::default()
+            };
+            let json = serde_json::to_string(&(Watch::Snapshot, snapshot)).unwrap_or_default();
+            let back: Result<(Watch, Tuning), _> = serde_json::from_str(&json);
+            assert_eq!(back.ok(), Some((Watch::Snapshot, snapshot)));
             let json = serde_json::to_string(&(Watch::Colour, colour)).unwrap_or_default();
             assert!(json.contains(r#""colour""#), "{json}");
             let back: Result<(Watch, Tuning), _> = serde_json::from_str(&json);

@@ -98,6 +98,8 @@ const WATCH = {
     marks: [0, 0, 0, 0],
     colour: [0, 200, 0],
     closeness_permille: 100,
+    similarity_permille: 950,
+    snapshot: 0,
     colour_from_area: false,
   },
   kinds: ['default', 'screenshot', 'filter', 'upscale', 'ocr', 'watch'],
@@ -401,6 +403,37 @@ test('the colour mode shows its colour, its closeness and its share', async () =
   ]);
   await settle();
   expect(document.body.textContent).toContain('25%');
+});
+
+// Roadmap 1.61, the snapshot target (the founder's decision of 2026-12-01):
+// how alike the area must look, and a button that asks for a new snapshot by
+// counting the area's snapshot number up; the tolerance slider is not shown.
+test('the snapshot mode shows its similarity and takes a new snapshot', async () => {
+  render(Page);
+  await settle();
+  button('Notify when it looks like a snapshot').click();
+  expect(lastSet()).toEqual(['panel_set_watch', { watch: 'snapshot' }]);
+  replies.set('panel_view', { ...WATCH, watch: 'snapshot' });
+  handlers.get('panel://changed')?.();
+  await settle();
+  expect(document.body.textContent).toContain('How alike');
+  expect(document.body.textContent).toContain('95% of the area');
+  expect(document.body.textContent).not.toContain('How much must change');
+  button('Take a new snapshot').click();
+  expect(lastSet()).toEqual([
+    'panel_set_tuning',
+    { tuning: { ...WATCH.tuning, snapshot: 1 } },
+  ]);
+  const similarity = document.querySelector<HTMLInputElement>(
+    'input[type="range"]',
+  );
+  if (!similarity) throw new Error('no similarity slider');
+  similarity.value = '80';
+  similarity.dispatchEvent(new Event('input', { bubbles: true }));
+  expect(lastSet()).toEqual([
+    'panel_set_tuning',
+    { tuning: { ...WATCH.tuning, snapshot: 1, similarity_permille: 800 } },
+  ]);
 });
 
 // Roadmap 1.74, the founder's wish of 2026-11-20: the direction can be found
