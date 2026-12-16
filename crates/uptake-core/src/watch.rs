@@ -1501,11 +1501,19 @@ impl SnapshotWatch {
         }
         let Some(now) = self.holds(reading) else {
             // No reference yet: this reading is the snapshot. A reading with
-            // one of UP-TAKE's own windows over the area is not taken.
+            // one of UP-TAKE's own windows over the area is not taken, and
+            // neither is one with no pixel left to compare: a tiny area whose
+            // every square the border mask hides would keep a snapshot that
+            // can never match, also after it is made larger (review of
+            // `#211`, round 6). The next reading that shows something is
+            // taken instead.
             if !reading.windowed {
-                self.reference = Some(reading.as_reference());
-                self.showing = Some(true);
-                self.searched = None;
+                let taken = reading.as_reference();
+                if !taken.cells.is_empty() {
+                    self.reference = Some(taken);
+                    self.showing = Some(true);
+                    self.searched = None;
+                }
             }
             return None;
         };
@@ -8880,6 +8888,29 @@ mod snapshot_target {
             None,
             "this one is taken"
         );
+        assert_eq!(detector.observe(picture(30, 0, 0)), None);
+        assert_eq!(detector.observe(picture(200, 0, 0)), Some(Event::Matched));
+    }
+
+    /// Review of `#211`, round 6: a reading whose every square is hidden
+    /// (a 10 by 10 area with *Show UP-TAKE in screen recordings* on, all of
+    /// it under the border mask) has nothing to compare, so it is not the
+    /// snapshot. The area still wants one, and the first reading that shows
+    /// something, such as after it is made larger, is taken.
+    #[test]
+    fn a_reading_with_nothing_to_compare_is_not_the_snapshot() {
+        let mut detector = snapshot_detector(Tuning::default());
+        let hidden = Fingerprint::of_hiding(&bitmap(200, 0, 0), &[Rect::new(0, 0, 64, 32)])
+            .unwrap_or_else(|| unreachable!("a non-empty bitmap"));
+        assert!(hidden.as_reference().cells.is_empty(), "nothing to compare");
+        assert_eq!(detector.observe(hidden), None);
+        assert!(detector.wants_snapshot(), "no snapshot is kept");
+        assert_eq!(
+            detector.observe(picture(200, 0, 0)),
+            None,
+            "this one is taken"
+        );
+        assert!(!detector.wants_snapshot());
         assert_eq!(detector.observe(picture(30, 0, 0)), None);
         assert_eq!(detector.observe(picture(200, 0, 0)), Some(Event::Matched));
     }
