@@ -24,7 +24,10 @@
 //!   `1.61`), which is the region's greyscale picture at a quarter of its
 //!   size: about 130,000 values for an area the size of a 1080p monitor. The
 //!   detector keeps up to two such readings, the last still one and the last
-//!   one. **An area that looks for a colour** reads each square's average
+//!   one. **An area that looks for a snapshot** keeps that snapshot, a
+//!   picture of the same size, and between two searches the last reading
+//!   it searched with its brightness at every pixel, in memory and greyscale
+//!   (`uptake_core::watch`'s introduction says how). **An area that looks for a colour** reads each square's average
 //!   colour too, red, green and blue; it compares that reading with its
 //!   colour and drops it, keeping only whether the colour was there (and the
 //!   colour and settings it looks for), which outlives the watcher across a
