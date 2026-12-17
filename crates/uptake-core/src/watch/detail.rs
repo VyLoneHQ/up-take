@@ -249,21 +249,9 @@ impl Detail {
                 if !self.mask[at] || self.mark[at] {
                     continue;
                 }
-                let neighbour = [(0, -1), (-1, 0), (1, 0), (0, 1)]
-                    .into_iter()
-                    .filter_map(|(dx, dy): (isize, isize)| {
-                        let (nx, ny) = (tx.checked_add_signed(dx)?, ty.checked_add_signed(dy)?);
-                        (nx < w && ny < h).then_some(ny * w + nx)
-                    })
-                    .find(|&near| {
-                        self.mark[near]
-                            && (self.luma[at].abs_diff(self.luma[near]) > CELL_DELTA
-                                || self.colour[at]
-                                    .iter()
-                                    .zip(self.colour[near])
-                                    .any(|(&a, b)| a.abs_diff(b) > COLOUR_DELTA))
-                    });
-                let Some(near) = neighbour else { continue };
+                let Some(near) = self.edge_neighbour(tx, ty) else {
+                    continue;
+                };
                 let (px, py) = (x + tx as u32, y + ty as u32);
                 let (qx, qy) = (x + (near % w) as u32, y + (near / w) as u32);
                 if picture.hidden_at(px, py) || picture.hidden_at(qx, qy) {
@@ -282,6 +270,31 @@ impl Detail {
             }
         }
         edge > 0 && kept * 1000 >= edge * needed
+    }
+
+    /// For a pixel of the snapshot's edge, a known pixel that is not the mark
+    /// beside one of the mark's that it differed from when taken: that mark
+    /// pixel's index. `None` for every other pixel.
+    fn edge_neighbour(&self, tx: usize, ty: usize) -> Option<usize> {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let at = ty * w + tx;
+        if !self.mask[at] || self.mark[at] {
+            return None;
+        }
+        [(0, -1), (-1, 0), (1, 0), (0, 1)]
+            .into_iter()
+            .filter_map(|(dx, dy): (isize, isize)| {
+                let (nx, ny) = (tx.checked_add_signed(dx)?, ty.checked_add_signed(dy)?);
+                (nx < w && ny < h).then_some(ny * w + nx)
+            })
+            .find(|&near| {
+                self.mark[near]
+                    && (self.luma[at].abs_diff(self.luma[near]) > CELL_DELTA
+                        || self.colour[at]
+                            .iter()
+                            .zip(self.colour[near])
+                            .any(|(&a, b)| a.abs_diff(b) > COLOUR_DELTA))
+            })
     }
 
     /// Whether the pixel at `at` is compared: known when the snapshot was
@@ -321,10 +334,15 @@ impl Detail {
     /// transform, both ways), whatever the snapshot's size.
     ///
     /// With `only_mark` (*Ignore the background*) the score is instead how
-    /// little the reading differs from the mark's colours over the mark's
-    /// pixels alone (the sum of squared differences, negated), so the page
-    /// round it plays no part; the reading's squares ride in the blue plane's
-    /// imaginary half, and the transforms stay four.
+    /// near the reading is to the mark's colours on the mark's pixels, and
+    /// how far from them on its edge ([`Self::edge_neighbour`]): the mean
+    /// squared difference on the edge less the mean on the mark. So the page
+    /// round the mark plays no part beyond differing from it, and a flat
+    /// stretch of the mark's colour, which matches the mark and has no edge,
+    /// ranks below the mark itself (review of `#220`, round 3, finding 2:
+    /// ranked on the mark alone, such stretches filled every candidate). The
+    /// reading's squares ride in the blue plane's imaginary half, and the
+    /// transforms stay four.
     pub(super) fn candidates(&self, picture: &impl Picture, only_mark: bool) -> Vec<(u32, u32)> {
         let (pw, ph) = picture.size();
         let (w, h) = (pw as usize, ph as usize);
@@ -434,10 +452,12 @@ impl Detail {
                     f64::from(blue[at].re) * scale,
                 ];
                 if only_mark {
-                    let under_mark = f64::from(blue[at].im) * scale;
-                    let differences =
-                        under_mark - 2.0 * cross.iter().sum::<f64>() + snapshot_spread;
-                    scored.push((-differences as f32, x as u32, y as u32));
+                    // Σ weight·(reading − colour)² over the mark and its
+                    // edge, spread into its three sums: the reading's squares
+                    // under the weights, the cross terms, the constant.
+                    let squares = f64::from(blue[at].im) * scale;
+                    let score = squares + cross.iter().sum::<f64>() + snapshot_spread;
+                    scored.push((score as f32, x as u32, y as u32));
                     continue;
                 }
                 let mut covariance = 0.0;
@@ -503,19 +523,41 @@ impl Detail {
             vec![Complex::default(); w * h],
         );
         let mut shape = only_mark.then(|| vec![Complex::default(); w * h]);
+        // How many pixels the mark and its edge hold, for the score's
+        // weights: each part counts as much as the other, whatever its size.
+        let (marks, edges) = if only_mark {
+            let marks = (0..self.mask.len())
+                .filter(|&at| self.compares(at, true))
+                .count();
+            let edges = (0..self.height as usize)
+                .flat_map(|ty| (0..self.width as usize).map(move |tx| (tx, ty)))
+                .filter(|&(tx, ty)| self.edge_neighbour(tx, ty).is_some())
+                .count();
+            (marks.max(1) as f32, edges.max(1) as f32)
+        } else {
+            (1.0, 1.0)
+        };
         let (mut sum, mut sum_sq) = ([0.0_f64; 3], 0.0_f64);
         for ty in 0..self.height as usize {
             for tx in 0..self.width as usize {
                 let at = ty * self.width as usize + tx;
                 if let Some(shape) = &mut shape {
-                    // The mark's colours alone, and its shape.
-                    if self.compares(at, true) {
-                        let c = self.colour[at].map(f32::from);
-                        red_green[ty * w + tx] = Complex::new(c[0], c[1]);
-                        blue[ty * w + tx] = Complex::new(c[2], 0.0);
-                        shape[ty * w + tx] = Complex::new(1.0, 0.0);
-                        sum_sq += c.iter().map(|&a| f64::from(a * a)).sum::<f64>();
-                    }
+                    // The score's weights (see `candidates`): on the mark,
+                    // how close the reading is to its colours; on its edge,
+                    // how far from the colour of the mark beside it.
+                    let (colour, weight) = if self.compares(at, true) {
+                        (self.colour[at], -1.0 / marks)
+                    } else if let Some(near) = self.edge_neighbour(tx, ty) {
+                        (self.colour[near], 1.0 / edges)
+                    } else {
+                        continue;
+                    };
+                    let c = colour.map(f32::from);
+                    let u = c.map(|a| -2.0 * weight * a);
+                    red_green[ty * w + tx] = Complex::new(u[0], u[1]);
+                    blue[ty * w + tx] = Complex::new(u[2], 0.0);
+                    shape[ty * w + tx] = Complex::new(weight, 0.0);
+                    sum_sq += f64::from(weight) * c.iter().map(|&a| f64::from(a * a)).sum::<f64>();
                     continue;
                 }
                 let c = if self.mask[at] {
@@ -895,6 +937,34 @@ mod tests {
             }
         }
         assert!(snapshot.found_in(&dark, (0, 0), 950, true));
+    }
+
+    #[test]
+    fn with_the_background_ignored_flat_stretches_do_not_crowd_out_the_mark() {
+        // Review of #220, round 3, finding 2, its case: a wide stretch of the
+        // mark's own grey offers thousands of places that match the mark
+        // and have no edge; the mark itself, a little lighter, on a dark
+        // page beside it, must still be among the candidates.
+        let mut taken = Plain::filled(16, 12, [240, 240, 240]);
+        for y in 4..8 {
+            for x in 6..10 {
+                taken.set(x, y, [100, 100, 100]);
+            }
+        }
+        let snapshot = Detail::of(&taken, (0, 0), (16, 12));
+        let mut reading = Plain::filled(120, 40, [30, 30, 30]);
+        for y in 0..40 {
+            for x in 0..80 {
+                reading.set(x, y, [100, 100, 100]);
+            }
+        }
+        for y in 20..24 {
+            for x in 100..104 {
+                reading.set(x, y, [106, 106, 106]);
+            }
+        }
+        assert!(snapshot.matches_at(&reading, 94, 16, 950, true));
+        assert!(snapshot.found_in(&reading, (0, 0), 950, true));
     }
 
     #[test]
