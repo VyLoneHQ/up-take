@@ -156,6 +156,8 @@ impl Watch {
 /// a calm is measured in time, whatever the rate.
 pub const READING_STEP: Duration = Duration::from_millis(500);
 
+mod detail;
+
 /// The side of one cell, in screen pixels: a reading is the average
 /// brightness of each square this size (roadmap `1.61`, the maintainer's
 /// choice of 2026-11-07, *fixed-size cells*). A larger region has more cells,
@@ -818,6 +820,12 @@ pub struct Reference {
     /// Where it was taken in its reading, in pixels: the margin left around
     /// it ([`Pixels::reference`]), and the first place it is looked for.
     origin: (u32, u32),
+    /// For a reference taken from a reading's pixels, the snapshot at full
+    /// detail, which is what is searched for (roadmap `1.77`, the founder's
+    /// decision of 2026-12-17: *"Every snapshot"*). The squares above stay
+    /// for the rule that something must stand out ([`Self::stands_out`]) and
+    /// for a reference taken from cells.
+    detail: Option<std::sync::Arc<detail::Detail>>,
 }
 
 impl Reference {
@@ -886,6 +894,7 @@ impl Reference {
         Self {
             pixels: None,
             origin: (0, 0),
+            detail: None,
             columns,
             rows,
             cells: known.into_iter().map(|(cell, _)| cell).collect(),
@@ -1015,6 +1024,19 @@ impl Pixels {
         sum.map(|total| (total / (CELL * CELL)) as u8)
     }
 
+    /// Whether one of UP-TAKE's own windows lies over the pixel at `x, y`.
+    fn hides_pixel(&self, x: u32, y: u32) -> bool {
+        self.hidden.as_ref().is_some_and(|table| {
+            let stride = self.width as usize + 1;
+            let (x, y) = (x as usize, y as usize);
+            table[(y + 1) * stride + x + 1]
+                .wrapping_sub(table[y * stride + x + 1])
+                .wrapping_sub(table[(y + 1) * stride + x])
+                .wrapping_add(table[y * stride + x])
+                != 0
+        })
+    }
+
     /// The sum over the [`CELL`] square whose top left is `x, y` in `table`.
     #[inline]
     fn square(&self, table: &[u32], x: u32, y: u32) -> u32 {
@@ -1075,6 +1097,11 @@ impl Pixels {
         let mut reference = Reference::ordered_with(columns, rows, known);
         reference.pixels = Some(size);
         reference.origin = (left, top);
+        reference.detail = Some(std::sync::Arc::new(detail::Detail::of(
+            self,
+            (left, top),
+            size,
+        )));
         reference
     }
 
@@ -1086,6 +1113,12 @@ impl Pixels {
         let (span_x, span_y) = reference.span();
         if !reference.stands_out() || span_x > self.width || span_y > self.height {
             return false;
+        }
+        // A snapshot taken at full detail is searched for at full detail
+        // (roadmap `1.77`); the squares below are the search for one taken
+        // from cells.
+        if let Some(detail) = &reference.detail {
+            return detail.found_in(self, reference.origin, needed_permille);
         }
         let needed = u64::from(needed_permille.min(1000));
         let allowed = reference.total * (1000 - needed);
@@ -1241,6 +1274,24 @@ impl Pixels {
             }
         }
         false
+    }
+}
+
+impl detail::Picture for Pixels {
+    fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    fn luma_at(&self, x: u32, y: u32) -> u8 {
+        detail::luma_of(self.colour[(y * self.width + x) as usize])
+    }
+
+    fn colour_of(&self, x: u32, y: u32) -> [u8; 3] {
+        self.colour[(y * self.width + x) as usize]
+    }
+
+    fn hidden_at(&self, x: u32, y: u32) -> bool {
+        self.hides_pixel(x, y)
     }
 }
 
@@ -8970,7 +9021,12 @@ mod snapshot_target {
     /// 1. **Cost per run:** 0.52 s for the whole test in release, the slowest
     ///    search 142 ms (a busy half-HD snapshot nowhere in a full-HD area),
     ///    the others 133 ms, 81 ms and 32 ms. The same test took 27 s in
-    ///    debug, the slowest search 10 s.
+    ///    debug, the slowest search 10 s. **Since `1.77` (2026-12-17) the
+    ///    search is at full detail** ([`detail`]): measured on MAIN, each
+    ///    search 125 to 160 ms the first time (the snapshot's own transforms
+    ///    are made then) and 95 to 126 ms again, about the same for every
+    ///    snapshot size, since its cost follows the area's; the test 1.3 s in
+    ///    all. The old search at full detail would have taken 2.2 s.
     /// 2. **What the limit rests on:** 1 s a search is seven times the
     ///    slowest measured, room for a slower CI runner and no more, so a
     ///    search that got several times slower fails here.
@@ -9044,12 +9100,21 @@ mod snapshot_target {
             let start = std::time::Instant::now();
             let found = reading.holds(&reference, 950);
             let took = start.elapsed();
+            // Again, as every later search of the same area runs: the
+            // snapshot's own transforms are kept from the first (`1.77`).
+            let again = std::time::Instant::now();
+            let found_again = reading.holds(&reference, 950);
+            let again = again.elapsed();
+            assert_eq!(
+                found, found_again,
+                "{what}: the second search answered otherwise"
+            );
             eprintln!(
-                "snapshot search, {what}: {took:?} for a {:?} reference in {:?} cells, found {found}",
+                "snapshot search, {what}: {took:?} the first time, {again:?} again, for a {:?} reference in {:?} cells, found {found}",
                 reference.grid(),
                 reading.grid()
             );
-            (found, took)
+            (found, took.max(again))
         };
         let limit = std::time::Duration::from_secs(1);
         // Half the area's size, busy: another busy picture is nowhere.
