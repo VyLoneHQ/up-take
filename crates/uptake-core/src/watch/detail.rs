@@ -60,6 +60,16 @@ pub(super) const CANDIDATES: usize = 32;
 /// candidates are not 32 neighbours of one peak.
 pub(super) const APART: i64 = 2;
 
+/// What one search of a reading found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Search {
+    Found,
+    Absent,
+    /// The search stopped at its cap ([`READ_BUDGET`]) after checking this
+    /// many positions; the same reading searched again goes on from there.
+    Unfinished(usize),
+}
+
 /// With *Ignore the background*, how many of the nearest positions are
 /// sorted and checked first, each batch after twice the one before
 /// ([`Detail::found_by_rule`]).
@@ -71,6 +81,14 @@ const BATCH: usize = 4096;
 /// ([`Detail::found_by_rule`]; the founder's decision of 2026-12-17, *"a
 /// fixed cap on positions checked so it never hangs"*).
 const READ_BUDGET: u64 = 20_000_000;
+
+#[cfg(test)]
+thread_local! {
+    /// A smaller cap than [`READ_BUDGET`] for this thread's searches, so a
+    /// test can stop one at its cap without twenty million reads.
+    pub(super) static TEST_BUDGET: std::cell::Cell<Option<u64>> =
+        const { std::cell::Cell::new(None) };
+}
 
 /// A snapshot's pixels at full size, and which of them make up its mark.
 #[derive(Debug)]
@@ -376,6 +394,7 @@ impl Detail {
 
     /// Whether the snapshot is anywhere in `picture`: at `first` (where it was
     /// taken), else at one of the best-correlated positions (module docs).
+    #[cfg(test)]
     pub(super) fn found_in(
         &self,
         picture: &impl Picture,
@@ -383,22 +402,55 @@ impl Detail {
         needed_permille: u16,
         only_mark: bool,
     ) -> bool {
+        self.search(picture, first, needed_permille, only_mark, 0) == Search::Found
+    }
+
+    /// [`Self::found_in`], told how far an unfinished search of the same
+    /// reading got (`from`, see [`Self::found_by_rule`]), and saying when it
+    /// did not finish.
+    pub(super) fn search(
+        &self,
+        picture: &impl Picture,
+        first: (u32, u32),
+        needed_permille: u16,
+        only_mark: bool,
+        from: usize,
+    ) -> Search {
+        #[cfg(test)]
+        let budget = TEST_BUDGET
+            .with(std::cell::Cell::get)
+            .unwrap_or(READ_BUDGET);
+        #[cfg(not(test))]
+        let budget = READ_BUDGET;
+        self.search_capped(picture, first, needed_permille, only_mark, from, budget)
+    }
+
+    /// [`Self::search`] with the cap on pixel reads given.
+    fn search_capped(
+        &self,
+        picture: &impl Picture,
+        first: (u32, u32),
+        needed_permille: u16,
+        only_mark: bool,
+        from: usize,
+        budget: u64,
+    ) -> Search {
         let (pw, ph) = picture.size();
         if self.width > pw || self.height > ph || !self.mark.iter().any(|&m| m) {
-            return false;
+            return Search::Absent;
         }
         if self.matches_at(picture, first.0, first.1, needed_permille, only_mark) {
-            return true;
+            return Search::Found;
         }
         if only_mark {
-            return self.found_by_rule(picture, needed_permille);
+            return self.found_by_rule(picture, needed_permille, from, budget);
         }
         // Each candidate and the eight positions round it: candidates are
         // kept [`APART`], so every position next to one is tried too, and a
         // broad peak whose best score sits a pixel off the true place (an
         // outline's edge scores more when shifted onto its inside) still
         // finds it (review of `#220`, round 4).
-        self.candidates(picture).into_iter().any(|(x, y)| {
+        let found = self.candidates(picture).into_iter().any(|(x, y)| {
             (-1..=1_i64).any(|dy| {
                 (-1..=1_i64).any(|dx| {
                     let (Ok(x), Ok(y)) = (
@@ -410,7 +462,8 @@ impl Detail {
                     self.matches_at(picture, x, y, needed_permille, only_mark)
                 })
             })
-        })
+        });
+        if found { Search::Found } else { Search::Absent }
     }
 
     /// The best-correlated positions, best first, at most [`CANDIDATES`],
@@ -462,10 +515,21 @@ impl Detail {
     /// is checked before the mark, so a flat stretch of the mark's colour is
     /// given up within a few pixels. The checks stop after [`READ_BUDGET`]
     /// pixel reads, so a page of very many near-copies of the mark cannot
-    /// hold the watch up; the next reading is searched again.
-    fn found_by_rule(&self, picture: &impl Picture, needed_permille: u16) -> bool {
+    /// hold the watch up: the search is then [`Search::Unfinished`], with
+    /// how many positions it checked, and the same reading searched again
+    /// goes on from there (`from`), the order being the same each time
+    /// (review of `#220`, round 6, finding 1: given up as not found, an
+    /// unchanged screen was never searched past the cap).
+    fn found_by_rule(
+        &self,
+        picture: &impl Picture,
+        needed_permille: u16,
+        from: usize,
+        budget: u64,
+    ) -> Search {
         let mut near = self.scores(picture, true, needed_permille);
         let mut reads = 0_u64;
+        let mut checked = 0_usize;
         let mut rest = &mut near[..];
         let mut size = BATCH;
         while !rest.is_empty() {
@@ -480,16 +544,20 @@ impl Detail {
             let (now, later) = rest.split_at_mut(batch);
             now.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
             for &(_, x, y) in now.iter() {
-                if self.check(picture, x, y, needed_permille, true, &mut reads) {
-                    return true;
+                checked += 1;
+                if checked <= from {
+                    continue;
                 }
-                if reads > READ_BUDGET {
-                    return false;
+                if self.check(picture, x, y, needed_permille, true, &mut reads) {
+                    return Search::Found;
+                }
+                if reads > budget {
+                    return Search::Unfinished(checked);
                 }
             }
             rest = later;
         }
-        false
+        Search::Absent
     }
 
     /// Every position's score, from the Fourier transform.
@@ -1230,6 +1298,63 @@ mod tests {
         }
         assert!(snapshot.matches_at(&reading, 120, 60, 950, true));
         assert!(snapshot.found_in(&reading, (0, 0), 950, true));
+    }
+
+    #[test]
+    fn a_search_stopped_at_its_cap_goes_on_where_it_stopped() {
+        // Review of #220, round 6, finding 1: a page whose flat stretch, a
+        // shade nearer the mark's colour than the mark itself, comes first,
+        // searched with a cap that stops each search after a few hundred
+        // positions. Each search of the same picture goes on from the last,
+        // and one finds the mark; started from the beginning each time,
+        // none would.
+        let mut taken = Plain::filled(16, 12, [240, 240, 240]);
+        for y in 4..8 {
+            for x in 6..10 {
+                taken.set(x, y, [100, 100, 100]);
+            }
+        }
+        let snapshot = Detail::of(&taken, (0, 0), (16, 12));
+        let mut reading = Plain::filled(400, 100, [99, 99, 99]);
+        for y in 46..50 {
+            for x in 360..364 {
+                reading.set(x, y, [104, 104, 104]);
+            }
+        }
+        for y in 45..51 {
+            for x in [359, 364] {
+                reading.set(x, y, [20, 20, 20]);
+            }
+        }
+        for x in 359..365 {
+            for y in [45, 50] {
+                reading.set(x, y, [20, 20, 20]);
+            }
+        }
+        let budget = 2_000;
+        let first = snapshot.search_capped(&reading, (0, 0), 950, true, 0, budget);
+        let super::Search::Unfinished(mut from) = first else {
+            unreachable!("the cap stops the first search: {first:?}");
+        };
+        assert_eq!(
+            snapshot.search_capped(&reading, (0, 0), 950, true, 0, budget),
+            first,
+            "from the beginning, the same stop",
+        );
+        let mut searches = 1;
+        loop {
+            match snapshot.search_capped(&reading, (0, 0), 950, true, from, budget) {
+                super::Search::Found => break,
+                super::Search::Unfinished(checked) => {
+                    assert!(checked > from, "each search gets further");
+                    from = checked;
+                }
+                super::Search::Absent => unreachable!("the mark is there"),
+            }
+            searches += 1;
+            assert!(searches < 1_000, "found in the end");
+        }
+        assert!(searches > 1);
     }
 
     #[test]
