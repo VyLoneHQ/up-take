@@ -1157,18 +1157,17 @@ $effect(() => {
           ×
         </div>
       {/if}
-      <!-- The grab bar and the outside resize handles (roadmap 1.17(b2),
-           ADR-0028). Both are positioned from rectangles Rust hit-tests, never
+      <!-- The grab bar (roadmap 1.17(b2), ADR-0028 D1). It is positioned
+           from the rectangle Rust hit-tests, never
            from a layout computed here, for the reason `.close` gives, except
            that getting the bar wrong fails *silently*: a bar drawn where it
            cannot be grabbed is an area that just refuses to move.
 
            `area.bar` is null when neither placement fits on a screen, which is
            a real state rather than an error, so the guard is on the rectangle
-           and not only on `showBar`. `area.handles` is empty for any area at or
-           above `CHROME_INSIDE_SPAN`, because a large area resizes from the
-           bands on its own border, so this loop draws nothing in the common
-           case. -->
+           and not only on `showBar`. No resize handle is drawn: every area,
+           small ones too, resizes from a band on its own border (ADR-0056,
+           which replaced ADR-0028 D4's outside handles). -->
       {#if area.showBar && area.bar && inSight}
         <div
           class="grab-bar"
@@ -1177,14 +1176,6 @@ $effect(() => {
         >
           <span class="grab-bar-label">{area.label}</span>
         </div>
-      {/if}
-      {#if area.showBar && inSight}
-        {#each area.handles as handle, index (index)}
-          <div
-            class="outside-handle"
-            style="transform: translate3d({handle.x}px, {handle.y}px, 0); width: {handle.width}px; height: {handle.height}px"
-          ></div>
-        {/each}
       {/if}
     {/each}
   {/if}
@@ -1969,32 +1960,6 @@ $effect(() => {
   color: rgba(12, 24, 40, 0.95);
   white-space: nowrap;
   padding: 0 4px;
-}
-
-/* The outside resize handles (ADR-0028 D4), on the four edge midpoints of an
-   area below `CHROME_INSIDE_SPAN`. Drawn rather than left invisible: an inside
-   resize band coincides with the area's own border, so it needs no mark of its
-   own, while these float in the space beside the area and would otherwise be
-   rectangles that resize it for reasons nothing on screen explains.
-
-   Smaller than the rectangle Rust hit-tests, and that is the one place in this
-   file where drawn and grabbable differ on purpose. The hit target is the full
-   18 px square; four solid 18 px blocks around a 20 px area would be more
-   chrome than area. The inset is inward on every side, so the drawn mark is
-   always strictly inside its own target, so a cursor on the mark is always on the
-   handle, which is the direction that must not fail. */
-.outside-handle {
-  left: 0;
-  top: 0;
-  position: absolute;
-  box-sizing: border-box;
-  border-radius: 2px;
-  background: rgba(120, 180, 255, 0.9);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
-  pointer-events: none;
-  transform-origin: center;
-  border: 5px solid transparent;
-  background-clip: content-box;
 }
 
 /* The close control. Positioned from the rectangle Rust hit-tests — never from

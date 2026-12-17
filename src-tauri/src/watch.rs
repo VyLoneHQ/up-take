@@ -777,10 +777,11 @@ fn leaves_something(inside: Rect, left: &[Rect]) -> bool {
 ///   carries the close control inside, in its top right corner.
 /// - **A smaller area carries its chrome outside, and it still reaches in**:
 ///   the close control is placed one pixel into the area on purpose
-///   (`interaction::close_control`), and its shadow, and the outside resize
-///   handles' (`0 1px 2px`), reach further. So the control is placed as the
-///   page places it, from the monitors, and the handles with it. The grab bar
-///   sits clear of the area, but its shadow (`0 1px 3px`) reaches in.
+///   (`interaction::close_control`), and its shadow reaches further. So the
+///   control is placed as the page places it, from the monitors. The grab bar
+///   sits clear of the area, but its shadow (`0 1px 3px`) reaches in. A small
+///   area's resize band straddles its border (ADR-0056) and is not drawn, so
+///   it adds nothing here.
 ///
 /// The pointer entering or leaving an area draws and removes them, so with
 /// *Show UP-TAKE in screen recordings* on they are in the picture and the
@@ -799,7 +800,6 @@ fn leaves_something(inside: Rect, left: &[Rect]) -> bool {
 /// reading (the independent review of `#200`, rounds 1, 2 and 5).
 fn hover_chrome(bounds: Rect, taken: Rect, monitors: &[Rect], scale: f64) -> Vec<Rect> {
     let mut chrome = vec![uptake_core::interaction::close_control(bounds, monitors)];
-    chrome.extend(uptake_core::interaction::outside_resize_handles(bounds));
     chrome.extend(uptake_core::interaction::grab_bar(bounds, monitors));
     let reach = shadow_reach(scale);
     chrome
@@ -2416,35 +2416,6 @@ mod tests {
             };
             assert!(!hover_raises_an_event(large, grown(bar, 8), 2.0), "bar");
             assert!(hover_raises_an_event(large, grown(bar, 8), 1.0), "control");
-        }
-
-        /// Review of `#200`, round 5, finding 3: the outside resize handles
-        /// alone, with their shadow, raise no event. At 300 %, where the
-        /// shadow (12 pixels) reaches past the border's own strip, which is
-        /// left out anyway; the same paint at 100 % does raise one. On a
-        /// 48-pixel area: a smaller one at 300 % has no whole cell left once
-        /// all its chrome is out, and keeping a cell to read wins over hiding
-        /// the last piece ([`leaves_something`]).
-        #[test]
-        fn a_small_areas_outside_handles_are_left_out() {
-            let bounds = Rect::new(100, 100, 48, 48);
-            let close = uptake_core::interaction::close_control(bounds, &super::MONITOR);
-            let reaching: Vec<Rect> = uptake_core::interaction::outside_resize_handles(bounds)
-                .into_iter()
-                .map(|handle| grown(handle, 12))
-                .filter(|handle| {
-                    handle.intersection(bounds).is_some()
-                        && handle.intersection(grown(close, 12)).is_none()
-                })
-                .collect();
-            assert!(!reaching.is_empty(), "vacuous unless a handle reaches in");
-            for handle in reaching {
-                assert!(!hover_raises_an_event(bounds, handle, 3.0), "{handle:?}");
-                assert!(
-                    hover_raises_an_event(bounds, handle, 1.0),
-                    "control {handle:?}"
-                );
-            }
         }
 
         /// The independent review of `#209`, round 1: on a small colour area

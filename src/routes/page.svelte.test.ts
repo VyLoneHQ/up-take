@@ -432,10 +432,9 @@ describe('an area renders the badges its state earns and no others', () => {
       // this file knows a factor Rust no longer defines.
       zoom: bornMagnified(kind) ? 2 : 1,
       // 400x300, so above `CHROME_INSIDE_SPAN` on both axes: a grab bar flush
-      // above the top edge, and NO outside handles, because an area this size
-      // resizes from the bands drawn on its own border (ADR-0028 D1/D4).
+      // above the top edge (ADR-0028 D1). Every area resizes from its own
+      // border (ADR-0056), so no resize handle is sent for any.
       bar: [100, 82, 400, 18],
-      handles: [],
       ...overrides,
     };
   }
@@ -783,12 +782,6 @@ describe('an area renders the badges its state earns and no others', () => {
       rect: [100, 100, 60, 60],
       close: [109, 81, 18, 18],
       bar: [100, 64, 10, 18],
-      handles: [
-        [96, 82, 18, 18],
-        [96, 110, 18, 18],
-        [82, 96, 18, 18],
-        [110, 96, 18, 18],
-      ],
     });
     const large = area({
       kind: 'watch',
@@ -1226,24 +1219,17 @@ describe('an area outside chrome appears with its hover and not otherwise', () =
       kind,
       zoom: bornMagnified(kind) ? 2 : 1,
       bar: [100, 82, 400, 18],
-      handles: [],
       ...overrides,
     };
   }
 
-  /** A 20x20 area: below `CHROME_INSIDE_SPAN`, so Rust sends four handles. */
+  /** A 20x20 area: below `CHROME_INSIDE_SPAN`, so its chrome is outside. */
   function smallArea(overrides: Record<string, unknown> = {}) {
     return area({
       rect: [300, 300, 20, 20],
       close: [319, 283, 18, 18],
-      // Clearing the north handle, which is what stops the two overlapping.
-      bar: [300, 264, 20, 18],
-      handles: [
-        [301, 282, 18, 18],
-        [301, 320, 18, 18],
-        [282, 301, 18, 18],
-        [320, 301, 18, 18],
-      ],
+      // Clearing the resize band's outside half (4 px, ADR-0056).
+      bar: [300, 278, 20, 18],
       ...overrides,
     });
   }
@@ -1415,27 +1401,25 @@ describe('an area outside chrome appears with its hover and not otherwise', () =
     expect(container.querySelectorAll('.close')).toHaveLength(1);
   });
 
-  test('a large area draws no outside handles, a small one draws four', async () => {
-    // D4's threshold, from the frontend's side. An empty `handles` list means
-    // *this area resizes from the bands on its own border*, not *this area
-    // cannot be resized*, so drawing four blocks around every large area would
-    // be chrome asserting something false.
+  test('no area draws resize handles: a small one resizes from its border', async () => {
+    // ADR-0056 (roadmap 1.79) replaced ADR-0028 D4's four midpoint handles
+    // with a band straddling the border, which needs no mark of its own: the
+    // border is drawn, and the resize cursor shows where the band is.
     const { container } = await mount();
     await emit('overlay://state', state({ state: 'living' }));
-    await emit('overlay://areas', { areas: [area()] });
-    await hover(1);
-    expect(container.querySelectorAll('.outside-handle')).toHaveLength(0);
-
-    await emit('overlay://areas', { areas: [smallArea()] });
-    await hover(1);
-    expect(container.querySelectorAll('.outside-handle')).toHaveLength(4);
+    for (const shape of [area(), smallArea()]) {
+      await emit('overlay://areas', { areas: [shape] });
+      await hover(1);
+      expect(container.querySelectorAll('.area')).toHaveLength(1);
+      expect(container.querySelectorAll('.outside-handle')).toHaveLength(0);
+    }
   });
 
   test('an area that pauses under the pointer loses its chrome with its body', async () => {
     // Review round 9 of roadmap 1.47. A hovered area whose window is
     // minimised becomes paused while the page still holds it as hovered. In
-    // living nothing of it may stay: not the close control, not the bar, not
-    // the four handles. In placement all of it is drawn again.
+    // living nothing of it may stay: not the close control, not the bar. In
+    // placement all of it is drawn again.
     const { container } = await mount();
     await emit('overlay://state', state({ state: 'living' }));
     await emit('overlay://areas', {
@@ -1446,39 +1430,21 @@ describe('an area outside chrome appears with its hover and not otherwise', () =
       container.querySelectorAll('.area').length,
       container.querySelectorAll('.close').length,
       container.querySelectorAll('.grab-bar').length,
-      container.querySelectorAll('.outside-handle').length,
     ];
-    expect(chrome()).toEqual([1, 1, 1, 4]);
+    expect(chrome()).toEqual([1, 1, 1]);
 
     // The window is minimised. No hover report follows: the pointer has not
     // moved.
     await emit('overlay://areas', { areas: [smallArea({ sticky: 'paused' })] });
-    expect(chrome()).toEqual([0, 0, 0, 0]);
+    expect(chrome()).toEqual([0, 0, 0]);
 
     await emit('overlay://state', state());
-    expect(chrome()).toEqual([1, 1, 1, 4]);
-  });
-
-  test('the outside handles are placed where Rust put them', async () => {
-    const { container } = await mount();
-    await emit('overlay://state', state({ state: 'living' }));
-    await emit('overlay://areas', { areas: [smallArea()] });
-    await hover(1);
-
-    const placed = [...container.querySelectorAll('.outside-handle')].map(
-      (node) => asWritten((node as HTMLElement).style.transform),
-    );
-    expect(placed).toEqual([
-      'translate3d(301px, 282px, 0)',
-      'translate3d(301px, 320px, 0)',
-      'translate3d(282px, 301px, 0)',
-      'translate3d(320px, 301px, 0)',
-    ]);
+    expect(chrome()).toEqual([1, 1, 1]);
   });
 
   test('the whole outside surface leaves together when the hover does', async () => {
     // One surface as far as the user is concerned. A hover-out that removed the
-    // bar and left four handles floating beside an area would read as chrome
+    // bar and left the close control beside an area would read as chrome
     // failing to draw, which is why `showBar` is deliberately the same condition
     // as `showClose` rather than a second rule.
     const { container } = await mount();
@@ -1486,11 +1452,10 @@ describe('an area outside chrome appears with its hover and not otherwise', () =
     await emit('overlay://areas', { areas: [smallArea()] });
     await hover(1);
     expect(container.querySelectorAll('.grab-bar')).toHaveLength(1);
-    expect(container.querySelectorAll('.outside-handle')).toHaveLength(4);
+    expect(container.querySelectorAll('.close')).toHaveLength(1);
 
     await hover(null);
     expect(container.querySelectorAll('.grab-bar')).toHaveLength(0);
-    expect(container.querySelectorAll('.outside-handle')).toHaveLength(0);
     expect(container.querySelectorAll('.close')).toHaveLength(0);
   });
 

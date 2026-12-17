@@ -216,15 +216,6 @@ export interface AreaView {
    * before 1.17(b2): dismissable, resizable, and movable only from its body.
    */
   bar: PhysRect | null;
-  /**
-   * The outside resize handles: four below `CHROME_INSIDE_SPAN`, and **empty
-   * above it**, where the bands are part of the area's own drawn border
-   * (ADR-0028 D4).
-   *
-   * Empty is the common case and means *this area resizes from its edges*, not
-   * *this area cannot be resized*.
-   */
-  handles: PhysRect[];
 }
 
 /** The payload of the `overlay://areas` event: every area, bottom-first. */
@@ -669,9 +660,7 @@ export interface AreaFrame {
   showClose: boolean;
   /** The grab bar ready to draw, or `null` when this area has none. */
   bar: CssRect | null;
-  /** The outside resize handles ready to draw; empty for a large area. */
-  handles: CssRect[];
-  /** Draw this area's grab bar and outside handles. The same rule as
+  /** Draw this area's grab bar. The same rule as
    * {@link AreaFrame.showClose}. The whole of an area's outside chrome appears
    * and disappears together, so a hover cannot leave half of it on screen. */
   showBar: boolean;
@@ -817,11 +806,10 @@ export function areaFramesCss(
     hovered: area.id === hoveredId && area.id !== draggedId && !hoverChromeOnly,
     showClose: area.id === hoveredId && area.id !== draggedId,
     bar: barOf(area),
-    handles: physRectsToCss(area.handles, origin, dpr),
     // Deliberately the same condition as `showClose` rather than a second rule.
-    // The bar, the handles and the close control are one surface as far as the
-    // user is concerned (all of an area's outside chrome), and a hover that
-    // revealed two of the three would read as chrome failing to draw.
+    // The bar and the close control are one surface as far as the user is
+    // concerned (all of an area's outside chrome), and a hover that revealed
+    // one of the two would read as chrome failing to draw.
     showBar: area.id === hoveredId && area.id !== draggedId,
     label: labels[area.kind],
     source: area.id === draggedId,
