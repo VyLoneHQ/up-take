@@ -88,14 +88,18 @@ const CLOSE_SPAN: u32 = 18;
 /// one must not silently move the other.
 const BAR_SPAN: u32 = 18;
 
-/// How large an outside resize handle is. [ADR-0028](../../../Projects/UP-TAKE/DECISIONS/ADR-0028-grabbable-chrome-for-a-pass-through-area.md)
-/// D4.
+/// How far a small area's resize band reaches **outside** its border.
+/// [ADR-0056](../../../Projects/UP-TAKE/DECISIONS/ADR-0056-a-small-area-resizes-by-its-border.md).
 ///
-/// Square, and the same span as the close control for the same reason
-/// [`BAR_SPAN`] is. On an area narrower than this the handle overhangs the edge
-/// it belongs to, which is intended: it is *outside* chrome, and an area 10 px
-/// across cannot host a target big enough to aim at.
-const OUTSIDE_HANDLE_SPAN: u32 = 18;
+/// The founder's decision of 2026-12-16: below [`CHROME_INSIDE_SPAN`] the band
+/// straddles the edge, 4 px out and 4 px in, as Windows does for window edges,
+/// so most of a small area stays free to move it. The outside half never
+/// shrinks: it takes nothing from the area.
+const SMALL_BAND_OUTSIDE: u32 = 4;
+
+/// How far a small area's resize band reaches **inside** its border, before
+/// adapting to size. ADR-0056; see [`SMALL_BAND_OUTSIDE`].
+const SMALL_BAND_INSIDE: u32 = 4;
 
 /// Which part of an area a point falls on.
 ///
@@ -177,34 +181,62 @@ pub fn chrome_is_outside(bounds: Rect) -> bool {
     bounds.size.width < CHROME_INSIDE_SPAN || bounds.size.height < CHROME_INSIDE_SPAN
 }
 
-/// The width of the resize band on this area, or `None` when it has none.
-///
-/// Extracted from [`handle_at`] rather than duplicated, because
-/// [`chrome_rects`] has to describe the *same* band or the two disagree about
-/// where an area can be grabbed — the exact class of drift `hit_testing_and_the_region_list_agree`
-/// exists to catch.
-fn resize_band(bounds: Rect) -> Option<i64> {
-    if chrome_is_outside(bounds) {
-        // A small area is all body; see `handle_at`.
-        return None;
-    }
-    Some(i64::from(
-        RESIZE_BAND
-            .min(bounds.size.width / 3)
-            .min(bounds.size.height / 3)
-            .max(1),
-    ))
+/// An area's resize band: how far it reaches inside the border and how far
+/// outside it, in physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Band {
+    /// Inside the border. Never under 1, and never more than a third of the
+    /// area's shorter side, so a body is always left to move it by.
+    inside: i64,
+    /// Outside the border. `0` for an area of [`CHROME_INSIDE_SPAN`] or more.
+    outside: i64,
 }
 
-/// The span of an area's outside resize handles, or `None` when it has none.
+/// The resize band of this area.
 ///
-/// The mirror image of [`resize_band`], and deliberately its exact complement:
-/// an area has inside bands or outside handles, never both and never neither.
-/// Extracted for the same reason: [`chrome_rects`], [`handle_at`] and
-/// [`grab_bar`] all have to agree about which of the two an area is, and three
-/// copies of `chrome_is_outside` is how they would stop agreeing.
-fn outside_handle_span(bounds: Rect) -> Option<u32> {
-    chrome_is_outside(bounds).then_some(OUTSIDE_HANDLE_SPAN)
+/// Extracted from [`handle_at`] rather than duplicated, because
+/// [`chrome_rects`] and [`grab_bar`] have to describe the *same* band or they
+/// disagree about where an area can be grabbed — the exact class of drift
+/// `hit_testing_and_the_region_list_agree` exists to catch.
+///
+/// # Two shapes, one rule
+///
+/// An area of [`CHROME_INSIDE_SPAN`] or more has its band inside, 8 px. A
+/// smaller one has it straddling the border, 4 px out and 4 px in
+/// ([ADR-0056](../../../Projects/UP-TAKE/DECISIONS/ADR-0056-a-small-area-resizes-by-its-border.md),
+/// which replaced ADR-0028 D4's four midpoint handles). Both are the same band
+/// with a different `outside`, so every rule below is written once.
+fn resize_band(bounds: Rect) -> Band {
+    let (cap, outside) = if chrome_is_outside(bounds) {
+        (SMALL_BAND_INSIDE, SMALL_BAND_OUTSIDE)
+    } else {
+        (RESIZE_BAND, 0)
+    };
+    Band {
+        inside: i64::from(
+            cap.min(bounds.size.width / 3)
+                .min(bounds.size.height / 3)
+                .max(1),
+        ),
+        outside: i64::from(outside),
+    }
+}
+
+/// The rectangle an area answers the pointer in: its bounds grown by the
+/// outside half of its resize band. The bounds themselves for an area of
+/// [`CHROME_INSIDE_SPAN`] or more.
+///
+/// The close control and the grab bar lie outside this and are tested on
+/// their own; this is the area plus its border.
+#[must_use]
+pub fn reach(bounds: Rect) -> Rect {
+    let out = resize_band(bounds).outside;
+    Rect::new(
+        clamp_to_i32(i64::from(bounds.origin.x) - out),
+        clamp_to_i32(i64::from(bounds.origin.y) - out),
+        clamp_to_u32(i64::from(bounds.size.width) + 2 * out),
+        clamp_to_u32(i64::from(bounds.size.height) + 2 * out),
+    )
 }
 
 /// The monitor an area's outside chrome is placed against: the one holding its
@@ -270,14 +302,15 @@ fn first_fitting(candidates: &[Rect], home: Option<Rect>, monitors: &[Rect]) -> 
 /// one identical, where a nudged bar would have to be trimmed for
 /// [`chrome_rects`] and drawn untrimmed, which is the F-13 split in miniature.
 ///
-/// # Why it clears the outside handles
+/// # Why it clears the outside half of the resize band
 ///
-/// D4's north handle wants the same edge. On a small area the bar therefore sits
-/// one handle-span further out, so the two are contiguous rather than
-/// overlapping and neither has to win a precedence argument against the other.
+/// A small area's north band reaches 4 px above its top edge (ADR-0056). The
+/// bar therefore sits that much further out, so the two are contiguous rather
+/// than overlapping and neither has to win a precedence argument against the
+/// other. On a large area the band has no outside half and the bar is flush.
 #[must_use]
 pub fn grab_bar(bounds: Rect, monitors: &[Rect]) -> Option<Rect> {
-    let clearance = i64::from(outside_handle_span(bounds).unwrap_or(0));
+    let clearance = resize_band(bounds).outside;
     let span = i64::from(BAR_SPAN);
     let candidates = [
         Rect::new(
@@ -294,63 +327,6 @@ pub fn grab_bar(bounds: Rect, monitors: &[Rect]) -> Option<Rect> {
         ),
     ];
     first_fitting(&candidates, chrome_home(bounds, monitors), monitors)
-}
-
-/// The four outside resize handles of a small area, each with the resize it
-/// performs. [ADR-0028](../../../Projects/UP-TAKE/DECISIONS/ADR-0028-grabbable-chrome-for-a-pass-through-area.md)
-/// D4. `None` for an area large enough to carry inside bands.
-///
-/// # Edge midpoints, not corners
-///
-/// The close control already occupies a corner, and *which* corner changes as
-/// the area moves between monitors. Corner handles would therefore need a
-/// precedence rule whose answer moves with the area. Midpoints never collide
-/// with it by construction, so there is no rule to get wrong. The cost is
-/// stated in the ADR and is real: **no diagonal resize below
-/// [`CHROME_INSIDE_SPAN`]**. Two edge drags do the same job, and on an area
-/// 10 px across a diagonal handle would be larger than the thing it resizes.
-///
-/// Not fitted to a monitor, unlike [`close_control`] and [`grab_bar`]. A handle
-/// past the edge of the desktop is a target the cursor cannot reach, which
-/// costs a resize the user can still perform by dismiss-and-redraw; a *close
-/// control* past that edge would make the area permanent. The two failures are
-/// not the same size and do not deserve the same machinery.
-fn outside_handles(bounds: Rect) -> Option<[(Resize, Rect); 4]> {
-    let span = i64::from(outside_handle_span(bounds)?);
-    let half = span / 2;
-    let centre_x = i64::from(bounds.origin.x) + i64::from(bounds.size.width) / 2;
-    let centre_y = i64::from(bounds.origin.y) + i64::from(bounds.size.height) / 2;
-    let side = clamp_to_u32(span);
-    let at = |x: i64, y: i64| Rect::new(clamp_to_i32(x), clamp_to_i32(y), side, side);
-    Some([
-        (
-            Resize::North,
-            at(centre_x - half, i64::from(bounds.origin.y) - span),
-        ),
-        (Resize::South, at(centre_x - half, bounds.bottom())),
-        (
-            Resize::West,
-            at(i64::from(bounds.origin.x) - span, centre_y - half),
-        ),
-        (Resize::East, at(bounds.right(), centre_y - half)),
-    ])
-}
-
-/// The rectangles of [`outside_handles`], without the resize each performs:
-/// the drawable view, empty for an area large enough to carry inside bands.
-///
-/// The host emits these so the frontend draws exactly what the hook hit-tests.
-/// An outside handle has **no visible referent of its own**, unlike an inside
-/// band, which coincides with the area's drawn border: it floats in the space
-/// beside the area, so a handle that is hit-tested and not drawn is a rectangle
-/// that resizes an area for reasons nothing on screen explains.
-#[must_use]
-pub fn outside_resize_handles(bounds: Rect) -> Vec<Rect> {
-    outside_handles(bounds)
-        .into_iter()
-        .flatten()
-        .map(|(_, rect)| rect)
-        .collect()
 }
 
 /// Every rectangle of an area's **chrome** — the parts that are not its body.
@@ -372,15 +348,13 @@ pub fn outside_resize_handles(bounds: Rect) -> Vec<Rect> {
 /// one of these rects **iff** `handle_at` there is `Some(Close)` or
 /// `Some(Resize(_))`.
 ///
-/// Returns the close control plus, when the area is large enough to have one, the
-/// four edge bands. Their union is the ring — the corners are covered twice,
-/// which costs a redundant `contains` test and buys not having to special-case
-/// eight rects instead of four.
+/// Returns the close control plus the four edge bands. Their union is the ring
+/// — the corners are covered twice, which costs a redundant `contains` test and
+/// buys not having to special-case eight rects instead of four.
 ///
-/// A small area's chrome used to be its close control alone, because it has no
-/// resize band to grab, and **task 1.17(b2) closes that gap here**: below
-/// [`CHROME_INSIDE_SPAN`] the four bands are replaced by [`outside_handles`],
-/// which sit outside the area instead of being carved out of it.
+/// On an area below [`CHROME_INSIDE_SPAN`] the ring straddles the border, so its
+/// bands run along [`reach`] rather than the bounds (ADR-0056). Before that a
+/// small area had four outside handles on its edge midpoints (ADR-0028 D4).
 ///
 /// Every area also contributes its [`grab_bar`] when one fits, which is what
 /// makes a pass-through area movable in `Living` (ADR-0028 D1/D3).
@@ -389,27 +363,25 @@ pub fn chrome_rects(bounds: Rect, monitors: &[Rect]) -> Vec<Rect> {
     let mut rects = Vec::with_capacity(6);
     rects.push(close_control(bounds, monitors));
     rects.extend(grab_bar(bounds, monitors));
-    let Some(band) = resize_band(bounds) else {
-        rects.extend(outside_resize_handles(bounds));
-        return rects;
-    };
-    let span = clamp_to_u32(band);
-    let (w, h) = (bounds.size.width, bounds.size.height);
+    let band = resize_band(bounds);
+    let outer = reach(bounds);
+    let thick = clamp_to_u32(band.outside + band.inside);
+    let (w, h) = (outer.size.width, outer.size.height);
     // North and south run the full width; east and west the full height. The
     // corners therefore belong to two rects each, which is harmless for a
     // containment test.
-    rects.push(Rect::new(bounds.origin.x, bounds.origin.y, w, span));
+    rects.push(Rect::new(outer.origin.x, outer.origin.y, w, thick));
     rects.push(Rect::new(
-        bounds.origin.x,
-        clamp_to_i32(bounds.bottom() - band),
+        outer.origin.x,
+        clamp_to_i32(bounds.bottom() - band.inside),
         w,
-        span,
+        thick,
     ));
-    rects.push(Rect::new(bounds.origin.x, bounds.origin.y, span, h));
+    rects.push(Rect::new(outer.origin.x, outer.origin.y, thick, h));
     rects.push(Rect::new(
-        clamp_to_i32(bounds.right() - band),
-        bounds.origin.y,
-        span,
+        clamp_to_i32(bounds.right() - band.inside),
+        outer.origin.y,
+        thick,
         h,
     ));
     rects
@@ -538,51 +510,38 @@ pub fn handle_at(bounds: Rect, point: Point, monitors: &[Rect]) -> Option<Handle
     if close_control(bounds, monitors).contains(point) {
         return Some(Handle::Close);
     }
-    if !bounds.contains(point) {
-        // The rest of the outside chrome, and it is reached **only** here, after
-        // the bounds check has failed.
+    let band = resize_band(bounds);
+    if !reach(bounds).contains(point) {
+        // The grab bar, and it is reached **only** here, after the reach check
+        // has failed.
         //
-        // ⚠️ **That ordering is a BELT on top of the braces, and an earlier
-        // revision of this comment claimed it was what keeps the area's own
-        // pixels safe. It is not, and the drill said so:** moving these two
-        // tests above the bounds check leaves every property green, because
-        // `grab_bar` and `outside_handles` are placed FLUSH and so contain no
-        // point inside `bounds` to begin with. Flushness is the guarantee; this
-        // order is what stops a later nudge, the one `close_control` needs and
-        // these deliberately do not, from turning into a silent regression.
-        // Nudge the bar and reorder these two together and
+        // ⚠️ **That ordering is a BELT on top of the braces.** `grab_bar` is
+        // placed FLUSH against the reach, so it contains no point inside it to
+        // begin with. Flushness is the guarantee; this order is what stops a
+        // later nudge, the one `close_control` needs and the bar deliberately
+        // does not, from turning into a silent regression. Nudge the bar and
+        // reorder the two together and
         // `the_grab_bar_never_takes_a_pixel_of_the_area_itself` fails, which is
         // the case that matters: on a large area the first row is the north
         // resize band, so moving would quietly replace resizing along the whole
         // top edge.
-        if let Some(handles) = outside_handles(bounds) {
-            for (resize, rect) in handles {
-                if rect.contains(point) {
-                    return Some(Handle::Resize(resize));
-                }
-            }
-        }
         if grab_bar(bounds, monitors).is_some_and(|bar| bar.contains(point)) {
             return Some(Handle::Bar);
         }
         return None;
     }
-    // A small area's *inside* is all body. Resize bands carved out of it would
-    // leave nothing to drag, and at a few pixels across there is no room to aim
-    // at one edge rather than another anyway, so its resize handles sit
-    // outside, and the branch above has already answered for them. This is task
-    // 1.17(b2) discharging the deferral made in 1.6 and repeated in 1.7.
-    let Some(band) = resize_band(bounds) else {
-        return Some(Handle::Body);
-    };
+    // A point in the reach but outside the bounds is in the band's outside half
+    // (ADR-0056), and the distances below are then negative, so it always lands
+    // on an edge or a corner. The inside half is capped at a third of the
+    // shorter side, so the middle of even a 10 px area is body to move it by.
     let (x, y) = (i64::from(point.x), i64::from(point.y));
-    let north = y - i64::from(bounds.origin.y) < band;
-    let west = x - i64::from(bounds.origin.x) < band;
+    let north = y - i64::from(bounds.origin.y) < band.inside;
+    let west = x - i64::from(bounds.origin.x) < band.inside;
     // `right()`/`bottom()` are exclusive, so the last pixel *in* the area is one
     // less: without the `- 1` the band along the far edges would be one pixel
     // narrower than the band along the near ones.
-    let south = bounds.bottom() - 1 - y < band;
-    let east = bounds.right() - 1 - x < band;
+    let south = bounds.bottom() - 1 - y < band.inside;
+    let east = bounds.right() - 1 - x < band.inside;
     let resize = match (north, south, east, west) {
         // A corner takes precedence over either edge that forms it: at the
         // meeting point the user means the corner.
@@ -1491,17 +1450,62 @@ mod tests {
     }
 
     #[test]
-    fn a_small_area_is_all_body_so_it_can_still_be_dragged() {
-        // Resize bands carved out of a 20x14 area would leave nothing to grab.
+    fn a_small_area_resizes_by_its_border_and_moves_by_its_middle() {
+        // ADR-0056 (it replaced "a small area is all body", ADR-0028 D4): a
+        // 20x14 area's band straddles its border, 4 px out and 4 px in (4 is a
+        // third of 14, rounded down, so not capped further), and its middle is
+        // still body to drag it by.
         let monitors = vec![Rect::new(0, 0, 1920, 1080)];
         let tiny = Rect::new(900, 500, 20, 14);
         for point in [
-            Point::new(901, 501),
-            Point::new(918, 512),
             Point::new(910, 506),
+            Point::new(905, 504),
+            Point::new(914, 509),
         ] {
-            assert_eq!(handle_at(tiny, point, &monitors), Some(Handle::Body));
+            assert_eq!(
+                handle_at(tiny, point, &monitors),
+                Some(Handle::Body),
+                "{point:?}"
+            );
         }
+        for (point, resize) in [
+            (Point::new(910, 496), Resize::North),
+            (Point::new(910, 503), Resize::North),
+            (Point::new(910, 517), Resize::South),
+            (Point::new(910, 510), Resize::South),
+            (Point::new(896, 506), Resize::West),
+            (Point::new(923, 506), Resize::East),
+            (Point::new(897, 497), Resize::NorthWest),
+            (Point::new(922, 516), Resize::SouthEast),
+            (Point::new(897, 516), Resize::SouthWest),
+        ] {
+            assert_eq!(
+                handle_at(tiny, point, &monitors),
+                Some(Handle::Resize(resize)),
+                "{point:?}"
+            );
+        }
+        // One pixel past the outside half answers for nothing of this area.
+        assert_eq!(handle_at(tiny, Point::new(895, 506), &monitors), None);
+        assert_eq!(handle_at(tiny, Point::new(924, 506), &monitors), None);
+    }
+
+    #[test]
+    fn the_smallest_area_keeps_a_body() {
+        // At MIN_AREA_SPAN the inside half is capped at a third of the side
+        // (3 px), so the 4 px middle still moves the area.
+        let area = Rect::new(100, 100, MIN_AREA_SPAN, MIN_AREA_SPAN);
+        let monitors = vec![Rect::new(0, 0, 1920, 1080)];
+        for xy in 103..107 {
+            assert_eq!(
+                handle_at(area, Point::new(xy, xy), &monitors),
+                Some(Handle::Body)
+            );
+        }
+        assert_eq!(
+            handle_at(area, Point::new(102, 104), &monitors),
+            Some(Handle::Resize(Resize::West))
+        );
     }
 
     #[test]
@@ -1979,7 +1983,7 @@ mod tests {
         /// ±3000 px, mostly off every monitor, so `close_control` and
         /// `grab_bar` fall through to placements that barely exercise the
         /// fitting logic, and sizes `MIN_AREA_SPAN..1000`, which is
-        /// overwhelmingly *large*, so `outside_handles` is `None` for almost
+        /// overwhelmingly *large*, so the band has no outside half for almost
         /// every case it generates. A property about small-area chrome drawn
         /// from that strategy is a property about an empty set.
         fn any_chromed_area()(
@@ -1995,7 +1999,7 @@ mod tests {
     /// A point offset from an area's top-left corner, reaching every chrome
     /// surface an area can have.
     ///
-    /// The bar sits at most `BAR_SPAN + OUTSIDE_HANDLE_SPAN` (36 px) beyond an
+    /// The bar sits at most `BAR_SPAN + SMALL_BAND_OUTSIDE` (22 px) beyond an
     /// edge, so ±60 covers every outside rectangle with room to spare while
     /// keeping the sampling **dense enough to land on an 18 px target**. A
     /// uniform draw over the desktop does not: it left `the_chrome_rect_list_and_the_hit_test_agree_exactly`
@@ -2173,7 +2177,7 @@ mod tests {
             // point sampling cannot reach: a rectangle **listed** as chrome must
             // actually answer as chrome. Sampling points and hoping one lands on
             // an 18 px handle is not a test, it is a lottery. Measured, not
-            // assumed: dropping `outside_handles` from `chrome_rects` left the
+            // assumed: dropping the outside handles (ADR-0028 D4, since replaced) from `chrome_rects` left the
             // sampled property GREEN.
             //
             // Reading each rect's own centre makes the coverage exact rather
@@ -2250,26 +2254,70 @@ mod tests {
         }
 
         #[test]
-        fn the_grab_bar_and_the_outside_handles_never_overlap(
+        fn the_grab_bar_never_overlaps_the_reach(
             bounds in any_chromed_area(),
         ) {
-            // D1 and D4 both want the top edge. They are kept apart by the bar
-            // clearing a handle-span, and this is that clearance stated as the
-            // property it exists to buy, rather than as the arithmetic, which
-            // is what it would restate.
+            // D1 and ADR-0056 both want the space above the top edge. They are
+            // kept apart by the bar clearing the band's outside half, and this
+            // is that clearance stated as the property it exists to buy, rather
+            // than as the arithmetic, which is what it would restate.
             let monitors = rig();
             let Some(bar) = grab_bar(bounds, &monitors) else { return Ok(()) };
-            let Some(handles) = outside_handles(bounds) else { return Ok(()) };
-            for (resize, rect) in handles {
-                prop_assert_eq!(
-                    bar.intersection(rect),
-                    None,
-                    "the bar {:?} overlaps the {:?} handle {:?}",
-                    bar,
-                    resize,
-                    rect
-                );
+            prop_assert_eq!(
+                bar.intersection(reach(bounds)),
+                None,
+                "the bar {:?} overlaps the reach of {:?}",
+                bar,
+                bounds
+            );
+        }
+
+        #[test]
+        fn a_small_areas_border_resizes_and_its_middle_moves(
+            bounds in any_chromed_area(),
+        ) {
+            // ADR-0056 as a property: on every area below CHROME_INSIDE_SPAN,
+            // down to MIN_AREA_SPAN, each edge and corner resizes from both
+            // sides of the border, and the centre is a body to move it by.
+            prop_assume!(chrome_is_outside(bounds));
+            let monitors = rig();
+            let (l, t) = (i64::from(bounds.origin.x), i64::from(bounds.origin.y));
+            let (r, b) = (bounds.right() - 1, bounds.bottom() - 1);
+            let (cx, cy) = (l + i64::from(bounds.size.width) / 2, t + i64::from(bounds.size.height) / 2);
+            let at = |x: i64, y: i64| Point::new(clamp_to_i32(x), clamp_to_i32(y));
+            // ADR-0056's number, written out rather than read from
+            // `SMALL_BAND_OUTSIDE`: a property that read the constant passed
+            // with it set to 0 (drilled).
+            let out = 4i64;
+            let cases = [
+                (at(cx, t - out), at(cx, t), Resize::North),
+                (at(cx, b + out), at(cx, b), Resize::South),
+                (at(l - out, cy), at(l, cy), Resize::West),
+                (at(r + out, cy), at(r, cy), Resize::East),
+                (at(l - out, t - out), at(l, t), Resize::NorthWest),
+                (at(r + out, b + out), at(r, b), Resize::SouthEast),
+                (at(l - out, b + out), at(l, b), Resize::SouthWest),
+            ];
+            let close = close_control(bounds, &monitors);
+            for (outside, inside, resize) in cases {
+                for point in [outside, inside] {
+                    if close.contains(point) {
+                        continue; // the close control wins where it lies (ADR-0028)
+                    }
+                    prop_assert_eq!(
+                        handle_at(bounds, point, &monitors),
+                        Some(Handle::Resize(resize)),
+                        "{:?} at {:?} of {:?}",
+                        resize,
+                        point,
+                        bounds
+                    );
+                }
             }
+            prop_assert_eq!(handle_at(bounds, at(cx, cy), &monitors), Some(Handle::Body));
+            // One pixel past the outside half is not the area any more.
+            let beyond = at(l - out - 1, cy);
+            prop_assert!(matches!(handle_at(bounds, beyond, &monitors), None | Some(Handle::Bar | Handle::Close)));
         }
 
         #[test]
