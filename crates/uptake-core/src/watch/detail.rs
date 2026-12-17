@@ -231,11 +231,15 @@ impl Detail {
     }
 
     /// Whether the mark, placed at `x, y`, still stands out from what is
-    /// round it: of the snapshot's pixels next to the mark that differed
-    /// from their mark neighbour when it was taken, the share that still
-    /// differ from that neighbour's colour reaches `needed` (permille). What
-    /// they differ by does not matter, so the background may be any other.
-    /// A mark with no such edge has nothing to stand out by and holds nowhere.
+    /// round it in the reading: of the snapshot's pixels next to the mark
+    /// that differed from their mark neighbour when it was taken, the share
+    /// that differ from that neighbour **in the reading** reaches `needed`
+    /// (permille). The two pixels are both read now, so a flat page, of any
+    /// colour, has no edge (review of `#220`, round 2, finding 1: compared
+    /// with the mark's stored colour, a grey page passed beside a mark's
+    /// black outline). What they differ by does not matter, so the
+    /// background may be any other. A mark with no such edge has nothing to
+    /// stand out by and holds nowhere.
     fn edge_holds(&self, picture: &impl Picture, x: u32, y: u32, needed: u64) -> bool {
         let (w, h) = (self.width as usize, self.height as usize);
         let (mut edge, mut kept) = (0_u64, 0_u64);
@@ -261,11 +265,18 @@ impl Detail {
                     });
                 let Some(near) = neighbour else { continue };
                 let (px, py) = (x + tx as u32, y + ty as u32);
-                if picture.hidden_at(px, py) {
+                let (qx, qy) = (x + (near % w) as u32, y + (near / w) as u32);
+                if picture.hidden_at(px, py) || picture.hidden_at(qx, qy) {
                     continue;
                 }
                 edge += 1;
-                if differs(picture, px, py, self.luma[near], self.colour[near]) {
+                if differs(
+                    picture,
+                    px,
+                    py,
+                    picture.luma_at(qx, qy),
+                    picture.colour_of(qx, qy),
+                ) {
                     kept += 1;
                 }
             }
@@ -857,6 +868,33 @@ mod tests {
         }
         assert!(snapshot.matches_at(&reading, 50, 40, 950, false));
         assert!(snapshot.found_in(&reading, (0, 0), 950, false));
+    }
+
+    #[test]
+    fn with_the_background_ignored_a_flat_page_is_no_match_beside_an_outline() {
+        // Review of #220, round 2, finding 1, its case: a grey square with a
+        // one-pixel black outline on a light page. A page all of the square's
+        // grey matches 96% of the mark, and its pixels differ from the stored
+        // black outline; but nothing in it stands out from anything.
+        let mut taken = Plain::filled(220, 220, [240, 240, 240]);
+        for y in 50..150 {
+            for x in 50..150 {
+                let outline = x == 50 || x == 149 || y == 50 || y == 149;
+                taken.set(x, y, if outline { [0, 0, 0] } else { [100, 100, 100] });
+            }
+        }
+        let snapshot = Detail::of(&taken, (0, 0), (220, 220));
+        let flat = Plain::filled(220, 220, [100, 100, 100]);
+        assert!(!snapshot.found_in(&flat, (0, 0), 950, true));
+        // The same square on a dark page is the mark, and is found.
+        let mut dark = Plain::filled(220, 220, [30, 40, 70]);
+        for y in 50..150 {
+            for x in 50..150 {
+                let outline = x == 50 || x == 149 || y == 50 || y == 149;
+                dark.set(x, y, if outline { [0, 0, 0] } else { [100, 100, 100] });
+            }
+        }
+        assert!(snapshot.found_in(&dark, (0, 0), 950, true));
     }
 
     #[test]
