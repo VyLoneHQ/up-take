@@ -14,12 +14,17 @@
 //! Two steps:
 //!
 //! 1. **Where it could be.** The normalized cross-correlation of the snapshot
-//!    with the reading at every position, computed through the Fourier
-//!    transform in the masked form of Padfield (*Masked FFT Registration*,
-//!    CVPR 2010), so pixels outside the mask are left out exactly. Its cost
-//!    depends on the reading's size, not the snapshot's: about 80 ms for a
-//!    full-HD area in the spike. The best [`CANDIDATES`] positions are kept,
-//!    each at least [`APART`] pixels from the others.
+//!    with the reading at every position, in colour: the three channels'
+//!    covariances summed over the product of their summed spreads, so a mark
+//!    told from its page only by colour still ranks (review of `#219`,
+//!    finding 2). The products with the snapshot come from the Fourier
+//!    transform, two channels to a transform; the reading's window sums from
+//!    summed-area tables. Its cost depends on the reading's size, not the
+//!    snapshot's: 124 to 155 ms for a full-HD area (measured, see
+//!    `snapshot_search_cost`). The best [`CANDIDATES`] positions are kept,
+//!    each at least [`APART`] pixels from the others. Pixels hidden when the
+//!    snapshot was taken are filled with its background colour for this
+//!    step only.
 //! 2. **Whether it is there.** Each candidate is compared pixel by pixel with
 //!    the rule the squares had ([`Detail::matches_at`]): a pixel misses when
 //!    its brightness is more than [`CELL_DELTA`](super::CELL_DELTA) off or a
@@ -99,18 +104,26 @@ impl PartialEq for Detail {
 
 impl Eq for Detail {}
 
-/// The snapshot's transforms for one reading size, and its masked sums.
+/// The snapshot's transforms for one reading size, and its sums.
+///
+/// The correlation is in colour (review of `#219`, finding 2: a red mark on
+/// a green page of the same brightness has no brightness to rank by). Each
+/// channel is correlated over the whole snapshot; pixels a window of
+/// UP-TAKE's hid when it was taken are filled with the snapshot's
+/// background colour for the ranking only, since the comparison after it
+/// leaves them out exactly.
 #[derive(Debug)]
 struct Spectra {
     size: (usize, usize),
-    /// Transform of the mask.
-    mask: Vec<Complex<f32>>,
-    /// Transform of the masked snapshot.
-    masked: Vec<Complex<f32>>,
-    /// How many pixels the mask holds, their sum and their sum of squares.
+    /// Transform of the red channel plus `i` times the green, and of the
+    /// blue, each laid at the top left of a reading-sized plane.
+    red_green: Vec<Complex<f32>>,
+    blue: Vec<Complex<f32>>,
+    /// The snapshot's pixel count, and per channel the sum of its values and
+    /// the spread (sum of squares less the squared sum over the count).
     count: f32,
-    sum: f32,
-    sum_sq: f32,
+    sum: [f32; 3],
+    spread: f32,
 }
 
 /// What a reading must offer the search: its size, each pixel's brightness
@@ -229,63 +242,103 @@ impl Detail {
 
     /// The best-correlated positions, best first, at most [`CANDIDATES`],
     /// each at least [`APART`] from the ones before it.
+    ///
+    /// The score is the colour form of the normalized cross-correlation: the
+    /// three channels' covariances summed over the product of their summed
+    /// spreads. The reading's window sums come from summed-area tables, and
+    /// the products with the snapshot from four transforms (two channels to a
+    /// transform, both ways), whatever the snapshot's size.
     pub(super) fn candidates(&self, picture: &impl Picture) -> Vec<(u32, u32)> {
         let (pw, ph) = picture.size();
         let (w, h) = (pw as usize, ph as usize);
         let spectra = self.spectra_for(w, h);
         let fft = Transforms::new(w, h);
-        // The reading in the real part and its square in the imaginary part:
-        // one transform gives both, separated by symmetry below.
-        let mut both: Vec<Complex<f32>> = Vec::with_capacity(w * h);
-        for y in 0..ph {
-            for x in 0..pw {
-                let v = f32::from(picture.luma_at(x, y));
-                both.push(Complex::new(v, v * v));
+        let (sw, sh) = (self.width as usize, self.height as usize);
+        // The reading's channels, and their summed-area tables of values and
+        // of squares, for every window's sums.
+        let stride = w + 1;
+        let mut sums = [
+            vec![0_f64; stride * (h + 1)],
+            vec![0_f64; stride * (h + 1)],
+            vec![0_f64; stride * (h + 1)],
+        ];
+        let mut square_table = vec![0_f64; stride * (h + 1)];
+        let mut red_green = Vec::with_capacity(w * h);
+        let mut blue = Vec::with_capacity(w * h);
+        for y in 0..h {
+            let mut row = [0_f64; 3];
+            let mut squares = 0.0_f64;
+            for x in 0..w {
+                let c = picture.colour_of(x as u32, y as u32);
+                let v = c.map(f32::from);
+                red_green.push(Complex::new(v[0], v[1]));
+                blue.push(Complex::new(v[2], 0.0));
+                for (channel, table) in sums.iter_mut().enumerate() {
+                    row[channel] += f64::from(v[channel]);
+                    table[(y + 1) * stride + x + 1] = table[y * stride + x + 1] + row[channel];
+                }
+                squares += v.iter().map(|&a| f64::from(a * a)).sum::<f64>();
+                square_table[(y + 1) * stride + x + 1] = square_table[y * stride + x + 1] + squares;
             }
         }
-        fft.forward(&mut both);
-        // Products for the three correlations: the reading with the mask,
-        // its square with the mask, the reading with the masked snapshot.
-        let mut with_mask = vec![Complex::default(); w * h];
-        let mut sq_with_mask = vec![Complex::default(); w * h];
-        let mut with_snapshot = vec![Complex::default(); w * h];
+        let window = |table: &[f64], x: usize, y: usize| -> f64 {
+            table[(y + sh) * stride + x + sw]
+                - table[y * stride + x + sw]
+                - table[(y + sh) * stride + x]
+                + table[y * stride + x]
+        };
+        fft.forward(&mut red_green);
+        fft.forward(&mut blue);
+        // The products with the snapshot, red and green packed into one
+        // inverse transform (both correlations are real, so the red comes
+        // back in the real part and the green in the imaginary). Written to a
+        // plane of their own: each position reads its mirror's transform.
+        let mut packed = vec![Complex::default(); w * h];
         for v in 0..h {
             for u in 0..w {
                 let at = v * w + u;
                 let mirror = ((h - v) % h) * w + (w - u) % w;
-                let (z, zc) = (both[at], both[mirror].conj());
-                // The transforms of the reading (a) and of its square (b),
-                // from the one complex transform of a + ib.
-                let a = (z + zc) * 0.5;
-                let b = (z - zc) * Complex::new(0.0, -0.5);
-                with_mask[at] = a * spectra.mask[at].conj();
-                sq_with_mask[at] = b * spectra.mask[at].conj();
-                with_snapshot[at] = a * spectra.masked[at].conj();
+                let (z, zc) = (red_green[at], red_green[mirror].conj());
+                let (t, tc) = (spectra.red_green[at], spectra.red_green[mirror].conj());
+                let (red, green) = ((z + zc) * 0.5, (z - zc) * Complex::new(0.0, -0.5));
+                let (t_red, t_green) = ((t + tc) * 0.5, (t - tc) * Complex::new(0.0, -0.5));
+                packed[at] = red * t_red.conj() + Complex::new(0.0, 1.0) * (green * t_green.conj());
+                blue[at] *= spectra.blue[at].conj();
             }
         }
-        drop(both);
-        fft.inverse(&mut with_mask);
-        fft.inverse(&mut sq_with_mask);
-        fft.inverse(&mut with_snapshot);
-        let scale = 1.0 / (w * h) as f32;
-        let (n, st, st2) = (spectra.count, spectra.sum, spectra.sum_sq);
-        let snapshot_spread = st2 - st * st / n;
+        drop(red_green);
+        fft.inverse(&mut packed);
+        fft.inverse(&mut blue);
+        let scale = 1.0 / (w * h) as f64;
+        let n = f64::from(spectra.count);
+        let snapshot_sum = spectra.sum.map(f64::from);
+        let snapshot_spread = f64::from(spectra.spread);
         let mut scored: Vec<(f32, u32, u32)> = Vec::new();
-        for y in 0..=(ph - self.height) {
-            for x in 0..=(pw - self.width) {
-                let at = y as usize * w + x as usize;
-                let sf = with_mask[at].re * scale;
-                let sf2 = sq_with_mask[at].re * scale;
-                let sft = with_snapshot[at].re * scale;
-                let spread = (sf2 - sf * sf / n) * snapshot_spread;
+        for y in 0..=(h - sh) {
+            for x in 0..=(w - sw) {
+                let at = y * w + x;
+                let cross = [
+                    f64::from(packed[at].re) * scale,
+                    f64::from(packed[at].im) * scale,
+                    f64::from(blue[at].re) * scale,
+                ];
+                let mut covariance = 0.0;
+                let mut reading_sq_of_sums = 0.0;
+                for channel in 0..3 {
+                    let f = window(&sums[channel], x, y);
+                    covariance += cross[channel] - f * snapshot_sum[channel] / n;
+                    reading_sq_of_sums += f * f / n;
+                }
+                let reading_spread = window(&square_table, x, y) - reading_sq_of_sums;
+                let spread = reading_spread * snapshot_spread;
                 // A flat stretch of the reading has no spread and no shape to
                 // compare: it ranks last rather than dividing by zero.
                 let score = if spread > 1e-3 {
-                    (sft - sf * st / n) / spread.sqrt()
+                    covariance / spread.sqrt()
                 } else {
                     -1.0
                 };
-                scored.push((score, x, y));
+                scored.push((score as f32, x as u32, y as u32));
             }
         }
         // Only the best few are wanted: pick them out without sorting every
@@ -323,36 +376,63 @@ impl Detail {
             return Arc::clone(spectra);
         }
         let fft = Transforms::new(w, h);
-        let (mut mask, mut masked) = (
+        let background = self.background_colour();
+        let (mut red_green, mut blue) = (
             vec![Complex::default(); w * h],
             vec![Complex::default(); w * h],
         );
-        let (mut count, mut sum, mut sum_sq) = (0.0_f32, 0.0_f32, 0.0_f32);
+        let (mut sum, mut sum_sq) = ([0.0_f64; 3], 0.0_f64);
         for ty in 0..self.height as usize {
             for tx in 0..self.width as usize {
                 let at = ty * self.width as usize + tx;
-                if self.mask[at] {
-                    let v = f32::from(self.luma[at]);
-                    mask[ty * w + tx] = Complex::new(1.0, 0.0);
-                    masked[ty * w + tx] = Complex::new(v, 0.0);
-                    count += 1.0;
-                    sum += v;
-                    sum_sq += v * v;
+                let c = if self.mask[at] {
+                    self.colour[at]
+                } else {
+                    background
+                }
+                .map(f32::from);
+                red_green[ty * w + tx] = Complex::new(c[0], c[1]);
+                blue[ty * w + tx] = Complex::new(c[2], 0.0);
+                for channel in 0..3 {
+                    sum[channel] += f64::from(c[channel]);
+                    sum_sq += f64::from(c[channel] * c[channel]);
                 }
             }
         }
-        fft.forward(&mut mask);
-        fft.forward(&mut masked);
+        fft.forward(&mut red_green);
+        fft.forward(&mut blue);
+        let count = f64::from(self.width * self.height);
+        let spread = sum_sq - sum.iter().map(|s| s * s / count).sum::<f64>();
         let spectra = Arc::new(Spectra {
             size: (w, h),
-            mask,
-            masked,
-            count: count.max(1.0),
-            sum,
-            sum_sq,
+            red_green,
+            blue,
+            count: count as f32,
+            sum: sum.map(|s| s as f32),
+            spread: spread as f32,
         });
         *cache = Some(Arc::clone(&spectra));
         spectra
+    }
+
+    /// The average colour of the snapshot's pixels that are not its mark.
+    fn background_colour(&self) -> [u8; 3] {
+        let (mut sum, mut count) = ([0_u64; 3], 0_u64);
+        for (at, colour) in self.colour.iter().enumerate() {
+            if self.mask[at] && !self.mark[at] {
+                for (total, &channel) in sum.iter_mut().zip(colour) {
+                    *total += u64::from(channel);
+                }
+                count += 1;
+            }
+        }
+        sum.map(|total| (total / count.max(1)) as u8)
+    }
+
+    /// Whether any pixel stands out from the snapshot's background: a
+    /// snapshot with none would be found on any blank page of its colour.
+    pub(super) fn stands_out(&self) -> bool {
+        self.mark.iter().any(|&m| m)
     }
 }
 

@@ -28,9 +28,11 @@
 //! **An area set to [`Watch::Snapshot`] keeps more, and in colour**
 //! (roadmap `1.61`; colour since the founder's choice of 2026-12-16, after
 //! his rig pass, which replaces the greyscale of his decision of
-//! 2026-12-01): its snapshot, a quarter-size picture of the area's inside,
+//! 2026-12-01): its snapshot, the area's inside at full detail, every
+//! pixel's brightness and colour (roadmap `1.77`, the founder's decision of
+//! 2026-12-17, which replaces the quarter-size picture of 2026-12-01), with
 //! one brightness and one average colour for every [`CELL`] by [`CELL`]
-//! square, kept until a new one is taken; and, between two searches, the
+//! square beside it, kept until a new one is taken; and, between two searches, the
 //! last reading it searched with that reading's brightness and colour at
 //! every pixel (`Pixels`), so an unchanged reading is not searched again.
 //! Both stay in memory only, and go with the area or its next snapshot.
@@ -792,8 +794,11 @@ impl Tally {
 /// A snapshot to search for ([`Fingerprint::holds`]): the quarter-size
 /// picture a watch area already compares with, cell by cell, kept with its
 /// own size, and for one taken from pixels each square's average colour
-/// too (the founder, 2026-12-16). Never a full screenshot (the founder's
-/// decision of 2026-12-01). Its cells are in the order the search tries them, most
+/// too (the founder, 2026-12-16), and the snapshot at full detail
+/// ([`Self::detail`]), which is what is searched for since roadmap `1.77`
+/// (the founder's decision of 2026-12-17, *"Every snapshot"*, which
+/// replaced his *never a full screenshot* of 2026-12-01 for the snapshot's
+/// own region). Its cells are in the order the search tries them, most
 /// distinctive first, and carry their position, brightness and weight (the
 /// pixels the cell holds).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -909,7 +914,12 @@ impl Reference {
     /// colour, so it is never kept as a snapshot.
     #[must_use]
     pub fn stands_out(&self) -> bool {
-        self.marks > 0
+        // At full detail where the reference has it: a thin mark whose 4 by
+        // 4 squares barely differ from the page still stands out pixel by
+        // pixel (review of `#219`, finding 1).
+        self.detail
+            .as_ref()
+            .map_or(self.marks > 0, |detail| detail.stands_out())
     }
 
     /// How many cells across and down the reference is.
@@ -8731,6 +8741,77 @@ mod snapshot_target {
     /// The founder's live check, 2026-12-02: a picture that came back moved
     /// by (+10, +340) pixels was never found, and one moved by a multiple of
     /// the cell size was. The search covers every pixel offset.
+    /// A reading `width` by `height` of a flat `page`, with `paint` laid on it.
+    fn painted(
+        (width, height): (u32, u32),
+        page: [u8; 3],
+        paint: &[(u32, u32, [u8; 3])],
+    ) -> Fingerprint {
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for _ in 0..width * height {
+            pixels.extend_from_slice(&[page[0], page[1], page[2], 255]);
+        }
+        for &(x, y, [r, g, b]) in paint {
+            let at = ((y * width + x) * 4) as usize;
+            pixels[at..at + 4].copy_from_slice(&[r, g, b, 255]);
+        }
+        let size = Size::new(width, height);
+        let bitmap = RgbaBitmap::from_pixels(size, pixels)
+            .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
+        Fingerprint::of(&bitmap)
+            .unwrap_or_else(|| unreachable!("a non-empty bitmap"))
+            .with_pixels(&bitmap, size, &[])
+    }
+
+    /// Review of `#219`, finding 1: a mark too faint and thin for any 4 by 4
+    /// square to stand out (one grey pixel moves its square's average by
+    /// 5 levels, under `CELL_DELTA`) is still taken as the snapshot, since
+    /// it stands out pixel by pixel, and found where it moved.
+    #[test]
+    fn a_faint_thin_mark_is_taken_and_found() {
+        let page = [240, 240, 240];
+        let grey = [160, 160, 160];
+        let mut detector = snapshot_detector(Tuning::default());
+        assert_eq!(
+            detector.observe(painted((24, 24), page, &[(12, 12, grey)])),
+            None
+        );
+        assert!(!detector.wants_snapshot(), "the faint mark was taken");
+        assert_eq!(detector.observe(painted((120, 90), page, &[])), None);
+        assert_eq!(
+            detector.observe(painted((120, 90), page, &[(77, 41, grey)])),
+            Some(Event::Matched)
+        );
+    }
+
+    /// Review of `#219`, finding 2: a red mark on a green page of the same
+    /// brightness has no brightness to be ranked by; the colour correlation
+    /// still finds it where it moved.
+    #[test]
+    fn a_mark_told_only_by_its_colour_is_found_where_it_moved() {
+        let (red, green) = ([255, 0, 0], [0, 130, 0]);
+        assert_eq!(
+            crate::watch::luma(255, 0, 0),
+            crate::watch::luma(0, 130, 0),
+            "the case needs equal brightness"
+        );
+        let bar = |left: u32, top: u32| -> Vec<(u32, u32, [u8; 3])> {
+            (0..8)
+                .flat_map(|x| (0..3).map(move |y| (left + x, top + y, red)))
+                .collect()
+        };
+        let mut detector = snapshot_detector(Tuning::default());
+        assert_eq!(
+            detector.observe(painted((30, 30), green, &bar(11, 13))),
+            None
+        );
+        assert_eq!(detector.observe(painted((300, 200), green, &[])), None);
+        assert_eq!(
+            detector.observe(painted((300, 200), green, &bar(201, 133))),
+            Some(Event::Matched)
+        );
+    }
+
     #[test]
     fn the_snapshot_is_found_at_any_pixel_offset() {
         for (x, y) in [
@@ -9022,16 +9103,17 @@ mod snapshot_target {
     ///    search 142 ms (a busy half-HD snapshot nowhere in a full-HD area),
     ///    the others 133 ms, 81 ms and 32 ms. The same test took 27 s in
     ///    debug, the slowest search 10 s. **Since `1.77` (2026-12-17) the
-    ///    search is at full detail** ([`detail`]): measured on MAIN, each
-    ///    search 125 to 160 ms the first time (the snapshot's own transforms
-    ///    are made then) and 95 to 126 ms again, about the same for every
-    ///    snapshot size, since its cost follows the area's; the test 1.3 s in
-    ///    all. The old search at full detail would have taken 2.2 s.
-    /// 2. **What the limit rests on:** 1 s a search is seven times the
-    ///    slowest measured, room for a slower CI runner and no more, so a
-    ///    search that got several times slower fails here.
+    ///    search is at full detail and in colour** ([`detail`]): measured on
+    ///    MAIN, each search 164 to 196 ms the first time (the snapshot's own
+    ///    transforms are made then) and 124 to 155 ms again, about the same
+    ///    for every snapshot size, since its cost follows the area's; the
+    ///    test 1.4 s in all. The old search at full detail would have taken
+    ///    2.2 s.
+    /// 2. **What the limit rests on:** 1 s a search is five times the
+    ///    slowest measured (196 ms), room for a slower CI runner and no more,
+    ///    so a search that got several times slower fails here.
     /// 3. **Total:** CI's release job on every push to a pull request, about
-    ///    ten pushes a pull request: some 5 s a pull request.
+    ///    ten pushes a pull request: some 14 s a pull request.
     /// 4. **Debug and release:** not both. Debug ran the same cases with a
     ///    20 s limit, half of it already spent by the 10 s search: it cost
     ///    27 s of every CI run and would fail on a runner half as fast,
