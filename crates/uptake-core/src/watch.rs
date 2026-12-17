@@ -1656,6 +1656,19 @@ pub enum Event {
     Matched,
 }
 
+/// Whether a snapshot showed at a reading, and the rule that judged it: the
+/// similarity and *Ignore the background* ([`Detector::snapshot_showing`]).
+/// A judgement made by another rule says nothing about this one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Judgement {
+    /// [`Tuning::similarity_permille`] when it was judged.
+    pub similarity_permille: u16,
+    /// [`Tuning::ignore_background`] when it was judged.
+    pub ignore_background: bool,
+    /// Whether the snapshot showed.
+    pub showing: bool,
+}
+
 /// Turns a run of readings into [`Event`]s, one area's worth.
 ///
 /// Two comparisons, one for each moment. **A change starts** when a reading
@@ -2031,20 +2044,25 @@ impl Detector {
             .is_some_and(|snapshot| snapshot.reference.is_none())
     }
 
-    /// Whether the snapshot showed at the last reading, with the similarity
-    /// that judged it: the host keeps it beside the snapshot
+    /// Whether the snapshot showed at the last reading, with the rule that
+    /// judged it: the host keeps it beside the snapshot
     /// ([`Self::restore_snapshot`]). `None` before a reading has judged it,
     /// and for every other choice.
     #[must_use]
-    pub fn snapshot_showing(&self) -> Option<(u16, bool)> {
+    pub fn snapshot_showing(&self) -> Option<Judgement> {
         let snapshot = self.snapshot.as_ref()?;
-        Some((snapshot.similarity_permille, snapshot.showing?))
+        Some(Judgement {
+            similarity_permille: snapshot.similarity_permille,
+            ignore_background: snapshot.only_mark,
+            showing: snapshot.showing?,
+        })
     }
 
     /// Gives a detector that looks for a snapshot the one the host kept,
     /// number `taken`, and whether it showed when last read (`showing`,
     /// [`Self::snapshot_showing`]). Called after [`Self::tune`]: `showing`
-    /// is taken up only when it was judged at the similarity now tuned, so a
+    /// is taken up only when it was judged at the similarity now tuned, and
+    /// with *Ignore the background* as it is now, so a
     /// snapshot that was not showing and is there at the next reading is
     /// [`Event::Matched`], also across a restart of the watcher. Moving the
     /// area restarts it, and the founder moved the area off his picture and
@@ -2061,15 +2079,21 @@ impl Detector {
     pub fn restore_snapshot(
         &mut self,
         taken: u32,
-        reference: Reference,
-        showing: Option<(u16, bool)>,
+        mut reference: Reference,
+        showing: Option<Judgement>,
     ) {
         if let Some(snapshot) = &mut self.snapshot {
             snapshot.taken = taken;
+            // Searched by the switch as it is now, not as it was when the
+            // snapshot was taken (review of `#220`, round 1, finding 1).
+            reference.only_mark = snapshot.only_mark;
             snapshot.reference = Some(reference);
             snapshot.showing = showing
-                .filter(|(similarity, _)| *similarity == snapshot.similarity_permille)
-                .map(|(_, showing)| showing);
+                .filter(|judged| {
+                    judged.similarity_permille == snapshot.similarity_permille
+                        && judged.ignore_background == snapshot.only_mark
+                })
+                .map(|judged| judged.showing);
             snapshot.searched = None;
         }
     }
@@ -8872,6 +8896,68 @@ mod snapshot_target {
             assert_eq!(detector.observe(painted((200, 150), dark, &[])), None);
             let found = detector.observe(painted((200, 150), dark, &bar(121, 67)));
             assert_eq!(found == Some(Event::Matched), on, "switch {on}");
+        }
+    }
+
+    /// Review of `#220`, round 1, finding 1: a snapshot given back to a
+    /// restarted watcher is searched by *Ignore the background* as it is
+    /// now, in both directions, whatever it was when the snapshot was taken.
+    #[test]
+    fn a_restored_snapshot_follows_the_switch_as_it_is_now() {
+        let (light, dark, red) = ([235, 235, 235], [30, 40, 70], [220, 30, 30]);
+        let bar = |left: u32, top: u32| -> Vec<(u32, u32, [u8; 3])> {
+            (0..10)
+                .flat_map(|x| (0..4).map(move |y| (left + x, top + y, red)))
+                .collect()
+        };
+        for taken_ignoring in [false, true] {
+            let tuned = |on| Tuning {
+                ignore_background: on,
+                ..Tuning::default()
+            };
+            let mut first = snapshot_detector(tuned(taken_ignoring));
+            assert_eq!(first.observe(painted((30, 30), light, &bar(10, 13))), None);
+            let (number, reference) = first.snapshot().unwrap_or_else(|| unreachable!("taken"));
+            let reference = reference.clone();
+            // The switch flipped, and the watcher started again.
+            let now = !taken_ignoring;
+            let mut again = snapshot_detector(tuned(now));
+            again.restore_snapshot(number, reference, None);
+            assert_eq!(again.observe(painted((200, 150), dark, &[])), None);
+            let found = again.observe(painted((200, 150), dark, &bar(121, 67)));
+            assert_eq!(found == Some(Event::Matched), now, "switch now {now}");
+        }
+    }
+
+    /// And whether it showed is taken up only from a judgement made with the
+    /// switch as it is now: one made the other way says nothing.
+    #[test]
+    fn a_judgement_made_with_the_switch_the_other_way_says_nothing() {
+        let (light, red) = ([235, 235, 235], [220, 30, 30]);
+        let bar: Vec<_> = (0..10)
+            .flat_map(|x| (0..4).map(move |y| (10 + x, 13 + y, red)))
+            .collect();
+        let mut first = snapshot_detector(Tuning::default());
+        assert_eq!(first.observe(painted((30, 30), light, &bar)), None);
+        let (number, reference) = first.snapshot().unwrap_or_else(|| unreachable!("taken"));
+        let reference = reference.clone();
+        for (judged_ignoring, told) in [(false, true), (true, false)] {
+            let mut again = snapshot_detector(Tuning::default());
+            again.restore_snapshot(
+                number,
+                reference.clone(),
+                Some(super::Judgement {
+                    similarity_permille: Tuning::default().similarity_permille,
+                    ignore_background: judged_ignoring,
+                    showing: false,
+                }),
+            );
+            let found = again.observe(painted((30, 30), light, &bar));
+            assert_eq!(
+                found == Some(Event::Matched),
+                told,
+                "judged ignoring {judged_ignoring}"
+            );
         }
     }
 
