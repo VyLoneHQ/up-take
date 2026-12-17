@@ -20,8 +20,11 @@
 //!    finding 2). The products with the snapshot come from the Fourier
 //!    transform, two channels to a transform; the reading's window sums from
 //!    summed-area tables. Its cost depends on the reading's size, not the
-//!    snapshot's: 130 to 240 ms a repeat search for a full-HD area
-//!    (measured, see `snapshot_search_cost`). The best [`CANDIDATES`]
+//!    snapshot's: 120 to 305 ms a repeat search for a full-HD area
+//!    (measured, see `snapshot_search_cost`). With *Ignore the background*
+//!    on, the ranking is the mark's colours alone and every position that
+//!    could match is checked by the rule, nearest first
+//!    (`Detail::found_by_rule`). The best [`CANDIDATES`]
 //!    positions are kept, each at least [`APART`] pixels from the others,
 //!    and each is tried with the eight positions round it. Pixels hidden when the
 //!    snapshot was taken are filled with its background colour for this
@@ -56,6 +59,18 @@ pub(super) const CANDIDATES: usize = 32;
 /// How far apart two candidates must be, in pixels on each axis, so the
 /// candidates are not 32 neighbours of one peak.
 pub(super) const APART: i64 = 2;
+
+/// With *Ignore the background*, how many of the nearest positions are
+/// sorted and checked first, each batch after twice the one before
+/// ([`Detail::found_by_rule`]).
+const BATCH: usize = 4096;
+
+/// With *Ignore the background*, the most pixels one search reads while it
+/// checks positions by the rule: a page of very many near-copies of the mark
+/// is given up at that, and searched again at the next reading
+/// ([`Detail::found_by_rule`]; the founder's decision of 2026-12-17, *"a
+/// fixed cap on positions checked so it never hangs"*).
+const READ_BUDGET: u64 = 20_000_000;
 
 /// A snapshot's pixels at full size, and which of them make up its mark.
 #[derive(Debug)]
@@ -143,11 +158,10 @@ struct Spectra {
     /// where the mark is, nought elsewhere), the planes above then holding
     /// the mark's colours alone, and `spread` the sum of their squares.
     mark_shape: Option<Vec<Complex<f32>>>,
-    /// With *Ignore the background*: the transform of the edge's pairs, the
-    /// pairs whose right-hand pixel is the other in the real half, those
-    /// whose lower pixel is in the imaginary half, each weighted (see
-    /// `candidates`).
-    pairs: Option<Vec<Complex<f32>>>,
+    /// With *Ignore the background*: per channel the sum of the template's
+    /// values (−2 times the mark's colours), to give back what centring the
+    /// reading took away.
+    mark_weight_sums: [f64; 3],
 }
 
 /// What a reading must offer the search: its size, each pixel's brightness
@@ -232,12 +246,25 @@ impl Detail {
         needed_permille: u16,
         only_mark: bool,
     ) -> bool {
+        self.check(picture, x, y, needed_permille, only_mark, &mut 0)
+    }
+
+    /// [`Self::matches_at`], adding the pixels it read to `reads`.
+    fn check(
+        &self,
+        picture: &impl Picture,
+        x: u32,
+        y: u32,
+        needed_permille: u16,
+        only_mark: bool,
+        reads: &mut u64,
+    ) -> bool {
         let (pw, ph) = picture.size();
         if x + self.width > pw || y + self.height > ph {
             return false;
         }
         let needed = u64::from(needed_permille.min(1000));
-        if only_mark && !self.edge_holds(picture, x, y, needed) {
+        if only_mark && !self.edge_holds(picture, x, y, needed, reads) {
             return false;
         }
         // The mark first: a position where it is not is given up within a
@@ -256,6 +283,7 @@ impl Detail {
             .chain(rest.iter().map(|at| (false, at)))
         {
             let (px, py) = (x + at % w, y + at / w);
+            *reads += 1;
             if picture.hidden_at(px, py) {
                 continue;
             }
@@ -286,13 +314,21 @@ impl Detail {
     /// black outline). What they differ by does not matter, so the
     /// background may be any other. A mark with no such edge has nothing to
     /// stand out by and holds nowhere.
-    fn edge_holds(&self, picture: &impl Picture, x: u32, y: u32, needed: u64) -> bool {
+    fn edge_holds(
+        &self,
+        picture: &impl Picture,
+        x: u32,
+        y: u32,
+        needed: u64,
+        reads: &mut u64,
+    ) -> bool {
         let w = self.width;
         let allowed = self.order.edge.len() as u64 * (1000 - needed);
         let (mut edge, mut kept) = (0_u64, 0_u64);
         for &(at, near) in &self.order.edge {
             let (px, py) = (x + at % w, y + at / w);
             let (qx, qy) = (x + near % w, y + near / w);
+            *reads += 2;
             if picture.hidden_at(px, py) || picture.hidden_at(qx, qy) {
                 continue;
             }
@@ -354,50 +390,124 @@ impl Detail {
         if self.matches_at(picture, first.0, first.1, needed_permille, only_mark) {
             return true;
         }
+        if only_mark {
+            return self.found_by_rule(picture, needed_permille);
+        }
         // Each candidate and the eight positions round it: candidates are
         // kept [`APART`], so every position next to one is tried too, and a
         // broad peak whose best score sits a pixel off the true place (an
         // outline's edge scores more when shifted onto its inside) still
         // finds it (review of `#220`, round 4).
-        self.candidates(picture, only_mark)
-            .into_iter()
-            .any(|(x, y)| {
-                (-1..=1_i64).any(|dy| {
-                    (-1..=1_i64).any(|dx| {
-                        let (Ok(x), Ok(y)) = (
-                            u32::try_from(i64::from(x) + dx),
-                            u32::try_from(i64::from(y) + dy),
-                        ) else {
-                            return false;
-                        };
-                        self.matches_at(picture, x, y, needed_permille, only_mark)
-                    })
+        self.candidates(picture).into_iter().any(|(x, y)| {
+            (-1..=1_i64).any(|dy| {
+                (-1..=1_i64).any(|dx| {
+                    let (Ok(x), Ok(y)) = (
+                        u32::try_from(i64::from(x) + dx),
+                        u32::try_from(i64::from(y) + dy),
+                    ) else {
+                        return false;
+                    };
+                    self.matches_at(picture, x, y, needed_permille, only_mark)
                 })
             })
+        })
     }
 
     /// The best-correlated positions, best first, at most [`CANDIDATES`],
-    /// each at least [`APART`] from the ones before it.
+    /// each at least [`APART`] from the ones before it (*Ignore the
+    /// background* off).
     ///
     /// The score is the colour form of the normalized cross-correlation: the
     /// three channels' covariances summed over the product of their summed
     /// spreads. The reading's window sums come from summed-area tables, and
     /// the products with the snapshot from four transforms (two channels to a
     /// transform, both ways), whatever the snapshot's size.
+    pub(super) fn candidates(&self, picture: &impl Picture) -> Vec<(u32, u32)> {
+        let mut scored = self.scores(picture, false, 0);
+        // Only the best few are wanted: pick them out without sorting every
+        // position, then sort those. Enough are taken that spacing them
+        // [`APART`] still leaves [`CANDIDATES`].
+        let pool = (CANDIDATES * 64).min(scored.len());
+        if pool > 0 && pool < scored.len() {
+            scored.select_nth_unstable_by(pool - 1, |a, b| b.0.total_cmp(&a.0));
+            scored.truncate(pool);
+        }
+        scored.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        let mut kept: Vec<(u32, u32)> = Vec::with_capacity(CANDIDATES);
+        for (_, x, y) in scored {
+            if kept.len() == CANDIDATES {
+                break;
+            }
+            let near = kept.iter().any(|&(kx, ky)| {
+                (i64::from(kx) - i64::from(x)).abs() < APART
+                    && (i64::from(ky) - i64::from(y)).abs() < APART
+            });
+            if !near {
+                kept.push((x, y));
+            }
+        }
+        kept
+    }
+
+    /// With *Ignore the background* on: whether the mark is anywhere in
+    /// `picture`, by the comparison rule itself (the founder's decision of
+    /// 2026-12-17, *"Check by the rule"*, after review rounds 2 to 5 of
+    /// `#220` each found a page whose look-alikes filled a shortlist of best
+    /// guesses and hid the real mark).
     ///
-    /// With `only_mark` (*Ignore the background*) the score is instead how
-    /// near the reading is to the mark's colours on the mark's pixels, and
-    /// how much it changes across the mark's edge ([`Self::edge_neighbour`]),
-    /// both pixels of each edge pair as the reading has them, which is what
-    /// the edge rule asks ([`Self::edge_holds`]); [`Self::mark_weights`] has
-    /// the formula. So the page round the mark plays no part beyond standing
-    /// apart from it, and a flat stretch of the mark's colour, which matches
-    /// the mark and has no edge, ranks below the mark itself (review of
-    /// `#220`, rounds 3 and 4: ranked on the mark alone, or on the edge
-    /// against the mark's stored colours, such stretches filled every
-    /// candidate). One transform more than with the switch off, for the
-    /// reading's neighbour products.
-    pub(super) fn candidates(&self, picture: &impl Picture, only_mark: bool) -> Vec<(u32, u32)> {
+    /// Every position that could match is checked, nearest the mark's
+    /// colours first ([`Self::scores`]), until one matches: a position is
+    /// left out only when its colours are too far from the mark's for any
+    /// match (the bound there), so no look-alike can hide the mark. The edge
+    /// is checked before the mark, so a flat stretch of the mark's colour is
+    /// given up within a few pixels. The checks stop after [`READ_BUDGET`]
+    /// pixel reads, so a page of very many near-copies of the mark cannot
+    /// hold the watch up; the next reading is searched again.
+    fn found_by_rule(&self, picture: &impl Picture, needed_permille: u16) -> bool {
+        let mut near = self.scores(picture, true, needed_permille);
+        let mut reads = 0_u64;
+        let mut rest = &mut near[..];
+        let mut size = BATCH;
+        while !rest.is_empty() {
+            // The nearest batch, sorted, without sorting every position; each
+            // batch twice the last, so a page with millions of places to
+            // check is picked through a few times, not thousands.
+            let batch = size.min(rest.len());
+            size = size.saturating_mul(2);
+            if batch < rest.len() {
+                rest.select_nth_unstable_by(batch - 1, |a, b| a.0.total_cmp(&b.0));
+            }
+            let (now, later) = rest.split_at_mut(batch);
+            now.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            for &(_, x, y) in now.iter() {
+                if self.check(picture, x, y, needed_permille, true, &mut reads) {
+                    return true;
+                }
+                if reads > READ_BUDGET {
+                    return false;
+                }
+            }
+            rest = later;
+        }
+        false
+    }
+
+    /// Every position's score, from the Fourier transform.
+    ///
+    /// Off: the colour normalized cross-correlation ([`Self::candidates`]),
+    /// higher better, at every position. On (`only_mark`): the sum of
+    /// squared colour differences over the mark's pixels, lower better, at
+    /// the positions where it is at most what a match at `needed_permille`
+    /// allows: every pixel that is no miss differs by at most
+    /// [`COLOUR_DELTA`] in each channel, and at most the misses the share
+    /// allows, and the pixels UP-TAKE's windows hide, by anything. Rounding
+    /// in the transforms is allowed for on top.
+    fn scores(
+        &self,
+        picture: &impl Picture,
+        only_mark: bool,
+        needed_permille: u16,
+    ) -> Vec<(f32, u32, u32)> {
         let (pw, ph) = picture.size();
         let (w, h) = (pw as usize, ph as usize);
         let spectra = self.spectra_for(w, h, only_mark);
@@ -420,11 +530,13 @@ impl Detail {
         // (review of `#219`, round 2, finding 2); the comparison after leaves
         // it out exactly.
         let background = self.background_colour();
+        let mut hidden = 0_u64;
         for y in 0..h {
             let mut row = [0_f64; 3];
             let mut squares = 0.0_f64;
             for x in 0..w {
                 let c = if picture.hidden_at(x as u32, y as u32) {
+                    hidden += 1;
                     background
                 } else {
                     picture.colour_of(x as u32, y as u32)
@@ -451,36 +563,11 @@ impl Detail {
                 - table[(y + sh) * stride + x]
                 + table[y * stride + x]
         };
-        // With *Ignore the background*: each pixel's product with the pixel
-        // right of it (real half) and below it (imaginary half), summed over
-        // the channels, for the contrast across the mark's edge.
-        let products = spectra.pairs.as_ref().map(|_| {
-            let colour_at = |at: usize| -> [f32; 3] {
-                let (z, b) = (red_green[at], blue[at]);
-                [z.re, z.im, b.re]
-            };
-            let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-            let mut plane = vec![Complex::default(); w * h];
-            for y in 0..h {
-                for x in 0..w {
-                    let at = y * w + x;
-                    let here = colour_at(at);
-                    let right = if x + 1 < w {
-                        dot(here, colour_at(at + 1))
-                    } else {
-                        0.0
-                    };
-                    let below = if y + 1 < h {
-                        dot(here, colour_at(at + w))
-                    } else {
-                        0.0
-                    };
-                    plane[at] = Complex::new(right, below);
-                }
-            }
-            fft.forward(&mut plane);
-            plane
-        });
+        // With the switch on, every plane less its mean, added back after
+        // exactly: the transforms then carry the differences between
+        // positions, not a large shared sum whose rounding could push a
+        // match over the bound.
+        let means = only_mark.then(|| (centre(&mut red_green), centre(&mut blue)));
         fft.forward(&mut red_green);
         fft.forward(&mut blue);
         // The products with the snapshot, red and green packed into one
@@ -502,25 +589,16 @@ impl Detail {
         drop(red_green);
         // The blue product, and with `only_mark` the reading's squares under
         // the mark's shape in the imaginary half; unpacked like the above.
-        if let (Some(shape), Some(pairs), Some(products)) =
-            (&spectra.mark_shape, &spectra.pairs, &products)
-        {
-            let unpack = |plane: &[Complex<f32>], at: usize, mirror: usize| {
-                let (z, zc) = (plane[at], plane[mirror].conj());
-                ((z + zc) * 0.5, (z - zc) * Complex::new(0.0, -0.5))
-            };
+        if let Some(shape) = &spectra.mark_shape {
             let mut second = vec![Complex::default(); w * h];
             for v in 0..h {
                 for u in 0..w {
                     let at = v * w + u;
                     let mirror = ((h - v) % h) * w + (w - u) % w;
-                    let (b, q) = unpack(&blue, at, mirror);
-                    let (right, below) = unpack(products, at, mirror);
-                    let (pair_right, pair_below) = unpack(pairs, at, mirror);
-                    let scalar = q * shape[at].conj()
-                        + right * pair_right.conj()
-                        + below * pair_below.conj();
-                    second[at] = b * spectra.blue[at].conj() + Complex::new(0.0, 1.0) * scalar;
+                    let (z, zc) = (blue[at], blue[mirror].conj());
+                    let (b, q) = ((z + zc) * 0.5, (z - zc) * Complex::new(0.0, -0.5));
+                    second[at] = b * spectra.blue[at].conj()
+                        + Complex::new(0.0, 1.0) * (q * shape[at].conj());
                 }
             }
             blue = second;
@@ -535,6 +613,26 @@ impl Detail {
         let n = f64::from(spectra.count);
         let snapshot_sum = spectra.sum.map(f64::from);
         let snapshot_spread = f64::from(spectra.spread);
+        // With the switch on: what the centring took away, given back, and
+        // the bound on the squared differences of any position that could
+        // match (see above).
+        let (restore, bound) = match means {
+            Some((red_green_mean, blue_mean)) => {
+                let marks = self.order.marks.len() as u64;
+                let weights = spectra.mark_weight_sums;
+                let restore = f64::from(red_green_mean.re) * weights[0]
+                    + f64::from(red_green_mean.im) * weights[1]
+                    + f64::from(blue_mean.re) * weights[2]
+                    + f64::from(blue_mean.im) * marks as f64;
+                let misses = marks * (1000 - u64::from(needed_permille.min(1000))) / 1000;
+                let anything = (misses + hidden).min(marks);
+                let close = (3 * u64::from(COLOUR_DELTA).pow(2)) as f64;
+                let far = (3 * 255_u64.pow(2)) as f64;
+                let bound = (marks - anything) as f64 * close + anything as f64 * far;
+                (restore, bound * 1.05 + 10_000.0)
+            }
+            None => (0.0, 0.0),
+        };
         let mut scored: Vec<(f32, u32, u32)> = Vec::new();
         for y in 0..=(h - sh) {
             for x in 0..=(w - sw) {
@@ -545,12 +643,16 @@ impl Detail {
                     f64::from(blue[at].re) * scale,
                 ];
                 if only_mark {
-                    // Σ weight·(reading − colour)² over the mark and its
-                    // edge, spread into its three sums: the reading's squares
-                    // under the weights, the cross terms, the constant.
+                    // Σ (reading − mark)² over the mark: the reading's
+                    // squares under it, less twice the cross terms (the
+                    // template holds −2 times the mark's colours), plus the
+                    // mark's own squares.
                     let squares = f64::from(blue[at].im) * scale;
-                    let score = squares + cross.iter().sum::<f64>() + snapshot_spread;
-                    scored.push((score as f32, x as u32, y as u32));
+                    let differences =
+                        squares + cross.iter().sum::<f64>() + snapshot_spread + restore;
+                    if differences <= bound {
+                        scored.push((differences as f32, x as u32, y as u32));
+                    }
                     continue;
                 }
                 let mut covariance = 0.0;
@@ -572,29 +674,7 @@ impl Detail {
                 scored.push((score as f32, x as u32, y as u32));
             }
         }
-        // Only the best few are wanted: pick them out without sorting every
-        // position, then sort those. Enough are taken that spacing them
-        // [`APART`] still leaves [`CANDIDATES`].
-        let pool = (CANDIDATES * 64).min(scored.len());
-        if pool > 0 && pool < scored.len() {
-            scored.select_nth_unstable_by(pool - 1, |a, b| b.0.total_cmp(&a.0));
-            scored.truncate(pool);
-        }
-        scored.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-        let mut kept: Vec<(u32, u32)> = Vec::with_capacity(CANDIDATES);
-        for (_, x, y) in scored {
-            if kept.len() == CANDIDATES {
-                break;
-            }
-            let near = kept.iter().any(|&(kx, ky)| {
-                (i64::from(kx) - i64::from(x)).abs() < APART
-                    && (i64::from(ky) - i64::from(y)).abs() < APART
-            });
-            if !near {
-                kept.push((x, y));
-            }
-        }
-        kept
+        scored
     }
 
     /// The snapshot's transforms for a reading `w` by `h`, made once per size.
@@ -615,33 +695,45 @@ impl Detail {
             vec![Complex::default(); w * h],
             vec![Complex::default(); w * h],
         );
-        let mut shape = only_mark.then(|| vec![Complex::default(); w * h]);
-        let mut pairs = only_mark.then(|| vec![Complex::default(); w * h]);
         let (mut sum, mut sum_sq) = ([0.0_f64; 3], 0.0_f64);
-        for ty in 0..self.height as usize {
-            for tx in 0..self.width as usize {
-                let at = ty * self.width as usize + tx;
-                if only_mark {
-                    continue;
+        let mut mark_shape = None;
+        let mut mark_weight_sums = [0.0_f64; 3];
+        if only_mark {
+            // The mark's colours, times −2, its shape, and its own squares:
+            // the three parts of Σ (reading − mark)² over the mark.
+            let mut shape = vec![Complex::default(); w * h];
+            for &at in &self.order.marks {
+                let at = at as usize;
+                let place = (at / self.width as usize) * w + at % self.width as usize;
+                let c = self.colour[at].map(f32::from);
+                red_green[place] = Complex::new(-2.0 * c[0], -2.0 * c[1]);
+                blue[place] = Complex::new(-2.0 * c[2], 0.0);
+                shape[place] = Complex::new(1.0, 0.0);
+                for (total, &a) in mark_weight_sums.iter_mut().zip(&c) {
+                    *total += f64::from(-2.0 * a);
                 }
-                let c = if self.mask[at] {
-                    self.colour[at]
-                } else {
-                    background
-                }
-                .map(f32::from);
-                red_green[ty * w + tx] = Complex::new(c[0], c[1]);
-                blue[ty * w + tx] = Complex::new(c[2], 0.0);
-                for channel in 0..3 {
-                    sum[channel] += f64::from(c[channel]);
-                    sum_sq += f64::from(c[channel] * c[channel]);
+                sum_sq += c.iter().map(|&a| f64::from(a * a)).sum::<f64>();
+            }
+            fft.forward(&mut shape);
+            mark_shape = Some(shape);
+        } else {
+            for ty in 0..self.height as usize {
+                for tx in 0..self.width as usize {
+                    let at = ty * self.width as usize + tx;
+                    let c = if self.mask[at] {
+                        self.colour[at]
+                    } else {
+                        background
+                    }
+                    .map(f32::from);
+                    red_green[ty * w + tx] = Complex::new(c[0], c[1]);
+                    blue[ty * w + tx] = Complex::new(c[2], 0.0);
+                    for channel in 0..3 {
+                        sum[channel] += f64::from(c[channel]);
+                        sum_sq += f64::from(c[channel] * c[channel]);
+                    }
                 }
             }
-        }
-        if let (Some(shape), Some(pairs)) = (&mut shape, &mut pairs) {
-            sum_sq = self.mark_weights(w, &mut red_green, &mut blue, shape, pairs);
-            fft.forward(shape);
-            fft.forward(pairs);
         }
         fft.forward(&mut red_green);
         fft.forward(&mut blue);
@@ -658,61 +750,11 @@ impl Detail {
             count: count as f32,
             sum: sum.map(|s| s as f32),
             spread: spread as f32,
-            mark_shape: shape,
-            pairs,
+            mark_shape,
+            mark_weight_sums,
         });
         *cache = Some(Arc::clone(&spectra));
         spectra
-    }
-
-    /// Lays out, on planes `w` wide, the weights of the score that ranks
-    /// with *Ignore the background* (see `candidates`), and gives its
-    /// constant. The score is the mean squared difference across the mark's
-    /// edge, both pixels as the reading has them, less the mean squared
-    /// difference from the mark's colours on the mark:
-    ///
-    /// `Σ_E (r_e − r_n)² / |E| − Σ_M (r − t)² / |M|`
-    ///
-    /// spread into what the transforms give: the reading's squares under
-    /// `shape`, its colours under `red_green` and `blue` (the mark's colours,
-    /// times `2 / |M|`), its neighbour products under `pairs` (`−2 / |E|`),
-    /// and the returned `−Σ_M t² / |M|`.
-    fn mark_weights(
-        &self,
-        w: usize,
-        red_green: &mut [Complex<f32>],
-        blue: &mut [Complex<f32>],
-        shape: &mut [Complex<f32>],
-        pairs: &mut [Complex<f32>],
-    ) -> f64 {
-        let sw = self.width as usize;
-        let marks = self.order.marks.len().max(1) as f32;
-        let edge = &self.order.edge;
-        let edges = edge.len().max(1) as f32;
-        let place = |at: usize| (at / sw) * w + at % sw;
-        let mut constant = 0.0_f64;
-        for &at in &self.order.marks {
-            let at = at as usize;
-            let c = self.colour[at].map(f32::from);
-            let u = c.map(|a| 2.0 * a / marks);
-            red_green[place(at)] = Complex::new(u[0], u[1]);
-            blue[place(at)] = Complex::new(u[2], 0.0);
-            shape[place(at)].re -= 1.0 / marks;
-            constant -= c.iter().map(|&a| f64::from(a * a)).sum::<f64>() / f64::from(marks);
-        }
-        for &(at, near) in edge {
-            let (at, near) = (at as usize, near as usize);
-            shape[place(at)].re += 1.0 / edges;
-            shape[place(near)].re += 1.0 / edges;
-            // A pair is laid at its left or upper pixel.
-            let (first, other) = (at.min(near), at.max(near));
-            if other == first + 1 {
-                pairs[place(first)].re -= 2.0 / edges;
-            } else {
-                pairs[place(first)].im -= 2.0 / edges;
-            }
-        }
-        constant
     }
 
     /// The average colour of the snapshot's pixels that are not its mark.
@@ -734,6 +776,20 @@ impl Detail {
     pub(super) fn stands_out(&self) -> bool {
         self.mark.iter().any(|&m| m)
     }
+}
+
+/// Takes each half of `plane`, real and imaginary, less its own mean, and
+/// gives the means taken.
+fn centre(plane: &mut [Complex<f32>]) -> Complex<f32> {
+    let count = plane.len().max(1) as f64;
+    let (re, im) = plane.iter().fold((0.0_f64, 0.0_f64), |(re, im), z| {
+        (re + f64::from(z.re), im + f64::from(z.im))
+    });
+    let mean = Complex::new((re / count) as f32, (im / count) as f32);
+    for z in plane {
+        *z -= mean;
+    }
+    mean
 }
 
 /// Whether the reading's pixel at `x, y` differs from `luma` and `colour` by
@@ -1069,18 +1125,20 @@ mod tests {
             }
         }
         let snapshot = Detail::of(&taken, (0, 0), (16, 12));
-        let mut reading = Plain::filled(120, 40, [30, 30, 30]);
-        for y in 0..40 {
-            for x in 0..80 {
+        let mut reading = Plain::filled(300, 100, [30, 30, 30]);
+        // Wide enough that more places of the flat grey come before the
+        // mark than one batch checks.
+        for y in 0..100 {
+            for x in 0..200 {
                 reading.set(x, y, [100, 100, 100]);
             }
         }
-        for y in 20..24 {
-            for x in 100..104 {
+        for y in 50..54 {
+            for x in 250..254 {
                 reading.set(x, y, [106, 106, 106]);
             }
         }
-        assert!(snapshot.matches_at(&reading, 94, 16, 950, true));
+        assert!(snapshot.matches_at(&reading, 244, 46, 950, true));
         assert!(snapshot.found_in(&reading, (0, 0), 950, true));
     }
 
@@ -1107,6 +1165,70 @@ mod tests {
         }
         square(&mut reading, 520, 70);
         assert!(snapshot.matches_at(&reading, 470, 20, 950, true));
+        assert!(snapshot.found_in(&reading, (0, 0), 950, true));
+    }
+
+    #[test]
+    fn with_the_background_ignored_stronger_look_alikes_do_not_hide_the_mark() {
+        // Review of #220, round 5, its case: forty grey squares a little
+        // lighter than the mark, each in a black frame, and the exact mark on
+        // a page only ten levels darker than it. Every look-alike outranked
+        // the mark on any score of its edge; checked by the rule, they fail
+        // and the mark is found (the founder's decision of 2026-12-17).
+        let mut taken = Plain::filled(16, 12, [240, 240, 240]);
+        for y in 4..8 {
+            for x in 6..10 {
+                taken.set(x, y, [100, 100, 100]);
+            }
+        }
+        let snapshot = Detail::of(&taken, (0, 0), (16, 12));
+        let mut reading = Plain::filled(400, 100, [90, 90, 90]);
+        for row in 0..5 {
+            for column in 0..8 {
+                let (left, top) = (12 + 24 * column, 8 + 18 * row);
+                for y in top - 1..top + 5 {
+                    for x in left - 1..left + 5 {
+                        reading.set(x, y, [0, 0, 0]);
+                    }
+                }
+                for y in top..top + 4 {
+                    for x in left..left + 4 {
+                        reading.set(x, y, [110, 110, 110]);
+                    }
+                }
+            }
+        }
+        for y in 46..50 {
+            for x in 360..364 {
+                reading.set(x, y, [100, 100, 100]);
+            }
+        }
+        assert!(snapshot.matches_at(&reading, 354, 42, 950, true));
+        assert!(snapshot.found_in(&reading, (0, 0), 950, true));
+    }
+
+    #[test]
+    fn with_the_background_ignored_a_worn_mark_is_still_found() {
+        // A mark with four of its hundred pixels far off, within the 5% a
+        // match at 95% allows: the search must not leave it out for the
+        // size of those differences.
+        let mut taken = Plain::filled(30, 30, [240, 240, 240]);
+        for y in 10..20 {
+            for x in 10..20 {
+                taken.set(x, y, [100, 100, 100]);
+            }
+        }
+        let snapshot = Detail::of(&taken, (0, 0), (30, 30));
+        let mut reading = Plain::filled(200, 120, [30, 30, 30]);
+        for y in 70..80 {
+            for x in 130..140 {
+                reading.set(x, y, [100, 100, 100]);
+            }
+        }
+        for (x, y) in [(131, 71), (135, 74), (137, 77), (133, 78)] {
+            reading.set(x, y, [255, 255, 255]);
+        }
+        assert!(snapshot.matches_at(&reading, 120, 60, 950, true));
         assert!(snapshot.found_in(&reading, (0, 0), 950, true));
     }
 

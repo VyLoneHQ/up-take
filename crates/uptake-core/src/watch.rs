@@ -665,7 +665,7 @@ impl Fingerprint {
     ///
     /// A reading with its pixels and a reference taken from pixels are
     /// compared at full detail (roadmap `1.77`; `detail`'s module docs say
-    /// how, and `snapshot_search_cost` what it costs: some 130 to 240 ms a
+    /// how, and `snapshot_search_cost` what it costs: some 120 to 305 ms a
     /// repeat search for a full-HD area). Otherwise, as before `1.77`, cell by cell:
     /// the share of the reference's cells whose brightness is within
     /// [`CELL_DELTA`] of the reading's must reach `needed_permille`, cells
@@ -9253,17 +9253,18 @@ mod snapshot_target {
     ///    the others 133 ms, 81 ms and 32 ms. The same test took 27 s in
     ///    debug, the slowest search 10 s. **Since `1.77` (2026-12-17) the
     ///    search is at full detail and in colour** ([`detail`]): measured on
-    ///    MAIN, each search 163 to 264 ms the first time (the snapshot's own
-    ///    transforms are made then) and 130 to 211 ms again; with *Ignore
-    ///    the background* on, 246 to 346 ms and 164 to 242 ms. About the
-    ///    same for every snapshot size, since the cost follows the area's;
-    ///    the test 3.4 s in all. The old search at full detail would have
-    ///    taken 2.2 s.
+    ///    MAIN, each search 160 to 341 ms the first time (the snapshot's own
+    ///    transforms are made then) and 120 to 305 ms again; with *Ignore
+    ///    the background* on, 175 to 276 ms and 121 to 225 ms. The slowest
+    ///    each way is the area all of the mark's own colour. About the same
+    ///    for every snapshot size otherwise, since the cost follows the
+    ///    area's; the test 3.8 s in all. The old search at full detail would
+    ///    have taken 2.2 s.
     /// 2. **What the limit rests on:** 1 s a search is about three times the
-    ///    slowest measured (346 ms), room for a slower CI runner and no more,
+    ///    slowest measured (341 ms), room for a slower CI runner and no more,
     ///    so a search that got several times slower fails here.
     /// 3. **Total:** CI's release job on every push to a pull request, about
-    ///    ten pushes a pull request: some 34 s a pull request.
+    ///    ten pushes a pull request: some 38 s a pull request.
     /// 4. **Debug and release:** not both. Debug ran the same cases with a
     ///    20 s limit, half of it already spent by the 10 s search: it cost
     ///    27 s of every CI run and would fail on a runner half as fast,
@@ -9341,8 +9342,8 @@ mod snapshot_target {
                 found, found_again,
                 "{what}: the second search answered otherwise"
             );
-            // With *Ignore the background* on (`1.77`): its own transforms,
-            // one more a search.
+            // With *Ignore the background* on (`1.77`): ranked by the mark's
+            // colours and checked by the rule.
             let mut ignoring = reference.clone();
             ignoring.only_mark = true;
             let start = std::time::Instant::now();
@@ -9415,6 +9416,15 @@ mod snapshot_target {
         let there = area(200, Some((800, 400)), false);
         let (found, took) = timed("flat with a mark, mark present", &flat_marked, &there);
         assert!(found && took < limit);
+        // An area all of the mark's own colour: with *Ignore the background*
+        // every place matches the mark and must be given up by its edge.
+        let mark_coloured = area(30, None, false);
+        let (found, took) = timed(
+            "flat with a mark, area all the mark's colour",
+            &flat_marked,
+            &mark_coloured,
+        );
+        assert!(!found && took < limit);
         // A small busy snapshot (a 160 by 120 pixel icon) in a busy area.
         let small = {
             let mut next = noise(5);
