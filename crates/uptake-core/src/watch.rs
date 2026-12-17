@@ -665,8 +665,8 @@ impl Fingerprint {
     ///
     /// A reading with its pixels and a reference taken from pixels are
     /// compared at full detail (roadmap `1.77`; `detail`'s module docs say
-    /// how, and `snapshot_search_cost` what it costs: some 125 to 155 ms a
-    /// search for a full-HD area). Otherwise, as before `1.77`, cell by cell:
+    /// how, and `snapshot_search_cost` what it costs: some 130 to 240 ms a
+    /// repeat search for a full-HD area). Otherwise, as before `1.77`, cell by cell:
     /// the share of the reference's cells whose brightness is within
     /// [`CELL_DELTA`] of the reading's must reach `needed_permille`, cells
     /// unknown in the reading are left out of the share, as in
@@ -9290,16 +9290,17 @@ mod snapshot_target {
     ///    the others 133 ms, 81 ms and 32 ms. The same test took 27 s in
     ///    debug, the slowest search 10 s. **Since `1.77` (2026-12-17) the
     ///    search is at full detail and in colour** ([`detail`]): measured on
-    ///    MAIN, each search 164 to 196 ms the first time (the snapshot's own
-    ///    transforms are made then) and 124 to 155 ms again, about the same
-    ///    for every snapshot size, since its cost follows the area's; the
-    ///    test 1.4 s in all. The old search at full detail would have taken
-    ///    2.2 s.
-    /// 2. **What the limit rests on:** 1 s a search is five times the
-    ///    slowest measured (196 ms), room for a slower CI runner and no more,
+    ///    MAIN, each search 163 to 264 ms the first time (the snapshot's own
+    ///    transforms are made then) and 130 to 211 ms again; with *Ignore
+    ///    the background* on, 246 to 346 ms and 164 to 242 ms. About the
+    ///    same for every snapshot size, since the cost follows the area's;
+    ///    the test 3.4 s in all. The old search at full detail would have
+    ///    taken 2.2 s.
+    /// 2. **What the limit rests on:** 1 s a search is about three times the
+    ///    slowest measured (346 ms), room for a slower CI runner and no more,
     ///    so a search that got several times slower fails here.
     /// 3. **Total:** CI's release job on every push to a pull request, about
-    ///    ten pushes a pull request: some 14 s a pull request.
+    ///    ten pushes a pull request: some 34 s a pull request.
     /// 4. **Debug and release:** not both. Debug ran the same cases with a
     ///    20 s limit, half of it already spent by the 10 s search: it cost
     ///    27 s of every CI run and would fail on a runner half as fast,
@@ -9377,12 +9378,25 @@ mod snapshot_target {
                 found, found_again,
                 "{what}: the second search answered otherwise"
             );
+            // With *Ignore the background* on (`1.77`): its own transforms,
+            // one more a search.
+            let mut ignoring = reference.clone();
+            ignoring.only_mark = true;
+            let start = std::time::Instant::now();
+            let _ = reading.holds(&ignoring, 950);
+            let ignoring_first = start.elapsed();
+            let start = std::time::Instant::now();
+            let _ = reading.holds(&ignoring, 950);
+            let ignoring_again = start.elapsed();
             eprintln!(
-                "snapshot search, {what}: {took:?} the first time, {again:?} again, for a {:?} reference in {:?} cells, found {found}",
+                "snapshot search, {what}: {took:?} the first time, {again:?} again; background ignored {ignoring_first:?} and {ignoring_again:?}; for a {:?} reference in {:?} cells, found {found}",
                 reference.grid(),
                 reading.grid()
             );
-            (found, took.max(again))
+            (
+                found,
+                took.max(again).max(ignoring_first).max(ignoring_again),
+            )
         };
         let limit = std::time::Duration::from_secs(1);
         // Half the area's size, busy: another busy picture is nowhere.
