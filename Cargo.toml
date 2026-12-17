@@ -61,7 +61,7 @@ tracing-appender = "0.2"
 # Windows-only members opt in with the features they actually call; the
 # version is pinned here so uptake-capture (task 1.7) cannot drift onto a
 # different one.
-windows-sys = "0.61"
+windows-sys = "0.101"
 # Two crates on one dependency: uptake-capture for WGC itself, src-tauri for
 # the WIC-backed PNG encoder the output pipeline reuses. Pinned here for the
 # same reason windows-sys is.
