@@ -265,11 +265,21 @@ impl Detail {
         let mut square_table = vec![0_f64; stride * (h + 1)];
         let mut red_green = Vec::with_capacity(w * h);
         let mut blue = Vec::with_capacity(w * h);
+        // A pixel one of UP-TAKE's windows hides is ranked as the snapshot's
+        // background, like a hidden pixel of the snapshot's own, so what the
+        // window shows cannot push the real position out of the candidates
+        // (review of `#219`, round 2, finding 2); the comparison after leaves
+        // it out exactly.
+        let background = self.background_colour();
         for y in 0..h {
             let mut row = [0_f64; 3];
             let mut squares = 0.0_f64;
             for x in 0..w {
-                let c = picture.colour_of(x as u32, y as u32);
+                let c = if picture.hidden_at(x as u32, y as u32) {
+                    background
+                } else {
+                    picture.colour_of(x as u32, y as u32)
+                };
                 let v = c.map(f32::from);
                 red_green.push(Complex::new(v[0], v[1]));
                 blue.push(Complex::new(v[2], 0.0));
@@ -668,6 +678,24 @@ mod tests {
             }
         }
         assert!(snapshot.matches_at(&reading, 100, 100, 950));
+    }
+
+    #[test]
+    fn a_window_over_part_of_the_mark_does_not_hide_where_it_moved() {
+        // Review of #219, round 2, finding 2, its case: one of UP-TAKE's
+        // windows, drawn black, hides most of the moved snapshot. What is
+        // left matches, and the ranking must still offer the position.
+        let snapshot = snapshot_of_a_checkmark();
+        let mut reading = Plain::filled(100, 80, PAGE);
+        reading.checkmark(53, 42, GREEN);
+        for y in 40..58 {
+            for x in 50..70 {
+                reading.hidden[(y * 100 + x) as usize] = true;
+                reading.colour[(y * 100 + x) as usize] = [0, 0, 0];
+            }
+        }
+        assert!(snapshot.matches_at(&reading, 50, 40, 950));
+        assert!(snapshot.found_in(&reading, (0, 0), 950));
     }
 
     #[test]
