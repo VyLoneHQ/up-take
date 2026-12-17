@@ -770,8 +770,8 @@ export function areaFramesCss(
   );
   if (rects.length !== areas.length || closes.length !== areas.length)
     return [];
-  // The bar is nullable and the handle list has no fixed length, so neither can
-  // ride along in a same-length array the way `rect` and `close` do. Converted
+  // The bar is nullable, so it cannot ride along in a same-length array the
+  // way `rect` and `close` do. Converted
   // per area instead, which keeps the null a null rather than turning it into a
   // fabricated rectangle: `physRectsToCss` also returns `[]` for an unusable
   // `dpr`, and a bar drawn at `NaN` is exactly the "visible and ungrabbable"

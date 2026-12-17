@@ -116,8 +116,8 @@
 //!
 //! ⚠️ **With *Show UP-TAKE in screen recordings* on, UP-TAKE's own drawing
 //! is in every reading, and only the border, the mark and the hover
-//! chrome that reaches into the area (the close control and, on a small
-//! area, the outside resize handles, with their shadows) are left out
+//! chrome that reaches into the area (the close control and the grab bar,
+//! with their shadows) are left out
 //! ([`hover_chrome`]).**
 //! The largest other part, Placement's darkened edges, comes and goes with
 //! the overlay state, so every watcher starts again from a fresh baseline
@@ -817,8 +817,7 @@ fn hover_chrome(bounds: Rect, taken: Rect, monitors: &[Rect], scale: f64) -> Vec
 
 /// How far the hover chrome's shadows reach past their rectangles, in CSS
 /// pixels: `.close` and `.grab-bar` are drawn with `0 1px 3px` (a 3 px blur
-/// and a 1 px drop), the outside handles with `0 1px 2px`. The largest,
-/// rounded up.
+/// and a 1 px drop), rounded up.
 const SHADOW_REACH: f64 = 4.0;
 
 /// [`SHADOW_REACH`] in the reading's pixels at the page's `scale`. A scale
