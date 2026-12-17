@@ -559,6 +559,18 @@ impl Detail {
         sum.map(|total| (total / count.max(1)) as u8)
     }
 
+    /// The snapshot's pixels as RGBA, hidden ones transparent.
+    pub(super) fn picture(&self) -> Option<crate::bitmap::RgbaBitmap> {
+        let mut rgba = Vec::with_capacity(self.colour.len() * 4);
+        for (colour, &known) in self.colour.iter().zip(&self.mask) {
+            rgba.extend_from_slice(&[colour[0], colour[1], colour[2], if known { 255 } else { 0 }]);
+        }
+        crate::bitmap::RgbaBitmap::from_pixels(
+            crate::geometry::Size::new(self.width, self.height),
+            rgba,
+        )
+    }
+
     /// Whether any pixel stands out from the snapshot's background: a
     /// snapshot with none would be found on any blank page of its colour.
     pub(super) fn stands_out(&self) -> bool {

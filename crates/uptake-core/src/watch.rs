@@ -840,6 +840,16 @@ pub struct Reference {
 }
 
 impl Reference {
+    /// The snapshot as it is stored, for the panel to show (roadmap `1.77`,
+    /// the founder's choice of 2026-12-17, *"Stored picture"*): every pixel's
+    /// colour at full detail, a pixel one of UP-TAKE's windows hid when it
+    /// was taken left transparent. `None` for a reference taken from cells
+    /// alone, which holds no picture to show.
+    #[must_use]
+    pub fn picture(&self) -> Option<RgbaBitmap> {
+        self.detail.as_ref().and_then(|detail| detail.picture())
+    }
+
     /// A reference of `known` cells (column, row, brightness, weight), put in
     /// the order the search tries them: the most distinctive first.
     fn ordered(columns: u32, rows: u32, known: Vec<(u32, u32, u8, u64)>) -> Self {
@@ -8848,6 +8858,33 @@ mod snapshot_target {
     /// bar taken on a light page is found on a dark one with the switch on,
     /// and not with it off; and the switch changed after the snapshot was
     /// taken applies to it.
+    #[test]
+    fn the_stored_snapshot_is_its_picture_at_full_detail() {
+        // Roadmap 1.77, *Stored picture*: what the panel shows is the
+        // snapshot as it is kept, pixel for pixel, the bar and nothing else.
+        let (light, red) = ([235, 235, 235], [220, 30, 30]);
+        let bar: Vec<_> = (0..10)
+            .flat_map(|x| (0..4).map(move |y| (10 + x, 13 + y, red)))
+            .collect();
+        let mut detector = snapshot_detector(Tuning::default());
+        assert!(detector.snapshot().is_none());
+        assert_eq!(detector.observe(painted((30, 30), light, &bar)), None);
+        let (_, reference) = detector.snapshot().unwrap_or_else(|| unreachable!("taken"));
+        let picture = reference
+            .picture()
+            .unwrap_or_else(|| unreachable!("pixels kept"));
+        let pixels: Vec<&[u8]> = picture.pixels().chunks(4).collect();
+        let red_pixels = pixels.iter().filter(|p| p[..3] == red).count();
+        let page_pixels = pixels.iter().filter(|p| p[..3] == light).count();
+        assert_eq!(red_pixels, 40, "the whole bar, at full detail");
+        assert_eq!(
+            red_pixels + page_pixels,
+            pixels.len(),
+            "nothing but the page"
+        );
+        assert!(pixels.iter().all(|p| p[3] == 255), "nothing was hidden");
+    }
+
     #[test]
     fn ignoring_the_background_finds_the_mark_on_another_page() {
         let (light, dark, red) = ([235, 235, 235], [30, 40, 70], [220, 30, 30]);

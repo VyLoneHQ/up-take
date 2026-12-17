@@ -337,6 +337,9 @@ export interface PanelView {
   click_through: boolean;
   /** Whether it holds a capture to copy or save. */
   capture: boolean;
+  /** For a snapshot area: the number of the snapshot it has stored, whose
+   * picture `panel_snapshot` gives; `null` while none is (roadmap 1.77). */
+  snapshot: number | null;
 }
 
 /** The event that tells the page its area changed. */
@@ -367,6 +370,7 @@ export function isPanelView(value: unknown): value is PanelView {
     typeof view.can_stick === 'boolean' &&
     (view.on_resize === null || oneOf(ON_RESIZE, view.on_resize)) &&
     typeof view.click_through === 'boolean' &&
-    typeof view.capture === 'boolean'
+    typeof view.capture === 'boolean' &&
+    (view.snapshot === null || isCount(view.snapshot))
   );
 }

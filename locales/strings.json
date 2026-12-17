@@ -260,6 +260,11 @@
       "de": "Hintergrund ignorieren",
       "de_from": "6a5959fc"
     },
+    "panel.watch.snapshot.stored": {
+      "en": "The stored snapshot",
+      "de": "Der gespeicherte Schnappschuss",
+      "de_from": "683b5319"
+    },
     "panel.watch.share.percent": {
       "en": "{n}% of the area",
       "de": "{n} % der Fläche",

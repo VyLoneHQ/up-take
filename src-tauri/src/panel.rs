@@ -210,6 +210,10 @@ pub struct PanelView {
     pub click_through: bool,
     /// Whether it holds a capture to copy or save (a screenshot area).
     pub capture: bool,
+    /// For a snapshot area: the number of the snapshot it has stored, so the
+    /// page asks for its picture ([`panel_snapshot`]) when it changes;
+    /// `null` while none is (roadmap `1.77`).
+    pub snapshot: Option<u32>,
 }
 
 /// A depth tier's wire name, as the page names it.
@@ -263,6 +267,7 @@ fn view(store: &AreaStore, id: AreaId, can_stick: bool, on_resize: OnResize) -> 
         on_resize: sticky.then_some(on_resize),
         click_through: area.input == Input::PassThrough,
         capture: area.kind == AreaType::Screenshot,
+        snapshot: None,
     })
 }
 
@@ -546,7 +551,24 @@ pub fn panel_view(app: AppHandle) -> Option<PanelView> {
     let on_resize = crate::sticky::on_resize_of(open.area);
     let store = app.state::<Mutex<AreaStore>>();
     let store = store.lock().unwrap_or_else(PoisonError::into_inner);
-    view(&store, open.area, can_stick, on_resize)
+    let mut view = view(&store, open.area, can_stick, on_resize)?;
+    if view.watch == Some(Watch::Snapshot) {
+        view.snapshot = crate::watch::stored_snapshot_number(open.area);
+    }
+    Some(view)
+}
+
+/// IPC surface: the open snapshot area's stored snapshot as PNG, as it is
+/// kept, pixel for pixel (roadmap `1.77`, the founder's choice of
+/// 2026-12-17, *"Stored picture"*); no bytes while it has none.
+#[tauri::command]
+pub fn panel_snapshot() -> Result<tauri::ipc::Response, String> {
+    let picture = open_area().and_then(crate::watch::stored_snapshot_picture);
+    let png = match picture {
+        Some(picture) => crate::output::encode_png(&picture)?,
+        None => Vec::new(),
+    };
+    Ok(tauri::ipc::Response::new(png))
 }
 
 /// Applies `act` to the open area and, when it changed something, tells
@@ -799,6 +821,7 @@ mod tests {
                 on_resize: Some(uptake_core::sticky::OnResize::Corner),
                 click_through: false,
                 capture: false,
+                snapshot: Some(3),
             },
             &[
                 "id",
@@ -815,6 +838,7 @@ mod tests {
                 "on_resize",
                 "click_through",
                 "capture",
+                "snapshot",
             ],
         );
         assert_keys(
