@@ -81,6 +81,9 @@ export interface PanelTuning {
   /** For "colour": the colour was taken with *Area's main colour*, so the
    * first reading is a baseline (Rust's `Tuning::colour_from_area`). */
   colour_from_area: boolean;
+  /** For "snapshot": *Ignore the background*, only the mark must look as it
+   * did (Rust's `Tuning::ignore_background`, roadmap 1.77). */
+  ignore_background: boolean;
 }
 
 /** The minimum gaps the panel offers, in ms: none, 0.1 s, 1 s, 10 s, 1 min. */
@@ -279,7 +282,8 @@ export function isPanelTuning(value: unknown): value is PanelTuning {
     inRange(tuning.similarity_permille, SIMILARITY_RANGE) &&
     isCount(tuning.snapshot) &&
     tuning.snapshot <= U32_MAX &&
-    typeof tuning.colour_from_area === 'boolean'
+    typeof tuning.colour_from_area === 'boolean' &&
+    typeof tuning.ignore_background === 'boolean'
   );
 }
 

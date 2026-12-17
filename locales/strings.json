@@ -255,6 +255,11 @@
       "de": "Neuen Schnappschuss nehmen",
       "de_from": "478593d1"
     },
+    "panel.watch.snapshot.ignore_background": {
+      "en": "Ignore the background",
+      "de": "Hintergrund ignorieren",
+      "de_from": "6a5959fc"
+    },
     "panel.watch.share.percent": {
       "en": "{n}% of the area",
       "de": "{n} % der Fläche",

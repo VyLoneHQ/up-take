@@ -586,6 +586,27 @@ onMount(() => {
             }}>{text(language, 'panel.watch.snapshot.take')}</button
           >
         </div>
+        <!-- Roadmap 1.77, the founder's choice of 2026-12-17: a switch per
+             area; on, only the mark must look as it did. -->
+        <div
+          class="toggle"
+          class:on={tuning.ignore_background}
+          role="switch"
+          tabindex="0"
+          aria-checked={tuning.ignore_background}
+          onclick={() => {
+            setTuning({ ignore_background: !tuning.ignore_background });
+            done();
+          }}
+          onkeydown={(event) =>
+            onSwitchKey(event, () => {
+              setTuning({ ignore_background: !tuning.ignore_background });
+              done();
+            })}
+        >
+          <span>{text(language, 'panel.watch.snapshot.ignore_background')}</span>
+          <span class="switch" aria-hidden="true"></span>
+        </div>
       {/if}
       {#if view.watch !== 'fills' && view.watch !== 'snapshot'}
       <label class="field">

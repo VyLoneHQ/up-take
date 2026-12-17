@@ -24,7 +24,8 @@
 //!   `1.61`), which is the region's greyscale picture at a quarter of its
 //!   size: about 130,000 values for an area the size of a 1080p monitor. The
 //!   detector keeps up to two such readings, the last still one and the last
-//!   one. **An area that looks for a snapshot** keeps that snapshot, a
+//!   one. **An area that looks for a snapshot** keeps that snapshot at full
+//!   detail, every pixel's brightness and colour (roadmap `1.77`), with a
 //!   picture of the same size with each square's average colour, and
 //!   between two searches the last reading it searched with its brightness
 //!   and colour at every pixel, in memory only (`uptake_core::watch`'s
@@ -1176,7 +1177,7 @@ fn take_notes() -> Notes {
 struct KeptSnapshot {
     number: u32,
     reference: uptake_core::watch::Reference,
-    showing: Option<(u16, bool)>,
+    showing: Option<uptake_core::watch::Judgement>,
     /// Whether the user has moved or resized the area since it was last
     /// read ([`note_moved_or_resized`]).
     moved_or_resized: bool,
@@ -1193,9 +1194,13 @@ impl KeptSnapshot {
     /// judgement). An area following its window keeps it, which is no
     /// gesture of the user's, and so does a press that never changes the
     /// area.
-    fn arrive(&mut self, similarity_permille: u16) {
+    fn arrive(&mut self, tuning: Tuning) {
         if std::mem::take(&mut self.moved_or_resized) {
-            self.showing = Some((similarity_permille, false));
+            self.showing = Some(uptake_core::watch::Judgement {
+                similarity_permille: tuning.similarity_permille,
+                ignore_background: tuning.ignore_background,
+                showing: false,
+            });
         }
     }
 }
@@ -1545,7 +1550,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
             && let Some(kept) = snapshots.get_mut(&target.id)
             && kept.number == target.tuning.snapshot
         {
-            kept.arrive(target.tuning.similarity_permille);
+            kept.arrive(target.tuning);
             watcher
                 .detector
                 .restore_snapshot(kept.number, kept.reference.clone(), kept.showing);

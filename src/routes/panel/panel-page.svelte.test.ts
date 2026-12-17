@@ -101,6 +101,7 @@ const WATCH = {
     similarity_permille: 950,
     snapshot: 0,
     colour_from_area: false,
+    ignore_background: false,
   },
   kinds: ['default', 'screenshot', 'filter', 'upscale', 'ocr', 'watch'],
   ocr: null,
@@ -395,6 +396,7 @@ test('the colour mode shows its colour, its closeness and its share', async () =
         ...WATCH.tuning,
         colour: [255, 128, 0],
         colour_from_area: false,
+        ignore_background: false,
       },
     },
   ]);
@@ -420,6 +422,7 @@ test('the colour mode shows its colour, its closeness and its share', async () =
         ...WATCH.tuning,
         colour: [255, 128, 0],
         colour_from_area: false,
+        ignore_background: false,
         closeness_permille: 250,
       },
     },
@@ -457,6 +460,25 @@ test('the snapshot mode shows its similarity and takes a new snapshot', async ()
     'panel_set_tuning',
     { tuning: { ...WATCH.tuning, snapshot: 1, similarity_permille: 800 } },
   ]);
+});
+
+// Roadmap 1.77, the founder's choice of 2026-12-17: *Ignore the background*
+// is a switch per snapshot area, off until turned on, and only on one.
+test('a snapshot area has an ignore-the-background switch', async () => {
+  replies.set('panel_view', { ...WATCH, watch: 'snapshot' });
+  render(Page);
+  await settle();
+  const ignore = switchNamed('Ignore the background');
+  expect(ignore.getAttribute('aria-checked')).toBe('false');
+  ignore.click();
+  expect(lastSet()).toEqual([
+    'panel_set_tuning',
+    { tuning: { ...WATCH.tuning, ignore_background: true } },
+  ]);
+  replies.set('panel_view', { ...WATCH, watch: 'fills' });
+  handlers.get('panel://changed')?.();
+  await settle();
+  expect(document.body.textContent).not.toContain('Ignore the background');
 });
 
 // Roadmap 1.74, the founder's wish of 2026-11-20: the direction can be found
