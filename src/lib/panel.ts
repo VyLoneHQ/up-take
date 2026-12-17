@@ -81,6 +81,9 @@ export interface PanelTuning {
   /** For "colour": the colour was taken with *Area's main colour*, so the
    * first reading is a baseline (Rust's `Tuning::colour_from_area`). */
   colour_from_area: boolean;
+  /** For "snapshot": *Ignore the background*, only the mark must look as it
+   * did (Rust's `Tuning::ignore_background`, roadmap 1.77). */
+  ignore_background: boolean;
 }
 
 /** The minimum gaps the panel offers, in ms: none, 0.1 s, 1 s, 10 s, 1 min. */
@@ -279,7 +282,8 @@ export function isPanelTuning(value: unknown): value is PanelTuning {
     inRange(tuning.similarity_permille, SIMILARITY_RANGE) &&
     isCount(tuning.snapshot) &&
     tuning.snapshot <= U32_MAX &&
-    typeof tuning.colour_from_area === 'boolean'
+    typeof tuning.colour_from_area === 'boolean' &&
+    typeof tuning.ignore_background === 'boolean'
   );
 }
 
@@ -333,6 +337,9 @@ export interface PanelView {
   click_through: boolean;
   /** Whether it holds a capture to copy or save. */
   capture: boolean;
+  /** For a snapshot area: the number of the snapshot it has stored, whose
+   * picture `panel_snapshot` gives; `null` while none is (roadmap 1.77). */
+  snapshot: number | null;
 }
 
 /** The event that tells the page its area changed. */
@@ -363,6 +370,7 @@ export function isPanelView(value: unknown): value is PanelView {
     typeof view.can_stick === 'boolean' &&
     (view.on_resize === null || oneOf(ON_RESIZE, view.on_resize)) &&
     typeof view.click_through === 'boolean' &&
-    typeof view.capture === 'boolean'
+    typeof view.capture === 'boolean' &&
+    (view.snapshot === null || isCount(view.snapshot))
   );
 }

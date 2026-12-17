@@ -1,7 +1,7 @@
 <script lang="ts">
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { onMount, tick } from 'svelte';
+import { onMount, tick, untrack } from 'svelte';
 import {
   CALM_RANGE,
   CLOSENESS_RANGE,
@@ -283,6 +283,37 @@ $effect(() => {
   observer.observe(shell);
   report();
   return () => observer.disconnect();
+});
+
+// Roadmap 1.77, the founder's choice of 2026-12-17, *Stored picture*: a
+// snapshot area shows its snapshot as it is stored, asked for again whenever
+// the stored one's number changes, and nothing while none is stored.
+let snapshotUrl = $state<string | null>(null);
+let snapshotAsked: number | null = null;
+function showSnapshot(url: string | null): void {
+  untrack(() => {
+    if (snapshotUrl) URL.revokeObjectURL(snapshotUrl);
+  });
+  snapshotUrl = url;
+}
+$effect(() => {
+  const number = view?.watch === 'snapshot' ? view.snapshot : null;
+  if (number === snapshotAsked) return;
+  snapshotAsked = number;
+  if (number === null) {
+    showSnapshot(null);
+    return;
+  }
+  void invoke<ArrayBuffer>('panel_snapshot')
+    .then((bytes) => {
+      if (snapshotAsked !== number) return;
+      showSnapshot(
+        bytes.byteLength > 0
+          ? URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
+          : null,
+      );
+    })
+    .catch(() => {});
 });
 
 onMount(() => {
@@ -585,6 +616,34 @@ onMount(() => {
               done();
             }}>{text(language, 'panel.watch.snapshot.take')}</button
           >
+        </div>
+        {#if snapshotUrl}
+          <img
+            class="snapshot"
+            src={snapshotUrl}
+            alt={text(language, 'panel.watch.snapshot.stored')}
+          />
+        {/if}
+        <!-- Roadmap 1.77, the founder's choice of 2026-12-17: a switch per
+             area; on, only the mark must look as it did. -->
+        <div
+          class="toggle"
+          class:on={tuning.ignore_background}
+          role="switch"
+          tabindex="0"
+          aria-checked={tuning.ignore_background}
+          onclick={() => {
+            setTuning({ ignore_background: !tuning.ignore_background });
+            done();
+          }}
+          onkeydown={(event) =>
+            onSwitchKey(event, () => {
+              setTuning({ ignore_background: !tuning.ignore_background });
+              done();
+            })}
+        >
+          <span>{text(language, 'panel.watch.snapshot.ignore_background')}</span>
+          <span class="switch" aria-hidden="true"></span>
         </div>
       {/if}
       {#if view.watch !== 'fills' && view.watch !== 'snapshot'}
@@ -961,6 +1020,17 @@ input:focus {
   border-color: rgba(var(--tone), 0.8);
   background: rgba(var(--tone), 0.16);
   color: rgba(var(--tone), 1);
+}
+
+.snapshot {
+  display: block;
+  max-width: 100%;
+  max-height: 160px;
+  margin: 0 auto;
+  border: 1px solid rgba(235, 238, 240, 0.16);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  object-fit: contain;
 }
 
 .hold {

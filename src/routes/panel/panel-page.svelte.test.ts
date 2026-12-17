@@ -101,6 +101,7 @@ const WATCH = {
     similarity_permille: 950,
     snapshot: 0,
     colour_from_area: false,
+    ignore_background: false,
   },
   kinds: ['default', 'screenshot', 'filter', 'upscale', 'ocr', 'watch'],
   ocr: null,
@@ -110,6 +111,7 @@ const WATCH = {
   on_resize: null,
   click_through: false,
   capture: false,
+  snapshot: null,
 };
 
 /** The last command the page sent other than its height. */
@@ -395,6 +397,7 @@ test('the colour mode shows its colour, its closeness and its share', async () =
         ...WATCH.tuning,
         colour: [255, 128, 0],
         colour_from_area: false,
+        ignore_background: false,
       },
     },
   ]);
@@ -420,6 +423,7 @@ test('the colour mode shows its colour, its closeness and its share', async () =
         ...WATCH.tuning,
         colour: [255, 128, 0],
         colour_from_area: false,
+        ignore_background: false,
         closeness_permille: 250,
       },
     },
@@ -457,6 +461,73 @@ test('the snapshot mode shows its similarity and takes a new snapshot', async ()
     'panel_set_tuning',
     { tuning: { ...WATCH.tuning, snapshot: 1, similarity_permille: 800 } },
   ]);
+});
+
+// Roadmap 1.77, the founder's choice of 2026-12-17: *Ignore the background*
+// is a switch per snapshot area, off until turned on, and only on one.
+test('a snapshot area has an ignore-the-background switch', async () => {
+  replies.set('panel_view', { ...WATCH, watch: 'snapshot' });
+  render(Page);
+  await settle();
+  const ignore = switchNamed('Ignore the background');
+  expect(ignore.getAttribute('aria-checked')).toBe('false');
+  ignore.click();
+  expect(lastSet()).toEqual([
+    'panel_set_tuning',
+    { tuning: { ...WATCH.tuning, ignore_background: true } },
+  ]);
+  replies.set('panel_view', { ...WATCH, watch: 'fills' });
+  handlers.get('panel://changed')?.();
+  await settle();
+  expect(document.body.textContent).not.toContain('Ignore the background');
+});
+
+// Roadmap 1.77, the founder's choice of 2026-12-17, *Stored picture*: a
+// snapshot area shows the snapshot it has stored, asks for it again when a
+// new one is stored, and shows nothing while none is.
+test('a snapshot area shows its stored snapshot', async () => {
+  const made: string[] = [];
+  const revoked: string[] = [];
+  URL.createObjectURL = () => {
+    made.push(`blob:snapshot-${made.length}`);
+    return made[made.length - 1] ?? '';
+  };
+  URL.revokeObjectURL = (url: string) => {
+    revoked.push(url);
+  };
+  const asked = () =>
+    vi
+      .mocked(invoke)
+      .mock.calls.filter(([command]) => command === 'panel_snapshot').length;
+  const picture = () =>
+    document.querySelector<HTMLImageElement>('img.snapshot');
+  replies.set('panel_snapshot', new Uint8Array([137, 80, 78, 71]).buffer);
+  replies.set('panel_view', { ...WATCH, watch: 'snapshot', snapshot: null });
+  render(Page);
+  await settle();
+  expect(picture()).toBeNull();
+  expect(asked()).toBe(0);
+  // A snapshot is stored.
+  replies.set('panel_view', { ...WATCH, watch: 'snapshot', snapshot: 1 });
+  handlers.get('panel://changed')?.();
+  await settle();
+  expect(picture()?.getAttribute('src')).toBe('blob:snapshot-0');
+  expect(picture()?.getAttribute('alt')).toBe('The stored snapshot');
+  // The same one again is not asked for again; a new one is.
+  handlers.get('panel://changed')?.();
+  await settle();
+  expect(asked()).toBe(1);
+  replies.set('panel_view', { ...WATCH, watch: 'snapshot', snapshot: 2 });
+  handlers.get('panel://changed')?.();
+  await settle();
+  expect(asked()).toBe(2);
+  expect(picture()?.getAttribute('src')).toBe('blob:snapshot-1');
+  expect(revoked).toEqual(['blob:snapshot-0']);
+  // Another choice: no picture.
+  replies.set('panel_view', { ...WATCH, watch: 'changes', snapshot: null });
+  handlers.get('panel://changed')?.();
+  await settle();
+  expect(picture()).toBeNull();
 });
 
 // Roadmap 1.74, the founder's wish of 2026-11-20: the direction can be found
@@ -499,6 +570,7 @@ test('a type shows only its own rows', async () => {
     sticky: true,
     on_resize: 'corner',
     capture: true,
+    snapshot: null,
   });
   render(Page);
   await settle();
