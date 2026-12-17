@@ -23,6 +23,7 @@ describe('the area settings panel (roadmap 1.60)', () => {
       similarity_permille: 950,
       snapshot: 0,
       colour_from_area: false,
+      ignore_background: false,
     },
     kinds: ['default', 'screenshot', 'watch'],
     ocr: null,
@@ -74,6 +75,8 @@ describe('the area settings panel (roadmap 1.60)', () => {
       { ...watch.tuning, snapshot: -1 },
       { ...watch.tuning, colour_from_area: undefined },
       { ...watch.tuning, colour_from_area: 1 },
+      { ...watch.tuning, ignore_background: undefined },
+      { ...watch.tuning, ignore_background: 'yes' },
     ]) {
       expect(isPanelView({ ...watch, tuning }), JSON.stringify(tuning)).toBe(
         false,

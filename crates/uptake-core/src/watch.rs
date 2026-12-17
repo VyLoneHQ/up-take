@@ -831,6 +831,10 @@ pub struct Reference {
     /// for the rule that something must stand out ([`Self::stands_out`]) and
     /// for a reference taken from cells.
     detail: Option<std::sync::Arc<detail::Detail>>,
+    /// *Ignore the background* ([`Tuning::ignore_background`]): only the
+    /// mark is searched for and compared. Applies to a reference with
+    /// [`Self::detail`]; one taken from cells is searched whole.
+    only_mark: bool,
 }
 
 impl Reference {
@@ -900,6 +904,7 @@ impl Reference {
             pixels: None,
             origin: (0, 0),
             detail: None,
+            only_mark: false,
             columns,
             rows,
             cells: known.into_iter().map(|(cell, _)| cell).collect(),
@@ -1128,7 +1133,7 @@ impl Pixels {
         // (roadmap `1.77`); the squares below are the search for one taken
         // from cells.
         if let Some(detail) = &reference.detail {
-            return detail.found_in(self, reference.origin, needed_permille);
+            return detail.found_in(self, reference.origin, needed_permille, reference.only_mark);
         }
         let needed = u64::from(needed_permille.min(1000));
         let allowed = reference.total * (1000 - needed);
@@ -1435,6 +1440,14 @@ pub struct Tuning {
     /// the colour box or *Pick from screen*. It decides the start rule: see
     /// [`ColourWatch`]. Saved layouts from before it read as `false`.
     pub colour_from_area: bool,
+    /// For [`Watch::Snapshot`]: *Ignore the background* (roadmap `1.77`, the
+    /// founder's choice of 2026-12-17, a switch per area). On, only the
+    /// snapshot's mark, the pixels that stand out from its background, must
+    /// look as they did, so the mark is found on any background; off, the
+    /// mark and the page around it must both match. Off by default, so a
+    /// snapshot behaves as before; saved layouts from before it read as
+    /// `false`.
+    pub ignore_background: bool,
 }
 
 /// Which end a progress bar fills from, for [`Watch::Fills`].
@@ -1483,6 +1496,7 @@ impl Default for Tuning {
             similarity_permille: SIMILARITY_PERMILLE_DEFAULT,
             snapshot: 0,
             colour_from_area: false,
+            ignore_background: false,
         }
     }
 }
@@ -1553,6 +1567,7 @@ impl Tuning {
                 .clamp(SIMILARITY_PERMILLE.0, SIMILARITY_PERMILLE.1),
             snapshot: self.snapshot,
             colour_from_area: self.colour_from_area,
+            ignore_background: self.ignore_background,
         }
     }
 
@@ -1715,6 +1730,8 @@ struct SnapshotWatch {
     /// that did not change is not searched again: a still screen costs the
     /// search nothing. Dropped when the reference or the similarity changes.
     searched: Option<(Fingerprint, bool)>,
+    /// [`Tuning::ignore_background`], given to every reference taken.
+    only_mark: bool,
 }
 
 impl SnapshotWatch {
@@ -1725,6 +1742,7 @@ impl SnapshotWatch {
             taken: 0,
             showing: None,
             searched: None,
+            only_mark: false,
         }
     }
 
@@ -1757,6 +1775,15 @@ impl SnapshotWatch {
             self.showing = None;
             self.searched = None;
         }
+        // Like a new similarity: the rule starts again without a report.
+        if self.only_mark != tuning.ignore_background {
+            self.only_mark = tuning.ignore_background;
+            if let Some(reference) = &mut self.reference {
+                reference.only_mark = self.only_mark;
+            }
+            self.showing = None;
+            self.searched = None;
+        }
     }
 
     fn observe(&mut self, reading: &Fingerprint) -> Option<Event> {
@@ -1780,7 +1807,8 @@ impl SnapshotWatch {
             // match (the founder's rig pass of 2026-12-16). The next reading
             // that shows something is taken instead.
             if !reading.windowed {
-                let taken = reading.as_reference();
+                let mut taken = reading.as_reference();
+                taken.only_mark = self.only_mark;
                 if taken.stands_out() {
                     self.reference = Some(taken);
                     self.showing = Some(true);
@@ -5129,8 +5157,10 @@ mod tuning_tests {
             similarity_permille: u16::MAX,
             snapshot: 7,
             colour_from_area: true,
+            ignore_background: true,
         }
         .clamped();
+        assert!(wild.ignore_background, "a switch passes through as set");
         assert_eq!(wild.colour, [1, 2, 3]);
         assert_eq!(wild.closeness_permille, super::CLOSENESS_PERMILLE.1);
         assert_eq!(wild.similarity_permille, super::SIMILARITY_PERMILLE.1);
@@ -8810,6 +8840,37 @@ mod snapshot_target {
             detector.observe(painted((300, 200), green, &bar(201, 133))),
             Some(Event::Matched)
         );
+    }
+
+    /// Roadmap `1.77`, *Ignore the background*, through the detector: a red
+    /// bar taken on a light page is found on a dark one with the switch on,
+    /// and not with it off; and the switch changed after the snapshot was
+    /// taken applies to it.
+    #[test]
+    fn ignoring_the_background_finds_the_mark_on_another_page() {
+        let (light, dark, red) = ([235, 235, 235], [30, 40, 70], [220, 30, 30]);
+        let bar = |left: u32, top: u32| -> Vec<(u32, u32, [u8; 3])> {
+            (0..10)
+                .flat_map(|x| (0..4).map(move |y| (left + x, top + y, red)))
+                .collect()
+        };
+        for on in [true, false] {
+            let mut detector = snapshot_detector(Tuning::default());
+            assert_eq!(
+                detector.observe(painted((30, 30), light, &bar(10, 13))),
+                None
+            );
+            detector.tune(
+                Watch::Snapshot,
+                Tuning {
+                    ignore_background: on,
+                    ..Tuning::default()
+                },
+            );
+            assert_eq!(detector.observe(painted((200, 150), dark, &[])), None);
+            let found = detector.observe(painted((200, 150), dark, &bar(121, 67)));
+            assert_eq!(found == Some(Event::Matched), on, "switch {on}");
+        }
     }
 
     #[test]
