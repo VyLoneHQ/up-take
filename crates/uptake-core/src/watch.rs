@@ -95,9 +95,11 @@ pub enum Watch {
     Colour,
     /// Notify when the snapshot appears anywhere inside the area (roadmap
     /// `1.61`, the founder's decisions of 2026-12-01 and 2026-12-02): the
-    /// reference is the area's own reading at a quarter of its size, inside
-    /// a margin ([`snapshot_margin`]), with each square's average colour since
-    /// 2026-12-16, never a full screenshot, taken from the first reading in
+    /// reference is the area's own reading inside a margin
+    /// ([`snapshot_margin`]), at full detail since roadmap `1.77` (the
+    /// founder's decision of 2026-12-17, which replaced the quarter-size
+    /// picture and his *never a full screenshot* of 2026-12-01 for the
+    /// snapshot's own region), taken from the first reading in
     /// which something stands out after the area
     /// is set to this choice or after the user asks for a new one
     /// ([`Tuning::snapshot`]), and it keeps its own size. Each reading is
@@ -655,22 +657,22 @@ impl Fingerprint {
         Reference::ordered(self.columns, self.rows, known)
     }
 
-    /// Whether `reference` is somewhere in this reading: at some position,
-    /// sliding it over the reading at the same scale (never resized), the
-    /// share of its cells whose brightness is within [`CELL_DELTA`] of the
-    /// reading's reaches `needed_permille` (the founder, 2026-12-02: *"I
-    /// want the area to notify once this reference/snapshot image appears
-    /// anywhere inside the area"*). Cells that are unknown in the reading
-    /// are left out of the share, as in [`Self::alike_permille`]. A reading
-    /// smaller than the reference in either direction cannot hold it.
+    /// Whether `reference` is somewhere in this reading (the founder,
+    /// 2026-12-02: *"I want the area to notify once this reference/snapshot
+    /// image appears anywhere inside the area"*), at the same scale, never
+    /// resized. A reading smaller than the reference in either direction
+    /// cannot hold it.
     ///
-    /// # Cost
-    ///
-    /// A position is given up the moment its misses are more than the share
-    /// allows, and the reference's most distinctive cells are tried first, so
-    /// a position that is not a match is usually left after a few dozen
-    /// cells, whatever the picture. The unmoved position is tried first,
-    /// which is where an area that did not change is found at once.
+    /// A reading with its pixels and a reference taken from pixels are
+    /// compared at full detail (roadmap `1.77`; `detail`'s module docs say
+    /// how, and `snapshot_search_cost` what it costs: some 125 to 155 ms a
+    /// search for a full-HD area). Otherwise, as before `1.77`, cell by cell:
+    /// the share of the reference's cells whose brightness is within
+    /// [`CELL_DELTA`] of the reading's must reach `needed_permille`, cells
+    /// unknown in the reading are left out of the share, as in
+    /// [`Self::alike_permille`], and a position is given up the moment its
+    /// misses are more than the share allows, the most distinctive cells
+    /// tried first and the unmoved position before any other.
     #[must_use]
     pub fn holds(&self, reference: &Reference, needed_permille: u16) -> bool {
         if let Some(pixels) = &self.pixels {
