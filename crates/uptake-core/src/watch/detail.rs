@@ -1,0 +1,707 @@
+//! A snapshot at full detail, and the search for it (roadmap `1.77`, the
+//! founder's decision of 2026-12-17: *"Every snapshot"*).
+//!
+//! # Why this exists
+//!
+//! The snapshot used to be compared as averaged [`CELL`](super::CELL) squares.
+//! A square of a thin mark (a checkmark) mixes in the page around it, so the
+//! mark could not be told from its background, and comparing every pixel the
+//! old way cost 2.2 s a search in a full-HD area (measured 2026-12-17,
+//! `Projects/UP-TAKE/evidence/1.77-search/`).
+//!
+//! # How the search works
+//!
+//! Two steps:
+//!
+//! 1. **Where it could be.** The normalized cross-correlation of the snapshot
+//!    with the reading at every position, in colour: the three channels'
+//!    covariances summed over the product of their summed spreads, so a mark
+//!    told from its page only by colour still ranks (review of `#219`,
+//!    finding 2). The products with the snapshot come from the Fourier
+//!    transform, two channels to a transform; the reading's window sums from
+//!    summed-area tables. Its cost depends on the reading's size, not the
+//!    snapshot's: 124 to 155 ms for a full-HD area (measured, see
+//!    `snapshot_search_cost`). The best [`CANDIDATES`] positions are kept,
+//!    each at least [`APART`] pixels from the others. Pixels hidden when the
+//!    snapshot was taken are filled with its background colour for this
+//!    step only.
+//! 2. **Whether it is there.** Each candidate is compared pixel by pixel with
+//!    the rule the squares had ([`Detail::matches_at`]): a pixel misses when
+//!    its brightness is more than [`CELL_DELTA`](super::CELL_DELTA) off or a
+//!    channel of its colour more than [`COLOUR_DELTA`](super::COLOUR_DELTA).
+//!    Correlation alone ignores brightness and contrast; this step keeps a
+//!    match meaning *looks the same*, not *has the same shape*.
+//!
+//! # The limit, stated
+//!
+//! The old search compared every position and never gave up one the full
+//! comparison would accept. This one compares only the candidates the
+//! correlation ranks best. A position that matches by the rule but ranks
+//! below [`CANDIDATES`] others is not found. Correlation ranks a true match
+//! near the top unless the misses it allows are large and many; the tests
+//! below pin the cases this repository cares about.
+
+use std::cell::RefCell;
+use std::sync::{Arc, Mutex};
+
+use rustfft::num_complex::Complex;
+use rustfft::{Fft, FftPlanner};
+
+use super::{CELL_DELTA, COLOUR_DELTA, luma};
+
+/// How many of the best-correlated positions are compared pixel by pixel.
+pub(super) const CANDIDATES: usize = 32;
+
+/// How far apart two candidates must be, in pixels on each axis, so the
+/// candidates are not 32 neighbours of one peak.
+pub(super) const APART: i64 = 2;
+
+/// A snapshot's pixels at full size, and which of them make up its mark.
+#[derive(Debug)]
+pub(super) struct Detail {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    /// Brightness of every pixel, row-major.
+    pub(super) luma: Vec<u8>,
+    /// Colour of every pixel, row-major.
+    pub(super) colour: Vec<[u8; 3]>,
+    /// Pixels that stand out from the snapshot's background: the level most
+    /// of its pixels have, and that level's average colour. They must match
+    /// on their own, so a blank page is never taken for a mark on one.
+    pub(super) mark: Vec<bool>,
+    /// Pixels the search compares. Every pixel, for now; *Ignore the
+    /// background* (the founder's switch, `1.77`) will leave only the mark.
+    pub(super) mask: Vec<bool>,
+    /// The snapshot's transforms for a reading of a given size, kept from the
+    /// last search: an area that keeps its size transforms the snapshot once.
+    spectra: Mutex<Option<Arc<Spectra>>>,
+}
+
+impl Clone for Detail {
+    fn clone(&self) -> Self {
+        Self {
+            width: self.width,
+            height: self.height,
+            luma: self.luma.clone(),
+            colour: self.colour.clone(),
+            mark: self.mark.clone(),
+            mask: self.mask.clone(),
+            spectra: Mutex::new(None),
+        }
+    }
+}
+
+impl PartialEq for Detail {
+    fn eq(&self, other: &Self) -> bool {
+        // The transforms are a cache of the rest and do not count.
+        (self.width, self.height) == (other.width, other.height)
+            && self.luma == other.luma
+            && self.colour == other.colour
+            && self.mark == other.mark
+            && self.mask == other.mask
+    }
+}
+
+impl Eq for Detail {}
+
+/// The snapshot's transforms for one reading size, and its sums.
+///
+/// The correlation is in colour (review of `#219`, finding 2: a red mark on
+/// a green page of the same brightness has no brightness to rank by). Each
+/// channel is correlated over the whole snapshot; pixels a window of
+/// UP-TAKE's hid when it was taken are filled with the snapshot's
+/// background colour for the ranking only, since the comparison after it
+/// leaves them out exactly.
+#[derive(Debug)]
+struct Spectra {
+    size: (usize, usize),
+    /// Transform of the red channel plus `i` times the green, and of the
+    /// blue, each laid at the top left of a reading-sized plane.
+    red_green: Vec<Complex<f32>>,
+    blue: Vec<Complex<f32>>,
+    /// The snapshot's pixel count, and per channel the sum of its values and
+    /// the spread (sum of squares less the squared sum over the count).
+    count: f32,
+    sum: [f32; 3],
+    spread: f32,
+}
+
+/// What a reading must offer the search: its size, each pixel's brightness
+/// and colour, and whether one of UP-TAKE's own windows hides it.
+pub(super) trait Picture {
+    fn size(&self) -> (u32, u32);
+    fn luma_at(&self, x: u32, y: u32) -> u8;
+    fn colour_of(&self, x: u32, y: u32) -> [u8; 3];
+    fn hidden_at(&self, x: u32, y: u32) -> bool;
+}
+
+impl Detail {
+    /// The region `left, top, width, height` of `picture` at full detail.
+    /// Pixels under one of UP-TAKE's own windows are left out of the mask.
+    pub(super) fn of(
+        picture: &impl Picture,
+        (left, top): (u32, u32),
+        (width, height): (u32, u32),
+    ) -> Self {
+        let n = (width * height) as usize;
+        let (mut luma, mut colour, mut known) = (
+            Vec::with_capacity(n),
+            Vec::with_capacity(n),
+            Vec::with_capacity(n),
+        );
+        for y in top..top + height {
+            for x in left..left + width {
+                luma.push(picture.luma_at(x, y));
+                colour.push(picture.colour_of(x, y));
+                known.push(!picture.hidden_at(x, y));
+            }
+        }
+        let mark = marks(&luma, &colour, &known);
+        Self {
+            width,
+            height,
+            luma,
+            colour,
+            mark,
+            mask: known,
+            spectra: Mutex::new(None),
+        }
+    }
+
+    /// Whether the snapshot is at `x, y` in `picture` by the comparison rule
+    /// (module docs, step 2): the share of its compared pixels that look as
+    /// they did, and the share of its mark's, both reach `needed_permille`.
+    /// Pixels the reading hides are left out of both.
+    pub(super) fn matches_at(
+        &self,
+        picture: &impl Picture,
+        x: u32,
+        y: u32,
+        needed_permille: u16,
+    ) -> bool {
+        let (pw, ph) = picture.size();
+        if x + self.width > pw || y + self.height > ph {
+            return false;
+        }
+        let needed = u64::from(needed_permille.min(1000));
+        let total = self.mask.iter().filter(|&&m| m).count() as u64;
+        let allowed = total * (1000 - needed);
+        let (mut known, mut missed, mut marked, mut marks_missed) = (0_u64, 0_u64, 0_u64, 0_u64);
+        for ty in 0..self.height {
+            for tx in 0..self.width {
+                let at = (ty * self.width + tx) as usize;
+                if !self.mask[at] || picture.hidden_at(x + tx, y + ty) {
+                    continue;
+                }
+                let miss = picture.luma_at(x + tx, y + ty).abs_diff(self.luma[at]) > CELL_DELTA
+                    || picture
+                        .colour_of(x + tx, y + ty)
+                        .iter()
+                        .zip(self.colour[at])
+                        .any(|(&a, b)| a.abs_diff(b) > COLOUR_DELTA);
+                known += 1;
+                if self.mark[at] {
+                    marked += 1;
+                }
+                if miss {
+                    missed += 1;
+                    if self.mark[at] {
+                        marks_missed += 1;
+                    }
+                    // No later pixel can undo this many misses.
+                    if missed * 1000 > allowed {
+                        return false;
+                    }
+                }
+            }
+        }
+        marked > 0
+            && (marked - marks_missed) * 1000 >= marked * needed
+            && (known - missed) * 1000 >= known * needed
+    }
+
+    /// Whether the snapshot is anywhere in `picture`: at `first` (where it was
+    /// taken), else at one of the best-correlated positions (module docs).
+    pub(super) fn found_in(
+        &self,
+        picture: &impl Picture,
+        first: (u32, u32),
+        needed_permille: u16,
+    ) -> bool {
+        let (pw, ph) = picture.size();
+        if self.width > pw || self.height > ph || !self.mark.iter().any(|&m| m) {
+            return false;
+        }
+        if self.matches_at(picture, first.0, first.1, needed_permille) {
+            return true;
+        }
+        self.candidates(picture)
+            .into_iter()
+            .any(|(x, y)| self.matches_at(picture, x, y, needed_permille))
+    }
+
+    /// The best-correlated positions, best first, at most [`CANDIDATES`],
+    /// each at least [`APART`] from the ones before it.
+    ///
+    /// The score is the colour form of the normalized cross-correlation: the
+    /// three channels' covariances summed over the product of their summed
+    /// spreads. The reading's window sums come from summed-area tables, and
+    /// the products with the snapshot from four transforms (two channels to a
+    /// transform, both ways), whatever the snapshot's size.
+    pub(super) fn candidates(&self, picture: &impl Picture) -> Vec<(u32, u32)> {
+        let (pw, ph) = picture.size();
+        let (w, h) = (pw as usize, ph as usize);
+        let spectra = self.spectra_for(w, h);
+        let fft = Transforms::new(w, h);
+        let (sw, sh) = (self.width as usize, self.height as usize);
+        // The reading's channels, and their summed-area tables of values and
+        // of squares, for every window's sums.
+        let stride = w + 1;
+        let mut sums = [
+            vec![0_f64; stride * (h + 1)],
+            vec![0_f64; stride * (h + 1)],
+            vec![0_f64; stride * (h + 1)],
+        ];
+        let mut square_table = vec![0_f64; stride * (h + 1)];
+        let mut red_green = Vec::with_capacity(w * h);
+        let mut blue = Vec::with_capacity(w * h);
+        // A pixel one of UP-TAKE's windows hides is ranked as the snapshot's
+        // background, like a hidden pixel of the snapshot's own, so what the
+        // window shows cannot push the real position out of the candidates
+        // (review of `#219`, round 2, finding 2); the comparison after leaves
+        // it out exactly.
+        let background = self.background_colour();
+        for y in 0..h {
+            let mut row = [0_f64; 3];
+            let mut squares = 0.0_f64;
+            for x in 0..w {
+                let c = if picture.hidden_at(x as u32, y as u32) {
+                    background
+                } else {
+                    picture.colour_of(x as u32, y as u32)
+                };
+                let v = c.map(f32::from);
+                red_green.push(Complex::new(v[0], v[1]));
+                blue.push(Complex::new(v[2], 0.0));
+                for (channel, table) in sums.iter_mut().enumerate() {
+                    row[channel] += f64::from(v[channel]);
+                    table[(y + 1) * stride + x + 1] = table[y * stride + x + 1] + row[channel];
+                }
+                squares += v.iter().map(|&a| f64::from(a * a)).sum::<f64>();
+                square_table[(y + 1) * stride + x + 1] = square_table[y * stride + x + 1] + squares;
+            }
+        }
+        let window = |table: &[f64], x: usize, y: usize| -> f64 {
+            table[(y + sh) * stride + x + sw]
+                - table[y * stride + x + sw]
+                - table[(y + sh) * stride + x]
+                + table[y * stride + x]
+        };
+        fft.forward(&mut red_green);
+        fft.forward(&mut blue);
+        // The products with the snapshot, red and green packed into one
+        // inverse transform (both correlations are real, so the red comes
+        // back in the real part and the green in the imaginary). Written to a
+        // plane of their own: each position reads its mirror's transform.
+        let mut packed = vec![Complex::default(); w * h];
+        for v in 0..h {
+            for u in 0..w {
+                let at = v * w + u;
+                let mirror = ((h - v) % h) * w + (w - u) % w;
+                let (z, zc) = (red_green[at], red_green[mirror].conj());
+                let (t, tc) = (spectra.red_green[at], spectra.red_green[mirror].conj());
+                let (red, green) = ((z + zc) * 0.5, (z - zc) * Complex::new(0.0, -0.5));
+                let (t_red, t_green) = ((t + tc) * 0.5, (t - tc) * Complex::new(0.0, -0.5));
+                packed[at] = red * t_red.conj() + Complex::new(0.0, 1.0) * (green * t_green.conj());
+                blue[at] *= spectra.blue[at].conj();
+            }
+        }
+        drop(red_green);
+        fft.inverse(&mut packed);
+        fft.inverse(&mut blue);
+        let scale = 1.0 / (w * h) as f64;
+        let n = f64::from(spectra.count);
+        let snapshot_sum = spectra.sum.map(f64::from);
+        let snapshot_spread = f64::from(spectra.spread);
+        let mut scored: Vec<(f32, u32, u32)> = Vec::new();
+        for y in 0..=(h - sh) {
+            for x in 0..=(w - sw) {
+                let at = y * w + x;
+                let cross = [
+                    f64::from(packed[at].re) * scale,
+                    f64::from(packed[at].im) * scale,
+                    f64::from(blue[at].re) * scale,
+                ];
+                let mut covariance = 0.0;
+                let mut reading_sq_of_sums = 0.0;
+                for channel in 0..3 {
+                    let f = window(&sums[channel], x, y);
+                    covariance += cross[channel] - f * snapshot_sum[channel] / n;
+                    reading_sq_of_sums += f * f / n;
+                }
+                let reading_spread = window(&square_table, x, y) - reading_sq_of_sums;
+                let spread = reading_spread * snapshot_spread;
+                // A flat stretch of the reading has no spread and no shape to
+                // compare: it ranks last rather than dividing by zero.
+                let score = if spread > 1e-3 {
+                    covariance / spread.sqrt()
+                } else {
+                    -1.0
+                };
+                scored.push((score as f32, x as u32, y as u32));
+            }
+        }
+        // Only the best few are wanted: pick them out without sorting every
+        // position, then sort those. Enough are taken that spacing them
+        // [`APART`] still leaves [`CANDIDATES`].
+        let pool = (CANDIDATES * 64).min(scored.len());
+        if pool > 0 && pool < scored.len() {
+            scored.select_nth_unstable_by(pool - 1, |a, b| b.0.total_cmp(&a.0));
+            scored.truncate(pool);
+        }
+        scored.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        let mut kept: Vec<(u32, u32)> = Vec::with_capacity(CANDIDATES);
+        for (_, x, y) in scored {
+            if kept.len() == CANDIDATES {
+                break;
+            }
+            let near = kept.iter().any(|&(kx, ky)| {
+                (i64::from(kx) - i64::from(x)).abs() < APART
+                    && (i64::from(ky) - i64::from(y)).abs() < APART
+            });
+            if !near {
+                kept.push((x, y));
+            }
+        }
+        kept
+    }
+
+    /// The snapshot's transforms for a reading `w` by `h`, made once per size.
+    fn spectra_for(&self, w: usize, h: usize) -> Arc<Spectra> {
+        let mut cache = self
+            .spectra
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(spectra) = cache.as_ref().filter(|s| s.size == (w, h)) {
+            return Arc::clone(spectra);
+        }
+        let fft = Transforms::new(w, h);
+        let background = self.background_colour();
+        let (mut red_green, mut blue) = (
+            vec![Complex::default(); w * h],
+            vec![Complex::default(); w * h],
+        );
+        let (mut sum, mut sum_sq) = ([0.0_f64; 3], 0.0_f64);
+        for ty in 0..self.height as usize {
+            for tx in 0..self.width as usize {
+                let at = ty * self.width as usize + tx;
+                let c = if self.mask[at] {
+                    self.colour[at]
+                } else {
+                    background
+                }
+                .map(f32::from);
+                red_green[ty * w + tx] = Complex::new(c[0], c[1]);
+                blue[ty * w + tx] = Complex::new(c[2], 0.0);
+                for channel in 0..3 {
+                    sum[channel] += f64::from(c[channel]);
+                    sum_sq += f64::from(c[channel] * c[channel]);
+                }
+            }
+        }
+        fft.forward(&mut red_green);
+        fft.forward(&mut blue);
+        let count = f64::from(self.width * self.height);
+        let spread = sum_sq - sum.iter().map(|s| s * s / count).sum::<f64>();
+        let spectra = Arc::new(Spectra {
+            size: (w, h),
+            red_green,
+            blue,
+            count: count as f32,
+            sum: sum.map(|s| s as f32),
+            spread: spread as f32,
+        });
+        *cache = Some(Arc::clone(&spectra));
+        spectra
+    }
+
+    /// The average colour of the snapshot's pixels that are not its mark.
+    fn background_colour(&self) -> [u8; 3] {
+        let (mut sum, mut count) = ([0_u64; 3], 0_u64);
+        for (at, colour) in self.colour.iter().enumerate() {
+            if self.mask[at] && !self.mark[at] {
+                for (total, &channel) in sum.iter_mut().zip(colour) {
+                    *total += u64::from(channel);
+                }
+                count += 1;
+            }
+        }
+        sum.map(|total| (total / count.max(1)) as u8)
+    }
+
+    /// Whether any pixel stands out from the snapshot's background: a
+    /// snapshot with none would be found on any blank page of its colour.
+    pub(super) fn stands_out(&self) -> bool {
+        self.mark.iter().any(|&m| m)
+    }
+}
+
+/// Which pixels stand out from the background: the brightness most pixels
+/// have, and the average colour of the pixels at it. The same rule the
+/// squares used ([`super::Reference`]), at the pixel.
+fn marks(luma: &[u8], colour: &[[u8; 3]], known: &[bool]) -> Vec<bool> {
+    let mut levels = [0_u64; 256];
+    for (&level, _) in luma.iter().zip(known).filter(|(_, k)| **k) {
+        levels[usize::from(level)] += 1;
+    }
+    let background = levels
+        .iter()
+        .enumerate()
+        .max_by_key(|&(level, &count)| (count, std::cmp::Reverse(level)))
+        .map_or(0, |(level, _)| level as u8);
+    let (mut sum, mut count) = ([0_u64; 3], 0_u64);
+    for ((&level, c), _) in luma.iter().zip(colour).zip(known).filter(|(_, k)| **k) {
+        if level == background {
+            for (total, &channel) in sum.iter_mut().zip(c) {
+                *total += u64::from(channel);
+            }
+            count += 1;
+        }
+    }
+    let back = sum.map(|total| (total / count.max(1)) as u8);
+    luma.iter()
+        .zip(colour)
+        .zip(known)
+        .map(|((&level, c), &k)| {
+            k && (level.abs_diff(background) > CELL_DELTA
+                || c.iter()
+                    .zip(back)
+                    .any(|(&a, b)| a.abs_diff(b) > COLOUR_DELTA))
+        })
+        .collect()
+}
+
+thread_local! {
+    /// One planner per thread: planning a size again reuses its plan.
+    static PLANNER: RefCell<FftPlanner<f32>> = RefCell::new(FftPlanner::new());
+}
+
+/// A two-dimensional transform of a `w` by `h` picture: every row, then
+/// every column.
+struct Transforms {
+    w: usize,
+    h: usize,
+    rows: Arc<dyn Fft<f32>>,
+    columns: Arc<dyn Fft<f32>>,
+    rows_back: Arc<dyn Fft<f32>>,
+    columns_back: Arc<dyn Fft<f32>>,
+}
+
+impl Transforms {
+    fn new(w: usize, h: usize) -> Self {
+        PLANNER.with(|planner| {
+            let mut planner = planner.borrow_mut();
+            Self {
+                w,
+                h,
+                rows: planner.plan_fft_forward(w),
+                columns: planner.plan_fft_forward(h),
+                rows_back: planner.plan_fft_inverse(w),
+                columns_back: planner.plan_fft_inverse(h),
+            }
+        })
+    }
+
+    fn forward(&self, data: &mut [Complex<f32>]) {
+        self.run(data, &self.rows, &self.columns);
+    }
+
+    /// Unscaled: the caller divides by `w * h`.
+    fn inverse(&self, data: &mut [Complex<f32>]) {
+        self.run(data, &self.rows_back, &self.columns_back);
+    }
+
+    fn run(
+        &self,
+        data: &mut [Complex<f32>],
+        rows: &Arc<dyn Fft<f32>>,
+        columns: &Arc<dyn Fft<f32>>,
+    ) {
+        rows.process(data);
+        let mut turned = vec![Complex::default(); data.len()];
+        transpose(data, &mut turned, self.w, self.h);
+        columns.process(&mut turned);
+        transpose(&turned, data, self.h, self.w);
+    }
+}
+
+/// `from`, `w` wide and `h` tall, written turned into `to`, in tiles so both
+/// stay in the cache.
+fn transpose(from: &[Complex<f32>], to: &mut [Complex<f32>], w: usize, h: usize) {
+    const TILE: usize = 32;
+    for y0 in (0..h).step_by(TILE) {
+        for x0 in (0..w).step_by(TILE) {
+            for y in y0..(y0 + TILE).min(h) {
+                for x in x0..(x0 + TILE).min(w) {
+                    to[x * h + y] = from[y * w + x];
+                }
+            }
+        }
+    }
+}
+
+/// [`luma`] of a colour, for pictures that keep only colours.
+pub(super) const fn luma_of([r, g, b]: [u8; 3]) -> u8 {
+    luma(r, g, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Detail, Picture};
+
+    /// A plain picture for the tests: colours, row-major, and hidden pixels.
+    struct Plain {
+        width: u32,
+        height: u32,
+        colour: Vec<[u8; 3]>,
+        hidden: Vec<bool>,
+    }
+
+    impl Plain {
+        fn filled(width: u32, height: u32, colour: [u8; 3]) -> Self {
+            let n = (width * height) as usize;
+            Self {
+                width,
+                height,
+                colour: vec![colour; n],
+                hidden: vec![false; n],
+            }
+        }
+
+        fn set(&mut self, x: u32, y: u32, colour: [u8; 3]) {
+            self.colour[(y * self.width + x) as usize] = colour;
+        }
+
+        /// A checkmark one or two pixels thin, its corner at `x, y`: the
+        /// shape whose 4 by 4 squares mix in the page.
+        fn checkmark(&mut self, x: u32, y: u32, colour: [u8; 3]) {
+            for i in 0..6 {
+                self.set(x + i, y + 6 + i, colour);
+            }
+            for i in 0..12 {
+                self.set(x + 6 + i, y + 11 - i, colour);
+                self.set(x + 6 + i, y + 12 - i, colour);
+            }
+        }
+    }
+
+    impl Picture for Plain {
+        fn size(&self) -> (u32, u32) {
+            (self.width, self.height)
+        }
+        fn luma_at(&self, x: u32, y: u32) -> u8 {
+            super::luma_of(self.colour_of(x, y))
+        }
+        fn colour_of(&self, x: u32, y: u32) -> [u8; 3] {
+            self.colour[(y * self.width + x) as usize]
+        }
+        fn hidden_at(&self, x: u32, y: u32) -> bool {
+            self.hidden[(y * self.width + x) as usize]
+        }
+    }
+
+    const PAGE: [u8; 3] = [240, 240, 240];
+    const GREEN: [u8; 3] = [20, 160, 60];
+
+    fn snapshot_of_a_checkmark() -> Detail {
+        let mut taken = Plain::filled(24, 18, PAGE);
+        taken.checkmark(3, 2, GREEN);
+        Detail::of(&taken, (0, 0), (24, 18))
+    }
+
+    #[test]
+    fn a_thin_checkmark_is_found_where_it_moved_to() {
+        // The case the squares could not tell from its page: strokes one and
+        // two pixels thin, found at a new position in a larger reading.
+        let snapshot = snapshot_of_a_checkmark();
+        let mut reading = Plain::filled(300, 200, PAGE);
+        reading.checkmark(3 + 211, 2 + 137, GREEN);
+        assert!(snapshot.found_in(&reading, (0, 0), 950));
+        assert!(snapshot.matches_at(&reading, 211, 137, 950));
+    }
+
+    #[test]
+    fn a_page_without_the_mark_is_not_a_match() {
+        let snapshot = snapshot_of_a_checkmark();
+        let reading = Plain::filled(300, 200, PAGE);
+        assert!(!snapshot.found_in(&reading, (0, 0), 950));
+    }
+
+    #[test]
+    fn the_same_shape_in_another_colour_is_not_a_match() {
+        // Correlation ignores brightness and colour; the pixel comparison
+        // after it does not, so a grey checkmark is not the green one.
+        let snapshot = snapshot_of_a_checkmark();
+        let mut reading = Plain::filled(300, 200, PAGE);
+        reading.checkmark(3 + 50, 2 + 40, [90, 90, 90]);
+        assert!(!snapshot.found_in(&reading, (0, 0), 950));
+    }
+
+    #[test]
+    fn the_mark_is_found_among_others_like_it() {
+        // Decoys of other colours have the exact shape, so on shape alone
+        // they rank ABOVE the real mark, which has one pixel worn off (a miss
+        // the share allows). The candidates must still reach it: with one
+        // candidate this fails (drilled).
+        let snapshot = snapshot_of_a_checkmark();
+        let mut reading = Plain::filled(300, 200, PAGE);
+        reading.checkmark(20, 20, [200, 30, 30]);
+        reading.checkmark(120, 60, [30, 30, 200]);
+        reading.checkmark(60, 120, [150, 150, 20]);
+        reading.checkmark(3 + 230, 2 + 150, GREEN);
+        reading.set(3 + 230 + 8, 2 + 150 + 9, PAGE);
+        assert!(snapshot.matches_at(&reading, 230, 150, 950));
+        assert!(snapshot.found_in(&reading, (0, 0), 950));
+    }
+
+    #[test]
+    fn hidden_pixels_are_left_out_not_counted_as_misses() {
+        // One of UP-TAKE's own windows over a third of the mark: what is left
+        // still matches, as with the squares.
+        let snapshot = snapshot_of_a_checkmark();
+        let mut reading = Plain::filled(300, 200, PAGE);
+        reading.checkmark(3 + 100, 2 + 100, GREEN);
+        for y in 100..118 {
+            for x in 100..108 {
+                reading.hidden[(y * 300 + x) as usize] = true;
+                reading.colour[(y * 300 + x) as usize] = [0, 0, 0];
+            }
+        }
+        assert!(snapshot.matches_at(&reading, 100, 100, 950));
+    }
+
+    #[test]
+    fn a_window_over_part_of_the_mark_does_not_hide_where_it_moved() {
+        // Review of #219, round 2, finding 2, its case: one of UP-TAKE's
+        // windows, drawn black, hides most of the moved snapshot. What is
+        // left matches, and the ranking must still offer the position.
+        let snapshot = snapshot_of_a_checkmark();
+        let mut reading = Plain::filled(100, 80, PAGE);
+        reading.checkmark(53, 42, GREEN);
+        for y in 40..58 {
+            for x in 50..70 {
+                reading.hidden[(y * 100 + x) as usize] = true;
+                reading.colour[(y * 100 + x) as usize] = [0, 0, 0];
+            }
+        }
+        assert!(snapshot.matches_at(&reading, 50, 40, 950));
+        assert!(snapshot.found_in(&reading, (0, 0), 950));
+    }
+
+    #[test]
+    fn a_reading_smaller_than_the_snapshot_holds_nothing() {
+        let snapshot = snapshot_of_a_checkmark();
+        let reading = Plain::filled(20, 20, PAGE);
+        assert!(!snapshot.found_in(&reading, (0, 0), 950));
+    }
+}
