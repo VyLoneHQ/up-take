@@ -589,6 +589,30 @@ test('a snapshot area shows its own stored snapshot', async () => {
   }
 });
 
+// Roadmap 1.77, *Choose an image...*: Rust opens the dialog, reads the file and
+// tells the page, so the page only asks, says what size matters, and gives
+// placing its keyboard back once the choice is over.
+test('a snapshot area offers an image file as its snapshot', async () => {
+  replies.set('panel_view', { ...WATCH, watch: 'snapshot', snapshot: null });
+  render(Page);
+  await settle();
+  const choose = () =>
+    [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent === 'Choose an image…',
+    );
+  expect(document.body.textContent).toContain('only at exactly this size');
+  const calls = () => vi.mocked(invoke).mock.calls.map(([command]) => command);
+  vi.mocked(invoke).mockClear();
+  choose()?.click();
+  await settle();
+  expect(calls()).toEqual(['panel_choose_snapshot', 'panel_return_keyboard']);
+  // Only where there is a snapshot to choose.
+  replies.set('panel_view', { ...WATCH, watch: 'changes' });
+  handlers.get('panel://changed')?.();
+  await settle();
+  expect(choose()).toBeUndefined();
+});
+
 // Review of #221, round 2: the views asked for one after another can be
 // answered out of order. The last one asked for is what the panel shows.
 test('a late answer does not bring back the area the panel left', async () => {
