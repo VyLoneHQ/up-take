@@ -21,14 +21,14 @@
 //!    transform, two channels to a transform; the reading's window sums from
 //!    summed-area tables. Its cost depends on the reading's size, not the
 //!    snapshot's: 120 to 305 ms a repeat search for a full-HD area
-//!    (measured, see `snapshot_search_cost`). With *Ignore the background*
+//!    (measured, see `snapshot_search_cost`). The best [`CANDIDATES`]
+//!    positions are kept, each at least [`APART`] pixels from the others.
+//!    Pixels hidden when the snapshot was taken are filled with its
+//!    background colour for this step only. With *Ignore the background*
 //!    on, the ranking is the mark's colours alone and every position that
 //!    could match is checked by the rule, nearest first
-//!    (`Detail::found_by_rule`). The best [`CANDIDATES`]
-//!    positions are kept, each at least [`APART`] pixels from the others,
-//!    and each is tried with the eight positions round it. Pixels hidden when the
-//!    snapshot was taken are filled with its background colour for this
-//!    step only.
+//!    (`Detail::found_by_rule`), wherever the mark itself fits in the
+//!    reading, whether or not the rest of the snapshot would.
 //! 2. **Whether it is there.** Each candidate is compared pixel by pixel with
 //!    the rule the squares had ([`Detail::matches_at`]): a pixel misses when
 //!    its brightness is more than [`CELL_DELTA`](super::CELL_DELTA) off or a
@@ -43,7 +43,9 @@
 //! correlation ranks best. A position that matches by the rule but ranks
 //! below [`CANDIDATES`] others is not found. Correlation ranks a true match
 //! near the top unless the misses it allows are large and many; the tests
-//! below pin the cases this repository cares about.
+//! below pin the cases this repository cares about. With *Ignore the
+//! background* on there is no such limit: every position that could match is
+//! checked, over several searches where one reaches its cap.
 
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
@@ -109,6 +111,10 @@ pub(super) struct Detail {
     pub(super) mask: Vec<bool>,
     /// The known pixels listed once, in the order a check takes them.
     order: Order,
+    /// The rectangle the mark's known pixels span: left, top, width, height,
+    /// all nought with no mark. With *Ignore the background* it is all that
+    /// has to lie inside a reading.
+    mark_box: (u32, u32, u32, u32),
     /// The snapshot's transforms for a reading of a given size, kept from the
     /// last search: an area that keeps its size transforms the snapshot once.
     spectra: Mutex<Option<Arc<Spectra>>>,
@@ -134,6 +140,7 @@ impl Clone for Detail {
             mark: self.mark.clone(),
             mask: self.mask.clone(),
             order: self.order.clone(),
+            mark_box: self.mark_box,
             spectra: Mutex::new(None),
         }
     }
@@ -221,10 +228,42 @@ impl Detail {
             mark,
             mask: known,
             order: Order::default(),
+            mark_box: (0, 0, 0, 0),
             spectra: Mutex::new(None),
         };
         detail.order = detail.listed();
+        detail.mark_box = detail.mark_extents();
         detail
+    }
+
+    /// See [`Self::mark_box`].
+    fn mark_extents(&self) -> (u32, u32, u32, u32) {
+        let places = || {
+            self.order
+                .marks
+                .iter()
+                .map(|&at| (at % self.width, at / self.width))
+        };
+        let (Some(left), Some(right), Some(top), Some(bottom)) = (
+            places().map(|(x, _)| x).min(),
+            places().map(|(x, _)| x).max(),
+            places().map(|(_, y)| y).min(),
+            places().map(|(_, y)| y).max(),
+        ) else {
+            return (0, 0, 0, 0);
+        };
+        (left, top, right - left + 1, bottom - top + 1)
+    }
+
+    /// The part of the snapshot that must lie inside a reading, as
+    /// [`Self::mark_box`]: the mark with *Ignore the background* on, else all
+    /// of it.
+    const fn needed_part(&self, only_mark: bool) -> (u32, u32, u32, u32) {
+        if only_mark {
+            self.mark_box
+        } else {
+            (0, 0, self.width, self.height)
+        }
     }
 
     /// The mark's known pixels, the rest of the known pixels, and the edge
@@ -264,25 +303,33 @@ impl Detail {
         needed_permille: u16,
         only_mark: bool,
     ) -> bool {
-        self.check(picture, x, y, needed_permille, only_mark, &mut 0)
+        let at = (i64::from(x), i64::from(y));
+        self.check(picture, at, needed_permille, only_mark, &mut 0)
     }
 
-    /// [`Self::matches_at`], adding the pixels it read to `reads`.
+    /// [`Self::matches_at`], adding the pixels it read to `reads`. With
+    /// `only_mark` the snapshot's top left may lie outside the reading, as
+    /// long as the mark lies inside it.
     fn check(
         &self,
         picture: &impl Picture,
-        x: u32,
-        y: u32,
+        (x, y): (i64, i64),
         needed_permille: u16,
         only_mark: bool,
         reads: &mut u64,
     ) -> bool {
         let (pw, ph) = picture.size();
-        if x + self.width > pw || y + self.height > ph {
+        let (left, top, width, height) = self.needed_part(only_mark);
+        let (from_x, from_y) = (x + i64::from(left), y + i64::from(top));
+        if from_x < 0
+            || from_y < 0
+            || from_x + i64::from(width) > i64::from(pw)
+            || from_y + i64::from(height) > i64::from(ph)
+        {
             return false;
         }
         let needed = u64::from(needed_permille.min(1000));
-        if only_mark && !self.edge_holds(picture, x, y, needed, reads) {
+        if only_mark && !self.edge_holds(picture, (x, y), needed, reads) {
             return false;
         }
         // The mark first: a position where it is not is given up within a
@@ -300,7 +347,12 @@ impl Detail {
             .map(|at| (true, at))
             .chain(rest.iter().map(|at| (false, at)))
         {
-            let (px, py) = (x + at % w, y + at / w);
+            // Inside the reading: every pixel compared is in the part
+            // checked above.
+            let (px, py) = (
+                (x + i64::from(at % w)) as u32,
+                (y + i64::from(at / w)) as u32,
+            );
             *reads += 1;
             if picture.hidden_at(px, py) {
                 continue;
@@ -331,22 +383,31 @@ impl Detail {
     /// with the mark's stored colour, a grey page passed beside a mark's
     /// black outline). What they differ by does not matter, so the
     /// background may be any other. A mark with no such edge has nothing to
-    /// stand out by and holds nowhere.
+    /// stand out by and holds nowhere. A pixel beside the mark that lies
+    /// outside the reading is left out, like a hidden one: a mark at the
+    /// area's very edge is judged by the sides that show (review of `#220`,
+    /// round 7, finding 3).
     fn edge_holds(
         &self,
         picture: &impl Picture,
-        x: u32,
-        y: u32,
+        (x, y): (i64, i64),
         needed: u64,
         reads: &mut u64,
     ) -> bool {
         let w = self.width;
+        let (pw, ph) = picture.size();
+        let place = |at: u32| -> Option<(u32, u32)> {
+            let px = u32::try_from(x + i64::from(at % w)).ok()?;
+            let py = u32::try_from(y + i64::from(at / w)).ok()?;
+            (px < pw && py < ph).then_some((px, py))
+        };
         let allowed = self.order.edge.len() as u64 * (1000 - needed);
         let (mut edge, mut kept) = (0_u64, 0_u64);
         for &(at, near) in &self.order.edge {
-            let (px, py) = (x + at % w, y + at / w);
-            let (qx, qy) = (x + near % w, y + near / w);
             *reads += 2;
+            let (Some((px, py)), Some((qx, qy))) = (place(at), place(near)) else {
+                continue;
+            };
             if picture.hidden_at(px, py) || picture.hidden_at(qx, qy) {
                 continue;
             }
@@ -436,7 +497,8 @@ impl Detail {
         budget: u64,
     ) -> Search {
         let (pw, ph) = picture.size();
-        if self.width > pw || self.height > ph || !self.mark.iter().any(|&m| m) {
+        let (_, _, width, height) = self.needed_part(only_mark);
+        if width > pw || height > ph || self.order.marks.is_empty() {
             return Search::Absent;
         }
         if self.matches_at(picture, first.0, first.1, needed_permille, only_mark) {
@@ -445,24 +507,10 @@ impl Detail {
         if only_mark {
             return self.found_by_rule(picture, needed_permille, from, budget);
         }
-        // Each candidate and the eight positions round it: candidates are
-        // kept [`APART`], so every position next to one is tried too, and a
-        // broad peak whose best score sits a pixel off the true place (an
-        // outline's edge scores more when shifted onto its inside) still
-        // finds it (review of `#220`, round 4).
-        let found = self.candidates(picture).into_iter().any(|(x, y)| {
-            (-1..=1_i64).any(|dy| {
-                (-1..=1_i64).any(|dx| {
-                    let (Ok(x), Ok(y)) = (
-                        u32::try_from(i64::from(x) + dx),
-                        u32::try_from(i64::from(y) + dy),
-                    ) else {
-                        return false;
-                    };
-                    self.matches_at(picture, x, y, needed_permille, only_mark)
-                })
-            })
-        });
+        let found = self
+            .candidates(picture)
+            .into_iter()
+            .any(|(x, y)| self.matches_at(picture, x, y, needed_permille, false));
         if found { Search::Found } else { Search::Absent }
     }
 
@@ -527,6 +575,9 @@ impl Detail {
         from: usize,
         budget: u64,
     ) -> Search {
+        // The positions are the mark's own ([`Self::mark_box`]); the
+        // snapshot's top left lies up and left of it.
+        let (left, top, _, _) = self.mark_box;
         let mut near = self.scores(picture, true, needed_permille);
         let mut reads = 0_u64;
         let mut checked = 0_usize;
@@ -548,7 +599,11 @@ impl Detail {
                 if checked <= from {
                     continue;
                 }
-                if self.check(picture, x, y, needed_permille, true, &mut reads) {
+                let origin = (
+                    i64::from(x) - i64::from(left),
+                    i64::from(y) - i64::from(top),
+                );
+                if self.check(picture, origin, needed_permille, true, &mut reads) {
                     return Search::Found;
                 }
                 if reads > budget {
@@ -569,7 +624,9 @@ impl Detail {
     /// allows: every pixel that is no miss differs by at most
     /// [`COLOUR_DELTA`] in each channel, and at most the misses the share
     /// allows, and the pixels UP-TAKE's windows hide, by anything. Rounding
-    /// in the transforms is allowed for on top.
+    /// in the transforms is allowed for on top. The positions are then the
+    /// top left of [`Self::mark_box`], not of the snapshot, so every place
+    /// the whole mark fits is among them.
     fn scores(
         &self,
         picture: &impl Picture,
@@ -580,7 +637,8 @@ impl Detail {
         let (w, h) = (pw as usize, ph as usize);
         let spectra = self.spectra_for(w, h, only_mark);
         let fft = Transforms::new(w, h);
-        let (sw, sh) = (self.width as usize, self.height as usize);
+        let (_, _, sw, sh) = self.needed_part(only_mark);
+        let (sw, sh) = (sw as usize, sh as usize);
         // The reading's channels, and their summed-area tables of values and
         // of squares, for every window's sums.
         let stride = w + 1;
@@ -769,10 +827,13 @@ impl Detail {
         if only_mark {
             // The mark's colours, times −2, its shape, and its own squares:
             // the three parts of Σ (reading − mark)² over the mark.
+            // Laid with [`Self::mark_box`] at the top left.
+            let (left, top, _, _) = self.mark_box;
             let mut shape = vec![Complex::default(); w * h];
             for &at in &self.order.marks {
+                let (tx, ty) = (at % self.width - left, at / self.width - top);
+                let place = ty as usize * w + tx as usize;
                 let at = at as usize;
-                let place = (at / self.width as usize) * w + at % self.width as usize;
                 let c = self.colour[at].map(f32::from);
                 red_green[place] = Complex::new(-2.0 * c[0], -2.0 * c[1]);
                 blue[place] = Complex::new(-2.0 * c[2], 0.0);
@@ -1355,6 +1416,68 @@ mod tests {
             assert!(searches < 1_000, "found in the end");
         }
         assert!(searches > 1);
+    }
+
+    /// A 30 by 30 page with a 10 by 4 red bar at (10, 13), kept from five
+    /// pixels in, as a snapshot is.
+    fn snapshot_of_a_bar() -> Detail {
+        let mut taken = Plain::filled(30, 30, PAGE);
+        bar(&mut taken, 10, 13);
+        Detail::of(&taken, (5, 5), (20, 20))
+    }
+
+    fn bar(page: &mut Plain, left: u32, top: u32) {
+        for y in top..top + 4 {
+            for x in left..left + 10 {
+                page.set(x, y, [220, 30, 30]);
+            }
+        }
+    }
+
+    #[test]
+    fn with_the_background_ignored_the_mark_is_found_at_the_areas_edges() {
+        // Review of #220, round 7, finding 3, its case: the bar at the very
+        // edge, where the snapshot's own background would lie outside.
+        let snapshot = snapshot_of_a_bar();
+        for (left, top) in [(0, 13), (20, 13), (10, 0), (10, 26), (0, 0), (20, 26)] {
+            let mut reading = Plain::filled(30, 30, [30, 40, 70]);
+            bar(&mut reading, left, top);
+            assert!(
+                snapshot.found_in(&reading, (5, 5), 950, true),
+                "at ({left}, {top})"
+            );
+            assert!(!snapshot.found_in(&reading, (5, 5), 950, false));
+        }
+        // And in an area smaller than the snapshot, but not than the bar.
+        let mut small = Plain::filled(14, 8, [30, 40, 70]);
+        bar(&mut small, 2, 3);
+        assert!(snapshot.found_in(&small, (5, 5), 950, true));
+        // A page of the bar's colour alone still holds nothing.
+        let flat = Plain::filled(30, 30, [220, 30, 30]);
+        assert!(!snapshot.found_in(&flat, (5, 5), 950, true));
+    }
+
+    #[test]
+    fn with_the_switch_off_only_the_candidates_are_compared() {
+        // Review of #220, round 7, finding 4, its case: the place one to the
+        // right of the best-ranked one matches by the rule, but is no
+        // candidate, being next to it. Off, a snapshot is searched for as it
+        // was before *Ignore the background*, which does not find it.
+        let level = |x: u32| [(20 + 8 * x) as u8; 3];
+        let mut taken = Plain::filled(21, 10, PAGE);
+        let mut reading = Plain::filled(22, 10, PAGE);
+        for y in 0..10 {
+            reading.set(0, y, [12; 3]);
+            for x in 0..21 {
+                taken.set(x, y, level(x));
+                reading.set(x + 1, y, level(x));
+            }
+            reading.set(21, y, [174; 3]);
+        }
+        let snapshot = Detail::of(&taken, (0, 0), (21, 10));
+        assert!(snapshot.matches_at(&reading, 1, 0, 950, false));
+        assert_eq!(snapshot.candidates(&reading), [(0, 0)]);
+        assert!(!snapshot.found_in(&reading, (0, 0), 950, false));
     }
 
     #[test]
