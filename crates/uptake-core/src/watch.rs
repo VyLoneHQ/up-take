@@ -34,7 +34,9 @@
 //! one brightness and one average colour for every [`CELL`] by [`CELL`]
 //! square beside it, kept until a new one is taken; and, between two searches, the
 //! last reading it searched with that reading's brightness and colour at
-//! every pixel (`Pixels`), so an unchanged reading is not searched again.
+//! every pixel (`Pixels`), so an unchanged reading whose search finished is
+//! not searched again, and a search that stopped at its cap goes on in the
+//! reading it began with.
 //! Both stay in memory only, and go with the area or its next snapshot.
 //! (Until roadmap `1.61` it was at most 16 by 16 averages whatever the
 //! region's size; [`CELL`] says why that changed.)
@@ -109,7 +111,8 @@ pub enum Watch {
     /// notifies once when the share of cells within [`CELL_DELTA`] of the
     /// reference reaches [`Tuning::similarity_permille`] at some position,
     /// and again only after a reading where no position does. An area
-    /// smaller than its reference cannot match. The reference is held in
+    /// smaller than its reference cannot match; with *Ignore the background*
+    /// ([`Tuning::ignore_background`]), one smaller than its mark. The reference is held in
     /// memory; keeping it in a saved layout is roadmap `1.37`'s.
     Snapshot,
 }
@@ -161,6 +164,8 @@ impl Watch {
 pub const READING_STEP: Duration = Duration::from_millis(500);
 
 mod detail;
+
+use detail::Search;
 
 /// The side of one cell, in screen pixels: a reading is the average
 /// brightness of each square this size (roadmap `1.61`, the maintainer's
@@ -661,11 +666,11 @@ impl Fingerprint {
     /// 2026-12-02: *"I want the area to notify once this reference/snapshot
     /// image appears anywhere inside the area"*), at the same scale, never
     /// resized. A reading smaller than the reference in either direction
-    /// cannot hold it.
+    /// cannot hold it; with *Ignore the background* only the mark has to fit.
     ///
     /// A reading with its pixels and a reference taken from pixels are
     /// compared at full detail (roadmap `1.77`; `detail`'s module docs say
-    /// how, and `snapshot_search_cost` what it costs: some 130 to 240 ms a
+    /// how, and `snapshot_search_cost` what it costs: some 120 to 305 ms a
     /// repeat search for a full-HD area). Otherwise, as before `1.77`, cell by cell:
     /// the share of the reference's cells whose brightness is within
     /// [`CELL_DELTA`] of the reading's must reach `needed_permille`, cells
@@ -675,9 +680,25 @@ impl Fingerprint {
     /// tried first and the unmoved position before any other.
     #[must_use]
     pub fn holds(&self, reference: &Reference, needed_permille: u16) -> bool {
+        self.search(reference, needed_permille, 0) == Search::Found
+    }
+
+    /// [`Self::holds`], saying when a search at full detail stopped at its
+    /// cap, and told how far an unfinished search of this same reading got
+    /// (`from`; see `Detail::found_by_rule`).
+    fn search(&self, reference: &Reference, needed_permille: u16, from: usize) -> Search {
         if let Some(pixels) = &self.pixels {
-            return pixels.holds(reference, needed_permille);
+            return pixels.search(reference, needed_permille, from);
         }
+        if self.holds_by_cells(reference, needed_permille) {
+            Search::Found
+        } else {
+            Search::Absent
+        }
+    }
+
+    /// [`Self::holds`] for a reading without its pixels, cell by cell.
+    fn holds_by_cells(&self, reference: &Reference, needed_permille: u16) -> bool {
         if !reference.stands_out() || reference.columns > self.columns || reference.rows > self.rows
         {
             return false;
@@ -1136,17 +1157,36 @@ impl Pixels {
     /// at a pixel is compared with the reading's own square there, so a
     /// picture that came back shifted by any number of whole pixels reads
     /// exactly as it did.
-    fn holds(&self, reference: &Reference, needed_permille: u16) -> bool {
-        let (span_x, span_y) = reference.span();
-        if !reference.stands_out() || span_x > self.width || span_y > self.height {
-            return false;
+    fn search(&self, reference: &Reference, needed_permille: u16, from: usize) -> Search {
+        if !reference.stands_out() {
+            return Search::Absent;
         }
         // A snapshot taken at full detail is searched for at full detail
-        // (roadmap `1.77`); the squares below are the search for one taken
-        // from cells.
+        // (roadmap `1.77`), which checks for itself that it fits; the
+        // squares below are the search for one taken from cells.
         if let Some(detail) = &reference.detail {
-            return detail.found_in(self, reference.origin, needed_permille, reference.only_mark);
+            return detail.search(
+                self,
+                reference.origin,
+                needed_permille,
+                reference.only_mark,
+                from,
+            );
         }
+        let (span_x, span_y) = reference.span();
+        if span_x <= self.width
+            && span_y <= self.height
+            && self.holds_in_squares(reference, needed_permille)
+        {
+            Search::Found
+        } else {
+            Search::Absent
+        }
+    }
+
+    /// [`Self::search`] for a reference taken from cells, square by square.
+    fn holds_in_squares(&self, reference: &Reference, needed_permille: u16) -> bool {
+        let (span_x, span_y) = reference.span();
         let needed = u64::from(needed_permille.min(1000));
         let allowed = reference.total * (1000 - needed);
         // The whole comparison at one position, colour included: a square
@@ -1751,12 +1791,39 @@ struct SnapshotWatch {
     /// Which snapshot the area asked for ([`Tuning::snapshot`]).
     taken: u32,
     showing: Option<bool>,
-    /// The last reading searched and what the search found, so a picture
-    /// that did not change is not searched again: a still screen costs the
-    /// search nothing. Dropped when the reference or the similarity changes.
+    /// The last reading whose search finished and whether it held the
+    /// reference, so a picture that did not change is not searched again: a
+    /// still screen then costs the search nothing. Dropped, with
+    /// [`Self::unfinished`], when the reference, the similarity or *Ignore
+    /// the background* changes.
     searched: Option<(Fingerprint, bool)>,
+    /// A search that stopped at its cap, which goes on at every reading until
+    /// it is finished, whatever the screen shows by then.
+    unfinished: Option<Unfinished>,
     /// [`Tuning::ignore_background`], given to every reference taken.
     only_mark: bool,
+}
+
+/// A search that stopped at its cap ([`SnapshotWatch::unfinished`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Unfinished {
+    /// The reading it searches.
+    reading: Fingerprint,
+    /// How many positions it has checked.
+    checked: usize,
+    /// Whether the snapshot showed before that reading.
+    was: Option<bool>,
+    /// A later reading has already been judged, and did not hold it.
+    overtaken: bool,
+}
+
+/// What one reading says about the snapshot by itself
+/// ([`SnapshotWatch::look`]).
+struct Look {
+    /// Whether it holds the snapshot; `None` when its search is unfinished.
+    now: Option<bool>,
+    /// Where a search begun with this reading stopped at its cap.
+    stopped: Option<usize>,
 }
 
 impl SnapshotWatch {
@@ -1767,22 +1834,79 @@ impl SnapshotWatch {
             taken: 0,
             showing: None,
             searched: None,
+            unfinished: None,
             only_mark: false,
         }
     }
 
     /// Whether the reference is in `reading`, from the last search when the
-    /// picture is the same.
-    fn holds(&mut self, reading: &Fingerprint) -> Option<bool> {
+    /// picture is the same. `None` with no reference.
+    fn look(&mut self, reading: &Fingerprint) -> Option<Look> {
         let reference = self.reference.as_ref()?;
-        if let Some((last, found)) = &self.searched
-            && last.same_search(reading)
-        {
-            return Some(*found);
+        let known = self
+            .searched
+            .as_ref()
+            .filter(|(last, _)| last.same_search(reading))
+            .map(|&(_, found)| found);
+        let under_way = |search: &Unfinished| search.reading.same_search(reading);
+        let done = match known {
+            Some(true) => Search::Found,
+            Some(false) => Search::Absent,
+            None if self.unfinished.as_ref().is_some_and(under_way) => {
+                return Some(Look {
+                    now: None,
+                    stopped: None,
+                });
+            }
+            None => reading.search(reference, self.similarity_permille, 0),
+        };
+        if let Search::Unfinished(checked) = done {
+            return Some(Look {
+                now: None,
+                stopped: Some(checked),
+            });
         }
-        let found = reading.holds(reference, self.similarity_permille);
-        self.searched = Some((reading.clone(), found));
-        Some(found)
+        let found = done == Search::Found;
+        if known.is_none() {
+            self.searched = Some((reading.clone(), found));
+        }
+        Some(Look {
+            now: Some(found),
+            stopped: None,
+        })
+    }
+
+    /// Goes on with the unfinished search, one more cap's worth. When it
+    /// finishes, says what its reading held, as if judged when it was read:
+    /// the snapshot is reported if it was not showing before that reading,
+    /// and it changes what shows only where no later reading has said
+    /// otherwise.
+    fn go_on(&mut self, reading: &Fingerprint) -> Option<Event> {
+        let reference = self.reference.as_ref()?;
+        let mut search = self.unfinished.take()?;
+        let done = search
+            .reading
+            .search(reference, self.similarity_permille, search.checked);
+        if let Search::Unfinished(checked) = done {
+            search.checked = checked;
+            self.unfinished = Some(search);
+            return None;
+        }
+        let found = done == Search::Found;
+        if !search.overtaken {
+            self.showing = Some(found);
+        }
+        let event = (found && search.was == Some(false)).then_some(Event::Matched);
+        if search.reading.same_search(reading) {
+            self.searched = Some((search.reading, found));
+        }
+        event
+    }
+
+    /// Drops what the searches found, to search anew.
+    fn forget_searches(&mut self) {
+        self.searched = None;
+        self.unfinished = None;
     }
 
     /// Takes the area's similarity and snapshot number: a new number drops
@@ -1793,12 +1917,12 @@ impl SnapshotWatch {
             self.taken = tuning.snapshot;
             self.reference = None;
             self.showing = None;
-            self.searched = None;
+            self.forget_searches();
         }
         if self.similarity_permille != tuning.similarity_permille {
             self.similarity_permille = tuning.similarity_permille;
             self.showing = None;
-            self.searched = None;
+            self.forget_searches();
         }
         // Like a new similarity: the rule starts again without a report.
         if self.only_mark != tuning.ignore_background {
@@ -1807,7 +1931,7 @@ impl SnapshotWatch {
                 reference.only_mark = self.only_mark;
             }
             self.showing = None;
-            self.searched = None;
+            self.forget_searches();
         }
     }
 
@@ -1821,7 +1945,7 @@ impl SnapshotWatch {
         if self.reference.is_some() && reading.windowed {
             return None;
         }
-        let Some(now) = self.holds(reading) else {
+        let Some(look) = self.look(reading) else {
             // No reference yet: this reading is the snapshot. A reading with
             // one of UP-TAKE's own windows over the area is not taken, and
             // neither is one with no pixel left to compare: a tiny area whose
@@ -1837,13 +1961,47 @@ impl SnapshotWatch {
                 if taken.stands_out() {
                     self.reference = Some(taken);
                     self.showing = Some(true);
-                    self.searched = None;
+                    self.forget_searches();
                 }
             }
             return None;
         };
-        let was = self.showing.replace(now);
-        (was == Some(false) && now).then_some(Event::Matched)
+        // The snapshot is there now: an older search has nothing to add.
+        // Otherwise the older one goes on whatever this reading held, so
+        // neither a screen that keeps changing (review of `#220`, round 7,
+        // finding 2) nor one that is blank in between (round 8, finding 1)
+        // throws its progress away. One older search at a time: what shows
+        // only on readings met while it is under way can be missed (`detail`
+        // states this limit; round 9, finding 1).
+        // That costs a second search a reading, while one is unfinished.
+        let mut event = None;
+        if look.now == Some(true) {
+            self.unfinished = None;
+        } else {
+            event = self.go_on(reading);
+        }
+        if let Some(now) = look.now {
+            if now && self.showing == Some(false) {
+                event = Some(Event::Matched);
+            }
+            self.showing = Some(now);
+            if let Some(search) = &mut self.unfinished {
+                search.overtaken = true;
+            }
+        }
+        // A search that could not finish tells nothing yet: the judgement
+        // stays, and the search goes on once no older one is under way.
+        if let Some(checked) = look.stopped
+            && self.unfinished.is_none()
+        {
+            self.unfinished = Some(Unfinished {
+                reading: reading.clone(),
+                checked,
+                was: self.showing,
+                overtaken: false,
+            });
+        }
+        event
     }
 }
 
@@ -2104,7 +2262,7 @@ impl Detector {
                         && judged.ignore_background == snapshot.only_mark
                 })
                 .map(|judged| judged.showing);
-            snapshot.searched = None;
+            snapshot.forget_searches();
         }
     }
 
@@ -2155,8 +2313,12 @@ impl Detector {
             // the region looks like it is read as at a first reading, unless
             // one of UP-TAKE's own windows lies over it ([`SnapshotWatch::observe`]).
             if !reading.windowed
-                && let Some(found) = snapshot.holds(&reading)
+                && let Some(Look {
+                    now: Some(found), ..
+                }) = snapshot.look(&reading)
             {
+                // An older search was of the other route's pictures.
+                snapshot.unfinished = None;
                 snapshot.showing = Some(found);
             }
             return;
@@ -8936,6 +9098,148 @@ mod snapshot_target {
         }
     }
 
+    /// Review of `#220`, round 6, finding 1: a search stopped at its cap
+    /// leaves the judgement as it was, and the same picture read again is
+    /// searched on from where it stopped, so the mark is found on a screen
+    /// that does not change. Before, the stop was kept as *not found* and
+    /// the same picture never searched again.
+    #[test]
+    fn a_search_stopped_at_its_cap_goes_on_at_the_next_reading() {
+        let mut detector = detector_of_the_bar();
+        let page = painted((200, 150), [30, 40, 70], &[]);
+        assert_eq!(detector.observe(page), None);
+        let screen = slow_page_with_the_mark(0);
+        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(2_000)));
+        let mut readings = 1;
+        while detector.observe(screen.clone()).is_none() {
+            readings += 1;
+            assert!(readings < 500, "found on the still screen in the end");
+        }
+        super::detail::TEST_BUDGET.with(|budget| budget.set(None));
+        assert!(readings > 1, "the cap stopped the first search");
+    }
+
+    /// Review of `#220`, round 7, finding 2: something blinking elsewhere in
+    /// the area makes every reading another picture. The stopped search goes
+    /// on in the reading it began with, so the mark that stays is found;
+    /// begun again at every blink, it never was.
+    #[test]
+    fn a_stopped_search_finishes_while_the_screen_changes() {
+        let mut detector = detector_of_the_bar();
+        let page = painted((200, 150), [30, 40, 70], &[]);
+        assert_eq!(detector.observe(page), None);
+        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(2_000)));
+        let mut readings = 1_u32;
+        while detector
+            .observe(slow_page_with_the_mark((readings % 200) as u8))
+            .is_none()
+        {
+            readings += 1;
+            assert!(readings < 500, "found on the changing screen in the end");
+        }
+        super::detail::TEST_BUDGET.with(|budget| budget.set(None));
+        assert!(readings > 1, "the cap stopped the first search");
+    }
+
+    /// A fine pattern nearer the mark's colour than the mark beside it, which
+    /// is a shade off: every place in it has edges enough to be checked, so
+    /// with a small cap the search stops many times before the mark.
+    /// `blink` is the grey of one pixel far from both.
+    fn slow_page_with_the_mark(blink: u8) -> Fingerprint {
+        let mut marks: Vec<(u32, u32, [u8; 3])> = (10..50)
+            .flat_map(|x| (10..30).map(move |y| (x, y, [220, 30 + 15 * ((x + y) % 2) as u8, 30])))
+            .collect();
+        marks.extend((121..131).flat_map(|x| (87..91).map(move |y| (x, y, [220, 30, 50]))));
+        marks.push((199, 149, [blink; 3]));
+        painted((200, 150), [30, 40, 70], &marks)
+    }
+
+    /// A detector ignoring the background, its snapshot the red bar of
+    /// [`slow_page_with_the_mark`] on a light page.
+    fn detector_of_the_bar() -> Detector {
+        let bar: Vec<_> = (10..20)
+            .flat_map(|x| (13..17).map(move |y| (x, y, [220, 30, 30])))
+            .collect();
+        let mut detector = snapshot_detector(Tuning {
+            ignore_background: true,
+            ..Tuning::default()
+        });
+        let taken = painted((30, 30), [235, 235, 235], &bar);
+        assert_eq!(detector.observe(taken), None);
+        detector
+    }
+
+    /// Review of `#220`, round 8, finding 1: a blank screen between two that
+    /// show the mark finishes its own search at once, and must not throw the
+    /// unfinished one away.
+    #[test]
+    fn a_stopped_search_finishes_while_a_blank_screen_comes_between() {
+        let mut detector = detector_of_the_bar();
+        let blank = painted((200, 150), [30, 40, 70], &[]);
+        assert_eq!(detector.observe(blank.clone()), None);
+        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(2_000)));
+        let mut readings = 1;
+        loop {
+            let screen = if readings % 2 == 1 {
+                slow_page_with_the_mark(0)
+            } else {
+                blank.clone()
+            };
+            if detector.observe(screen).is_some() {
+                break;
+            }
+            readings += 1;
+            assert!(readings < 500, "found in the end");
+        }
+        super::detail::TEST_BUDGET.with(|budget| budget.set(None));
+        assert!(readings > 2, "the cap stopped the first search");
+    }
+
+    /// And what an unfinished search finds late is judged as of its own
+    /// reading: a mark that was showing before it is not reported again, and
+    /// the blank screen read since still says it is gone.
+    #[test]
+    fn a_stopped_search_reports_no_mark_that_was_already_showing() {
+        let mut detector = detector_of_the_bar();
+        let blank = painted((200, 150), [30, 40, 70], &[]);
+        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(2_000)));
+        assert_eq!(detector.observe(slow_page_with_the_mark(0)), None);
+        for _ in 0..200 {
+            assert_eq!(detector.observe(blank.clone()), None);
+        }
+        super::detail::TEST_BUDGET.with(|budget| budget.set(None));
+        assert_eq!(
+            detector.snapshot_showing().map(|judged| judged.showing),
+            Some(false)
+        );
+        assert_eq!(
+            detector.observe(slow_page_with_the_mark(0)),
+            Some(Event::Matched),
+            "it came back"
+        );
+    }
+
+    /// A blank screen in between says the mark went, and the older search,
+    /// finishing after it, does not take that back: the mark on the screens
+    /// after the blank one is reported as come back.
+    #[test]
+    fn a_stopped_search_does_not_undo_what_a_later_screen_said() {
+        let mut detector = detector_of_the_bar();
+        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(2_000)));
+        assert_eq!(detector.observe(slow_page_with_the_mark(0)), None);
+        let blank = painted((200, 150), [30, 40, 70], &[]);
+        assert_eq!(detector.observe(blank), None);
+        let mut readings = 1_u32;
+        while detector
+            .observe(slow_page_with_the_mark((readings % 200) as u8))
+            .is_none()
+        {
+            readings += 1;
+            assert!(readings < 500, "reported in the end");
+        }
+        super::detail::TEST_BUDGET.with(|budget| budget.set(None));
+    }
+
     /// Review of `#220`, round 1, finding 1: a snapshot given back to a
     /// restarted watcher is searched by *Ignore the background* as it is
     /// now, in both directions, whatever it was when the snapshot was taken.
@@ -9290,24 +9594,27 @@ mod snapshot_target {
     ///    the others 133 ms, 81 ms and 32 ms. The same test took 27 s in
     ///    debug, the slowest search 10 s. **Since `1.77` (2026-12-17) the
     ///    search is at full detail and in colour** ([`detail`]): measured on
-    ///    MAIN, each search 163 to 264 ms the first time (the snapshot's own
-    ///    transforms are made then) and 130 to 211 ms again; with *Ignore
-    ///    the background* on, 246 to 346 ms and 164 to 242 ms. About the
-    ///    same for every snapshot size, since the cost follows the area's;
-    ///    the test 3.4 s in all. The old search at full detail would have
-    ///    taken 2.2 s.
-    /// 2. **What the limit rests on:** 1 s a search is about three times the
-    ///    slowest measured (346 ms), room for a slower CI runner and no more,
+    ///    MAIN, each search 160 to 341 ms the first time (the snapshot's own
+    ///    transforms are made then) and 120 to 305 ms again. With *Ignore
+    ///    the background* on (2026-12-23, every search run until it
+    ///    answers), 250 to 287 ms the first time and 175 to 204 ms again;
+    ///    one go that stops at its cap, on a fine pattern all over the area,
+    ///    404 ms. While such a screen also changes, a reading costs two such
+    ///    goes. About the same for every snapshot size otherwise, since the
+    ///    cost follows the area's; the test 4.8 s in all. The old search at full detail would
+    ///    have taken 2.2 s.
+    /// 2. **What the limit rests on:** 1 s a search is over twice the
+    ///    slowest measured (404 ms), room for a slower CI runner and no more,
     ///    so a search that got several times slower fails here.
     /// 3. **Total:** CI's release job on every push to a pull request, about
-    ///    ten pushes a pull request: some 34 s a pull request.
+    ///    ten pushes a pull request: some 48 s a pull request.
     /// 4. **Debug and release:** not both. Debug ran the same cases with a
     ///    20 s limit, half of it already spent by the 10 s search: it cost
     ///    27 s of every CI run and would fail on a runner half as fast,
     ///    while showing nothing the release run does not. So it runs in
     ///    release only, where CI runs it too (`cargo test (release)`), which
     ///    also checks every answer found or not found.
-    /// 5. **Cheapest equivalent:** this one test, in release, on the four
+    /// 5. **Cheapest equivalent:** this one test, in release, on the five
     ///    cases that cost most; the small cases are the other tests here.
     /// 6. **Stop:** if a search passes 1 s twice in a row on CI with no change
     ///    to the search, the limit is not raised: the work stops and the
@@ -9319,6 +9626,8 @@ mod snapshot_target {
     )]
     #[allow(clippy::print_stderr)]
     fn snapshot_search_cost() {
+        use super::detail::Search;
+
         fn noise(seed: u32) -> impl FnMut() -> u8 {
             let mut state = seed;
             move || {
@@ -9364,7 +9673,9 @@ mod snapshot_target {
                 .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
             with_pixels(&bitmap)
         };
-        let timed = |what: &str, reference: &Fingerprint, reading: &Fingerprint| {
+        // `on` is what the search must answer with the switch on, once it has
+        // finished: a search that stops at its cap goes on, each go timed.
+        let timed = |what: &str, reference: &Fingerprint, reading: &Fingerprint, on: Search| {
             let reference = reference.as_reference();
             let start = std::time::Instant::now();
             let found = reading.holds(&reference, 950);
@@ -9378,25 +9689,35 @@ mod snapshot_target {
                 found, found_again,
                 "{what}: the second search answered otherwise"
             );
-            // With *Ignore the background* on (`1.77`): its own transforms,
-            // one more a search.
+            // With *Ignore the background* on (`1.77`): ranked by the mark's
+            // colours and checked by the rule.
             let mut ignoring = reference.clone();
             ignoring.only_mark = true;
+            let mut goes = Vec::new();
+            let mut from = 0;
+            let answer = loop {
+                let start = std::time::Instant::now();
+                let done = reading.search(&ignoring, 950, from);
+                goes.push(start.elapsed());
+                match done {
+                    Search::Unfinished(checked) => {
+                        assert!(checked > from, "{what}: each go gets further");
+                        from = checked;
+                    }
+                    done => break done,
+                }
+            };
+            assert_eq!(answer, on, "{what}: with the background ignored");
+            // Once more from the start, the transforms kept.
             let start = std::time::Instant::now();
-            let _ = reading.holds(&ignoring, 950);
-            let ignoring_first = start.elapsed();
-            let start = std::time::Instant::now();
-            let _ = reading.holds(&ignoring, 950);
-            let ignoring_again = start.elapsed();
+            let _ = reading.search(&ignoring, 950, 0);
+            goes.push(start.elapsed());
             eprintln!(
-                "snapshot search, {what}: {took:?} the first time, {again:?} again; background ignored {ignoring_first:?} and {ignoring_again:?}; for a {:?} reference in {:?} cells, found {found}",
+                "snapshot search, {what}: {took:?} the first time, {again:?} again; background ignored, each go until it finished and one more: {goes:?}; for a {:?} reference in {:?} cells, found {found}",
                 reference.grid(),
                 reading.grid()
             );
-            (
-                found,
-                took.max(again).max(ignoring_first).max(ignoring_again),
-            )
+            (found, goes.into_iter().fold(took.max(again), Ord::max))
         };
         let limit = std::time::Duration::from_secs(1);
         // Half the area's size, busy: another busy picture is nowhere.
@@ -9424,7 +9745,12 @@ mod snapshot_target {
                 .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
             with_pixels(&bitmap)
         };
-        let (found, took) = timed("busy, half the area", &half_busy, &other_busy);
+        let (found, took) = timed(
+            "busy, half the area",
+            &half_busy,
+            &other_busy,
+            Search::Absent,
+        );
         assert!(!found && took < limit);
         // A flat 960 by 540 snapshot with a 400 by 300 pixel mark, in an area
         // that is flat too but without the mark: nowhere, though most of the
@@ -9446,12 +9772,53 @@ mod snapshot_target {
             with_pixels(&bitmap)
         };
         let flat = area(200, None, false);
-        let (found, took) = timed("flat with a mark, half the area", &flat_marked, &flat);
+        let (found, took) = timed(
+            "flat with a mark, half the area",
+            &flat_marked,
+            &flat,
+            Search::Absent,
+        );
         assert!(!found && took < limit);
         // And where it is: found, wherever the mark sits.
         let there = area(200, Some((800, 400)), false);
-        let (found, took) = timed("flat with a mark, mark present", &flat_marked, &there);
+        let (found, took) = timed(
+            "flat with a mark, mark present",
+            &flat_marked,
+            &there,
+            Search::Found,
+        );
         assert!(found && took < limit);
+        // An area all of the mark's own colour: with *Ignore the background*
+        // every place matches the mark and must be given up by its edge.
+        let mark_coloured = area(30, None, false);
+        let (found, took) = timed(
+            "flat with a mark, area all the mark's colour",
+            &flat_marked,
+            &mark_coloured,
+            Search::Absent,
+        );
+        assert!(!found && took < limit);
+        // One go of a search that stops at its cap: a fine pattern all over
+        // the area, near the mark's colour and full of edges.
+        let pattern = {
+            let mut pixels = Vec::with_capacity(1920 * 1080 * 4);
+            for y in 0..1080_u32 {
+                for x in 0..1920_u32 {
+                    let value = 30 + 8 * ((x + y) % 2) as u8;
+                    pixels.extend_from_slice(&[value, value, value, 255]);
+                }
+            }
+            let bitmap = RgbaBitmap::from_pixels(Size::new(1920, 1080), pixels)
+                .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
+            with_pixels(&bitmap)
+        };
+        let mut ignoring = flat_marked.as_reference();
+        ignoring.only_mark = true;
+        let start = std::time::Instant::now();
+        let done = pattern.search(&ignoring, 950, 0);
+        let took = start.elapsed();
+        eprintln!("snapshot search, a fine pattern, one go to the cap: {took:?}, {done:?}");
+        assert!(matches!(done, Search::Unfinished(_)) && took < limit);
         // A small busy snapshot (a 160 by 120 pixel icon) in a busy area.
         let small = {
             let mut next = noise(5);
@@ -9464,7 +9831,7 @@ mod snapshot_target {
                 .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
             with_pixels(&bitmap)
         };
-        let (found, took) = timed("busy icon, 160x120 px", &small, &busy);
+        let (found, took) = timed("busy icon, 160x120 px", &small, &busy, Search::Absent);
         assert!(!found && took < limit);
     }
 

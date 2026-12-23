@@ -250,6 +250,11 @@
       "de": "Wie gleich",
       "de_from": "b90903e9"
     },
+    "panel.watch.similarity.without_background": {
+      "en": "{n}% without the background",
+      "de": "{n} % ohne Hintergrund",
+      "de_from": "7fbf6e2f"
+    },
     "panel.watch.snapshot.take": {
       "en": "Take a new snapshot",
       "de": "Neuen Schnappschuss nehmen",
