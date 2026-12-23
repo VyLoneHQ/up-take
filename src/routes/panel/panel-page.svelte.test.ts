@@ -173,7 +173,7 @@ test("a watch area's notifications are one switch, and the event behaviour has n
   switchNamed('Notifications').click();
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { change: { notifications: false } },
+    { id: 1, change: { notifications: false } },
   ]);
   await settle();
   expect(switchNamed('Notifications').getAttribute('aria-checked')).toBe(
@@ -190,21 +190,21 @@ test("a watch area's notifications are one switch, and the event behaviour has n
 
 // Roadmap 1.65, his choices of 2026-11-07: which events become a card (once,
 // every time), a quiet time for "once", a minimum gap, and a sampling slider.
-test("a watch area's tuning is sent whole with the one value changed", async () => {
+test("of a watch area's tuning only the changed value is sent", async () => {
   render(Page);
   await settle();
   expect(document.body.textContent).not.toContain('Quiet time before the next');
   button('Once').click();
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { change: { notify: 'once' } },
+    { id: 1, change: { notify: 'once' } },
   ]);
   await settle();
   expect(document.body.textContent).toContain('Quiet time before the next');
   button('1 s').click();
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { change: { gap_ms: 1_000 } },
+    { id: 1, change: { gap_ms: 1_000 } },
   ]);
   const sliders = document.querySelectorAll<HTMLInputElement>(
     'input[type="range"]',
@@ -216,6 +216,7 @@ test("a watch area's tuning is sent whole with the one value changed", async () 
   expect(lastSet()).toEqual([
     'panel_set_tuning',
     {
+      id: 1,
       change: { sample_ms: 5_000 },
     },
   ]);
@@ -235,7 +236,7 @@ test("a watch area's tolerance runs from any change to the whole area (1.61)", a
   share.dispatchEvent(new Event('input', { bubbles: true }));
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { change: { share_permille: 1_000 } },
+    { id: 1, change: { share_permille: 1_000 } },
   ]);
   await settle();
   expect(document.body.textContent).toContain('100% of the area');
@@ -284,7 +285,7 @@ test('every slider moves 1% a step, and 10% with Ctrl held', async () => {
   share.dispatchEvent(new Event('input', { bubbles: true }));
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { change: { share_permille: 370 } },
+    { id: 1, change: { share_permille: 370 } },
   ]);
   await settle();
   expect(document.body.textContent).toContain('37% of the area');
@@ -360,7 +361,7 @@ test('the bar mode shows its direction and its percentages', async () => {
   button('Right').click();
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { change: { direction: 'right_to_left' } },
+    { id: 1, change: { direction: 'right_to_left' } },
   ]);
   const marks = () => [
     ...document.querySelectorAll<HTMLInputElement>('input[type="range"]'),
@@ -375,6 +376,7 @@ test('the bar mode shows its direction and its percentages', async () => {
   expect(lastSet()).toEqual([
     'panel_set_tuning',
     {
+      id: 1,
       change: {
         marks: [20, 0, 0, 0],
       },
@@ -414,6 +416,7 @@ test('the colour mode shows its colour, its closeness and its share', async () =
   expect(lastSet()).toEqual([
     'panel_set_tuning',
     {
+      id: 1,
       change: {
         colour: [255, 128, 0],
         colour_from_area: false,
@@ -438,6 +441,7 @@ test('the colour mode shows its colour, its closeness and its share', async () =
   expect(lastSet()).toEqual([
     'panel_set_tuning',
     {
+      id: 1,
       change: {
         closeness_permille: 250,
       },
@@ -462,7 +466,10 @@ test('the snapshot mode shows its similarity and takes a new snapshot', async ()
   expect(document.body.textContent).toContain('95% of the area');
   expect(document.body.textContent).not.toContain('How much must change');
   button('Take a new snapshot').click();
-  expect(lastSet()).toEqual(['panel_set_tuning', { change: { snapshot: 1 } }]);
+  expect(lastSet()).toEqual([
+    'panel_set_tuning',
+    { id: 1, change: { snapshot: 1 } },
+  ]);
   const similarity = document.querySelector<HTMLInputElement>(
     'input[type="range"]',
   );
@@ -471,7 +478,7 @@ test('the snapshot mode shows its similarity and takes a new snapshot', async ()
   similarity.dispatchEvent(new Event('input', { bubbles: true }));
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { change: { similarity_permille: 800 } },
+    { id: 1, change: { similarity_permille: 800 } },
   ]);
 });
 
@@ -501,7 +508,7 @@ test('the bar mode offers Auto first and sends it', async () => {
   radios[0]?.click();
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { change: { direction: 'auto' } },
+    { id: 1, change: { direction: 'auto' } },
   ]);
 });
 

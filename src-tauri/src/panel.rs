@@ -706,21 +706,34 @@ pub fn panel_set_watch(app: AppHandle, watch: Watch) -> Result<(), String> {
 /// What the page changed of a [`Tuning`], by its fields' wire names.
 type TuningChange = serde_json::Map<String, serde_json::Value>;
 
-/// IPC surface: changes how the open watch area reads and reports (roadmap
-/// `1.65`). Only the fields in `change`: the page's view can be older than
-/// another change, and sent whole it undid it, the notifications switch above
-/// all (review of `#224`, round 9). Each value is kept in its range by the
-/// store, whatever the page sent.
+/// IPC surface: changes how watch area `id` reads and reports (roadmap
+/// `1.65`). By the area's own id, as its name is ([`panel_set_name`]): the
+/// page can still show the last area when another one's panel has just opened,
+/// and a click there must not switch off the other's notifications (review of
+/// `#224`, round 10). Only the fields in `change`: the page's view can be
+/// older than another change, and sent whole it undid it (round 9). Each
+/// value is kept in its range by the store, whatever the page sent.
 #[tauri::command]
-pub fn panel_set_tuning(app: AppHandle, change: TuningChange) -> Result<(), String> {
+pub fn panel_set_tuning(app: AppHandle, id: u64, change: TuningChange) -> Result<(), String> {
+    let area = {
+        let store = app.state::<Mutex<AreaStore>>();
+        let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+        store
+            .iter()
+            .find(|area| area.id.get() == id)
+            .map(|area| area.id)
+    };
+    let Some(area) = area else {
+        return Ok(());
+    };
     let mut refused = None;
-    let done = with_open_area(|id| {
-        crate::overlay::update_area_tuning(&app, id, |tuning| match changed_by(*tuning, &change) {
+    let done = crate::overlay::update_area_tuning(&app, area, |tuning| {
+        match changed_by(*tuning, &change) {
             Ok(new) => *tuning = new,
             Err(error) => refused = Some(error),
-        })
+        }
     });
-    if done == Some(true) {
+    if done {
         changed(&app)?;
     }
     refused.map_or(Ok(()), Err)

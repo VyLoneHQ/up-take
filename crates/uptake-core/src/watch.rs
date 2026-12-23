@@ -1404,7 +1404,7 @@ pub enum Direction {
 
 /// How many percentages an area may notify at on the way to a full bar
 /// ([`Tuning::marks`]). Four covers his examples (*"at 20% or 50%"*) with
-/// room to spare, and keeps [`Tuning`] a plain value the page sends whole.
+/// room to spare, and keeps [`Tuning`] a plain value.
 pub const MARKS: usize = 4;
 
 /// The highest percentage a mark may name: 100 is the full bar itself, which
