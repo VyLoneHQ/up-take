@@ -105,6 +105,9 @@ thread_local! {
     /// test can stop one at its cap without twenty million reads.
     pub(super) static TEST_BUDGET: std::cell::Cell<Option<u64>> =
         const { std::cell::Cell::new(None) };
+    /// How often this thread ranked a reading's positions
+    /// ([`Detail::scores`]), most of what a search costs.
+    static TEST_RANKINGS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// A snapshot's pixels at full size, and which of them make up its mark.
@@ -650,8 +653,13 @@ impl Detail {
         // The positions are the mark's own ([`Self::mark_box`]); the
         // snapshot's top left lies up and left of it.
         let (left, top, _, _) = self.mark_box;
-        let mut near = self.scores(picture, true, needed_permille);
         let contrast = Contrast::of(picture);
+        // A flat reading holds no mark, and is not ranked to learn it (review
+        // of `#220`, round 12, finding 2).
+        if needed_permille > 0 && contrast.within((0, 0), (contrast.width, contrast.height)) == 0 {
+            return Search::Absent;
+        }
+        let mut near = self.scores(picture, true, needed_permille);
         near.retain(|&(_, x, y)| self.may_stand_out(&contrast, x, y, needed_permille));
         let mut reads = 0_u64;
         let mut checked = 0_usize;
@@ -733,6 +741,8 @@ impl Detail {
         only_mark: bool,
         needed_permille: u16,
     ) -> Vec<(f32, u32, u32)> {
+        #[cfg(test)]
+        TEST_RANKINGS.with(|count| count.set(count.get() + 1));
         let (pw, ph) = picture.size();
         let (w, h) = (pw as usize, ph as usize);
         let spectra = self.spectra_for(w, h, only_mark);
@@ -1600,12 +1610,24 @@ mod tests {
         // may read next to nothing answers at once.
         let snapshot = snapshot_of_a_bar();
         let flat = Plain::filled(300, 200, [220, 30, 30]);
+        let ranked = || super::TEST_RANKINGS.with(std::cell::Cell::get);
+        let before = ranked();
         for similarity in [950, 10] {
             assert_eq!(
                 snapshot.search_capped(&flat, (5, 5), similarity, true, 0, 1),
                 super::Search::Absent
             );
         }
+        // Nor is it ranked, which is what a search costs most (round 12).
+        assert_eq!(ranked(), before);
+        // One mark-coloured shape on it, and it is.
+        let mut shaped = flat;
+        shaped.set(100, 100, PAGE);
+        assert_eq!(
+            snapshot.search_capped(&shaped, (5, 5), 950, true, 0, 1),
+            super::Search::Absent
+        );
+        assert_eq!(ranked(), before + 1);
     }
 
     #[test]

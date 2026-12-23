@@ -42,7 +42,7 @@ Until then it is written by hand.
   over a progress bar, when the bar is full, and at any percentages you set on the way; set to
   look for a colour, when that colour appears; or, set to a snapshot of what it shows, when that
   snapshot appears anywhere inside it, or, with *Ignore the background* on (off by default), when
-  what stands out in the snapshot does, on any background. A watch
+  what stands out in the snapshot does, on any background it still stands out from. A watch
   area starts watching the moment it is made, and `P` or *Pause* in its settings pauses and resumes it. The
   installer carries the OCR runtime and the models; they are not in this repository, and three
   checksummed scripts fetch them before a build can bundle them. (This said "two" scripts until
