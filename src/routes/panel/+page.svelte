@@ -319,7 +319,13 @@ $effect(() => {
   if (wanted === null) return;
   void invoke<ArrayBuffer>('panel_snapshot', { snapshot: wanted })
     .then((bytes) => {
-      if (mine !== snapshotAsks || bytes.byteLength === 0) return;
+      if (mine !== snapshotAsks) return;
+      if (bytes.byteLength === 0) {
+        // Rust had another area open when it was asked: asked again at the
+        // next refresh (review of #221, round 4).
+        snapshotShown = null;
+        return;
+      }
       snapshotUrl = URL.createObjectURL(
         new Blob([bytes], { type: 'image/png' }),
       );

@@ -2341,10 +2341,13 @@ impl Detector {
             // The reference is kept: the route reads the same cells. Whether
             // the region looks like it is read as at a first reading, unless
             // one of UP-TAKE's own windows lies over it ([`SnapshotWatch::observe`]).
+            // An older search was of the other route's pictures, whatever
+            // this reading shows (review of `#220`, round 14).
+            snapshot.unfinished = None;
             if !reading.windowed
                 && let Some(look) = snapshot.look(&reading)
             {
-                // An older search was of the other route's pictures. One of
+                // One of
                 // this reading that stopped at its cap goes on. Until it, or
                 // a later reading that is answered sooner, says whether the
                 // snapshot is there, that is not known by this route, and the
@@ -9379,6 +9382,26 @@ mod snapshot_target {
         assert_eq!(detector.observe(alone), Some(Event::Matched));
     }
 
+    /// Round 14, finding 1: nor does a search of the last route's picture go
+    /// on once the route changed, also when the new route's first reading is
+    /// covered by one of UP-TAKE's own windows.
+    #[test]
+    fn a_search_of_the_last_route_ends_with_it() {
+        let mut detector = detector_of_the_bar();
+        let blank = painted((200, 150), [30, 40, 70], &[]);
+        assert_eq!(detector.observe(blank.clone()), None);
+        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(2_000)));
+        assert_eq!(detector.observe(slow_page_with_the_mark(0)), None);
+        super::detail::TEST_BUDGET.with(|budget| budget.set(None));
+        let covered = blank.clone().under_own_window(true);
+        detector.rebase_at(covered, std::time::Duration::ZERO);
+        assert_eq!(detector.observe(blank), None, "the last route's picture");
+        assert_eq!(
+            detector.snapshot_showing().map(|judged| judged.showing),
+            Some(false)
+        );
+    }
+
     /// Review of `#220`, round 1, finding 1: a snapshot given back to a
     /// restarted watcher is searched by *Ignore the background* as it is
     /// now, in both directions, whatever it was when the snapshot was taken.
@@ -9964,12 +9987,17 @@ mod snapshot_target {
         assert!(matches!(done, Search::Unfinished(_)) && took < limit);
         // And a late one, which ranks the area again and sorts its way past
         // what the ones before it checked (review of `#220`, round 13).
-        for checked in [1_000_000, 1_900_000] {
+        // The mark fits at 1_187_901 places.
+        for checked in [600_000, 1_180_000] {
             let start = std::time::Instant::now();
             let done = pattern.search(&ignoring, 950, checked);
             let took = start.elapsed();
             eprintln!("snapshot search, the same, going on after {checked}: {took:?}, {done:?}");
-            assert!(done != Search::Found && took < limit);
+            assert!(
+                matches!(done, Search::Unfinished(now) if now > checked),
+                "{done:?}"
+            );
+            assert!(took < limit);
         }
         // A small busy snapshot (a 160 by 120 pixel icon) in a busy area.
         let small = {

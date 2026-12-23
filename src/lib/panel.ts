@@ -160,7 +160,8 @@ export const MARK_RANGE: SliderRange = { min: 0, max: 99, step: 1 };
 export const CLOSENESS_RANGE: SliderRange = { min: 10, max: 1_000, step: 10 };
 
 /** The similarity slider, for "snapshot" (roadmap 1.61), in thousandths of
- * the area: 1 % on the left to all of it on the right, 1 % a step (Rust's
+ * the snapshot, or of its mark alone with *Ignore the background* on: 1 % on
+ * the left to all of it on the right, 1 % a step (Rust's
  * `SIMILARITY_PERMILLE`). */
 export const SIMILARITY_RANGE: SliderRange = {
   min: 10,

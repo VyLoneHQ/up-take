@@ -509,6 +509,7 @@ test('a snapshot area shows its own stored snapshot', async () => {
   };
   // The bytes of snapshot n are n long, and arrive when they are let go.
   const asked: number[] = [];
+  let empty = false;
   const arrive = new Map<number, (() => void)[]>();
   const others = vi.mocked(invoke).getMockImplementation();
   vi.mocked(invoke).mockImplementation((command, args) => {
@@ -518,7 +519,7 @@ test('a snapshot area shows its own stored snapshot', async () => {
     const { snapshot } = args as { snapshot: number };
     asked.push(snapshot);
     return new Promise((resolve) => {
-      const answer = () => resolve(new Uint8Array(snapshot).buffer);
+      const answer = () => resolve(new Uint8Array(empty ? 0 : snapshot).buffer);
       arrive.set(snapshot, [...(arrive.get(snapshot) ?? []), answer]);
     });
   });
@@ -575,6 +576,17 @@ test('a snapshot area shows its own stored snapshot', async () => {
     expect(shown()).toBe('blob:14');
     await show(null);
     expect(live.size).toBe(0);
+    // Answered with nothing, asked when another area was open: asked again
+    // at the next refresh of the same capture (round 4).
+    empty = true;
+    await show(area(4, 17));
+    await land(17);
+    expect(shown()).toBeNull();
+    empty = false;
+    await show(area(4, 17));
+    await land(17);
+    expect(shown()).toBe('blob:17');
+    await show(null);
     // Away and back while its picture is still on its way: asked for twice,
     // kept once, and let go of with the panel (round 2).
     await show(area(4, 15));
