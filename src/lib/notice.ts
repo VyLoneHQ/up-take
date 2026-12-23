@@ -52,6 +52,9 @@ export interface NoticePayload {
   size_percent: number;
   /** How long the card stays after its last event, in ms, by the setting. */
   linger_ms: number;
+  /** Not a card: every card whose kind starts with `kind` goes, its area's
+   * notifications having been switched off (roadmap 1.81). */
+  withdraws: boolean;
 }
 
 /** A card's line, in its three parts, for the page to set in type. */
@@ -195,6 +198,7 @@ export function isNotice(value: unknown): value is NoticePayload {
     typeof card.theme === 'string' &&
     typeof card.size_percent === 'number' &&
     typeof card.linger_ms === 'number' &&
+    typeof card.withdraws === 'boolean' &&
     Number.isFinite(card.linger_ms) &&
     card.linger_ms > 0
   );
@@ -212,6 +216,8 @@ export function receive(
   id: number,
   held = false,
 ): Card[] {
+  if (payload.withdraws)
+    return stack.filter((card) => !card.kind.startsWith(payload.kind));
   const existing = stack.findIndex((card) => card.kind === payload.kind);
   if (existing !== -1) {
     return stack.map((card, index) =>

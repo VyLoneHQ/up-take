@@ -63,7 +63,15 @@ let nextId = 1;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let list: HTMLDivElement | undefined = $state();
 
-async function take(): Promise<void> {
+// One take at a time, so cards and withdrawals are met in the order Rust
+// queued them (roadmap 1.81).
+let taking: Promise<void> = Promise.resolve();
+function take(): Promise<void> {
+  taking = taking.then(takeOnce);
+  return taking;
+}
+
+async function takeOnce(): Promise<void> {
   let cards: unknown;
   try {
     cards = await invoke('notice_take');

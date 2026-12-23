@@ -92,6 +92,11 @@ pub struct NoticePayload {
     pub size_percent: u8,
     /// How long the card stays after its last event, in ms, by the setting.
     pub linger_ms: u32,
+    /// Not a card: every card of the area goes, its notifications having been
+    /// switched off ([`withdraw`], roadmap `1.81`). `kind` is then the start
+    /// every kind of that area has. In the queue with the cards, so the page
+    /// meets it in the order things happened.
+    pub withdraws: bool,
 }
 
 /// What an area raises: everything a card needs, from whichever area type.
@@ -251,6 +256,7 @@ pub fn payload_of(raised: Raised) -> NoticePayload {
         theme: settings.notice_theme.name(),
         size_percent: settings.notice_size_percent,
         linger_ms: u32::from(settings.notice_seconds) * 1000,
+        withdraws: false,
     }
 }
 
@@ -397,6 +403,47 @@ pub fn show(app: &AppHandle, raised: Raised) {
     enqueue(&label, payload_of(raised));
     // The watcher calls from its own thread.
     wake_on_main(app, label, monitor);
+}
+
+/// Takes area `area`'s cards out of `queue`; when a page may be showing some
+/// (`on_page`), queues the word that they go.
+fn withdraw_from(queue: &mut Vec<NoticePayload>, area: u64, on_page: bool) {
+    let kinds = kind_of(area, "");
+    queue.retain(|card| !card.kind.starts_with(&kinds));
+    if on_page {
+        queue.push(NoticePayload {
+            kind: kinds,
+            name: None,
+            area_type: String::new(),
+            event: String::new(),
+            tone: "accent",
+            theme: "system",
+            size_percent: 100,
+            linger_ms: 1,
+            withdraws: true,
+        });
+    }
+}
+
+/// Takes every card of area `area` away, waiting or on screen: its
+/// notifications were switched off, and off is none at all (the founder,
+/// 2026-12-23, roadmap `1.81`).
+pub fn withdraw(app: &AppHandle, area: u64) {
+    for monitor in crate::overlay::monitors_cached() {
+        let label = label_for(monitor.bounds);
+        let on_page = app.get_webview_window(&label).is_some();
+        {
+            let mut queues = QUEUES.lock().unwrap_or_else(PoisonError::into_inner);
+            let queue = queues
+                .get_or_insert_with(HashMap::new)
+                .entry(label.clone())
+                .or_default();
+            withdraw_from(queue, area, on_page);
+        }
+        if on_page {
+            wake_on_main(app, label, monitor);
+        }
+    }
 }
 
 /// Makes `label`'s window if it is not there yet (hidden: its page shows it
@@ -956,6 +1003,30 @@ mod tests {
         assert!(code.contains("None if !has_queued(label) => return Ok(())"));
     }
 
+    /// Roadmap `1.81`: an area whose notifications are switched off leaves no
+    /// card waiting, another area's stays (area 17 is not area 7), and a page
+    /// that may show some is told after them.
+    #[test]
+    fn withdrawing_an_area_takes_only_its_cards() {
+        let card = |area: u64| {
+            let mut raised = sample_raised(Rect::new(0, 0, 1, 1));
+            raised.area = area;
+            raised.moment = "changed".to_string();
+            payload_of(raised)
+        };
+        let mut queue = vec![card(7), card(17), card(7)];
+        super::withdraw_from(&mut queue, 7, false);
+        assert_eq!(queue, vec![card(17)]);
+        super::withdraw_from(&mut queue, 7, true);
+        assert_eq!(
+            queue
+                .iter()
+                .map(|card| (card.kind.as_str(), card.withdraws))
+                .collect::<Vec<_>>(),
+            vec![("17:changed", false), ("7:", true)]
+        );
+    }
+
     /// A sample still queued for a monitor it has left (its window not yet
     /// made) is removed, so it can never show there (review of `#198`, round 8).
     #[test]
@@ -986,6 +1057,7 @@ mod tests {
                 theme: "system",
                 size_percent: 100,
                 linger_ms: 6000,
+                withdraws: false,
             },
             &[
                 "kind",
@@ -996,6 +1068,7 @@ mod tests {
                 "theme",
                 "size_percent",
                 "linger_ms",
+                "withdraws",
             ],
         );
         assert_payload_coverage(
@@ -1245,6 +1318,7 @@ mod tests {
                     theme: "system",
                     size_percent: 100,
                     linger_ms: 6000,
+                    withdraws: false,
                 },
             );
         }

@@ -1705,6 +1705,11 @@ pub(crate) fn set_area_tuning(
         let store = app.state::<Mutex<AreaStore>>();
         lock(&store).set_tuning(id, tuning)
     };
+    if changed && !tuning.notifications {
+        // After the store has the choice: a card is queued under the store's
+        // lock (`watch::with_card`), so none can follow this.
+        crate::notice::withdraw(app, id.get());
+    }
     if changed {
         crate::watch::wake(app);
     }

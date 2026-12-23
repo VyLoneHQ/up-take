@@ -31,6 +31,7 @@ const card = (kind: string): NoticePayload => ({
   theme: 'system',
   size_percent: 100,
   linger_ms: LINGER_MS,
+  withdraws: false,
 });
 const kinds = (stack: readonly Card[]) => stack.map((c) => c.kind);
 
@@ -183,6 +184,20 @@ describe('the card settings (roadmap 1.72)', () => {
     expect(isNotice({ ...card('a'), linger_ms: 0 })).toBe(false);
     expect(isNotice({ ...card('a'), linger_ms: undefined })).toBe(false);
     expect(isNotice({ ...card('a'), theme: undefined })).toBe(false);
+  });
+});
+
+// Roadmap 1.81: an area's notifications switched off take its cards away.
+describe('an area that withdraws its cards', () => {
+  it('leaves the other areas their cards, held or not', () => {
+    let stack = receive([], card('7:changed'), 0, 1);
+    stack = receive(stack, card('17:changed'), 0, 2);
+    stack = receive(stack, card('7:snapshot-taken'), 0, 3);
+    const off = { ...card('7:'), withdraws: true };
+    expect(kinds(receive(stack, off, 1, 4))).toEqual(['17:changed']);
+    expect(kinds(receive(hold(stack, 1), off, 1, 4, true))).toEqual([
+      '17:changed',
+    ]);
   });
 });
 

@@ -931,8 +931,7 @@ trait Host {
     fn notify(&mut self, event: Event, id: AreaId, bounds: Rect);
     /// The snapshot the user asked area `id` for was taken: the area's
     /// flash and a card say so ([`snapshot_taken`]).
-    /// `card` is the area's notifications switch: off, only the flash shows.
-    fn snapshot_taken(&mut self, id: AreaId, bounds: Rect, card: bool);
+    fn snapshot_taken(&mut self, id: AreaId, bounds: Rect);
 }
 
 /// How an area was read from a held session, for [`Troubles`].
@@ -1083,8 +1082,8 @@ impl Host for AppHost<'_> {
     fn notify(&mut self, event: Event, id: AreaId, bounds: Rect) {
         notify(self.app, event, id, bounds);
     }
-    fn snapshot_taken(&mut self, id: AreaId, bounds: Rect, card: bool) {
-        snapshot_taken(self.app, id, bounds, card);
+    fn snapshot_taken(&mut self, id: AreaId, bounds: Rect) {
+        snapshot_taken(self.app, id, bounds);
     }
 }
 
@@ -1589,7 +1588,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                     // asked for, and is not shown. `|` and not `||`: the
                     // request is used up either way.
                     if replaced.is_some() | asked.remove(&target.id) {
-                        host.snapshot_taken(target.id, target.bounds, target.tuning.notifications);
+                        host.snapshot_taken(target.id, target.bounds);
                     }
                 }
             }
@@ -1655,52 +1654,72 @@ fn gate<Id: PartialEq + Copy>(
 /// accepted every toast and showed none.
 fn notify(app: &AppHandle, event: Event, id: AreaId, bounds: Rect) {
     let (moment, label) = card_moment(event);
-    let name = {
-        let store = app.state::<Mutex<AreaStore>>();
-        let store = store.lock().unwrap_or_else(PoisonError::into_inner);
-        store.name(id).map(str::to_string)
-    };
-    crate::notice::show(
-        app,
-        crate::notice::Raised {
-            area: id.get(),
-            bounds,
-            name,
-            area_type: text(Text::NoticeTypeWatch),
-            tone: "watch",
-            moment,
-            event: label,
-        },
-    );
+    with_card(app.state::<Mutex<AreaStore>>().inner(), id, |name| {
+        crate::notice::show(app, raised(id, bounds, name, moment, label));
+    });
+}
+
+/// Runs `card` with area `id`'s name if the area shows notification cards at
+/// this moment (roadmap `1.81`): not once its switch is off, whatever it was
+/// when this pass began, and not once the area is gone. `card` runs under the
+/// store's lock, so a card is queued either before the switch goes off, and
+/// then taken back with the area's others (`notice::withdraw`), or not at all
+/// (review of `#224`, round 1).
+fn with_card(store: &Mutex<AreaStore>, id: AreaId, card: impl FnOnce(Option<String>)) {
+    let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+    if store.get(id).is_some_and(|area| area.tuning.notifications) {
+        card(store.name(id).map(str::to_string));
+    }
+}
+
+/// What area `id` raises for its card.
+fn raised(
+    id: AreaId,
+    bounds: Rect,
+    name: Option<String>,
+    moment: String,
+    event: String,
+) -> crate::notice::Raised {
+    crate::notice::Raised {
+        area: id.get(),
+        bounds,
+        name,
+        area_type: text(Text::NoticeTypeWatch),
+        tone: "watch",
+        moment,
+        event,
+    }
 }
 
 /// Shows that area `id` took the snapshot its user asked for: the flash a
 /// Copy or a Save plays, and a card `<name> // Watch area · snapshot taken`
-/// (the founder, 2026-12-16, roadmap `1.80`). With the area's notifications
-/// off, `card` is `false` and only the flash plays: off means no card at all
-/// (his decisions of 2026-12-23, roadmap `1.81`).
-fn snapshot_taken(app: &AppHandle, id: AreaId, bounds: Rect, card: bool) {
-    crate::overlay::emit_flash(app, id);
-    if !card {
-        return;
-    }
-    let name = {
-        let store = app.state::<Mutex<AreaStore>>();
-        let store = store.lock().unwrap_or_else(PoisonError::into_inner);
-        store.name(id).map(str::to_string)
-    };
-    crate::notice::show(
-        app,
-        crate::notice::Raised {
-            area: id.get(),
-            bounds,
-            name,
-            area_type: text(Text::NoticeTypeWatch),
-            tone: "watch",
-            moment: "snapshot-taken".into(),
-            event: text(Text::NoticeSnapshotTaken).into(),
+/// (the founder, 2026-12-16, roadmap `1.80`).
+fn snapshot_taken(app: &AppHandle, id: AreaId, bounds: Rect) {
+    show_taken(
+        app.state::<Mutex<AreaStore>>().inner(),
+        id,
+        || crate::overlay::emit_flash(app, id),
+        |name| {
+            let event = text(Text::NoticeSnapshotTaken).into();
+            crate::notice::show(
+                app,
+                raised(id, bounds, name, "snapshot-taken".into(), event),
+            );
         },
     );
+}
+
+/// [`snapshot_taken`]'s rule: the flash always, the card only while the
+/// area's notifications are on, since off means no card at all (the founder's
+/// decisions of 2026-12-23, roadmap `1.81`).
+fn show_taken(
+    store: &Mutex<AreaStore>,
+    id: AreaId,
+    flash: impl FnOnce(),
+    card: impl FnOnce(Option<String>),
+) {
+    flash();
+    with_card(store, id, card);
 }
 
 /// The card's moment for `event` and the words it says. Each percentage of
@@ -1764,7 +1783,6 @@ mod tests {
             notified: Vec<Event>,
             /// The areas whose asked-for snapshot was shown as taken.
             taken: Vec<AreaId>,
-            taken_with_card: Vec<bool>,
             /// What the loop last asked to hold sessions for.
             held: Vec<Rect>,
             /// How many times it let them go.
@@ -1815,7 +1833,6 @@ mod tests {
                     captured: Vec::new(),
                     notified: Vec::new(),
                     taken: Vec::new(),
-                    taken_with_card: Vec::new(),
                     held: Vec::new(),
                     released: 0,
                     card: None,
@@ -2002,9 +2019,8 @@ mod tests {
             fn notify(&mut self, event: Event, _id: AreaId, _bounds: Rect) {
                 self.notified.push(event);
             }
-            fn snapshot_taken(&mut self, id: AreaId, _bounds: Rect, card: bool) {
+            fn snapshot_taken(&mut self, id: AreaId, _bounds: Rect) {
                 self.taken.push(id);
-                self.taken_with_card.push(card);
             }
         }
 
@@ -2332,25 +2348,45 @@ mod tests {
             assert_eq!(fake.taken, vec![id]);
         }
 
-        /// Roadmap `1.81`: with the area's notifications off, a snapshot asked
-        /// for is still shown as taken, without its card.
+        /// Roadmap `1.81`: a taken snapshot always flashes its area, and shows
+        /// its card only while the area's notifications are on, by the switch
+        /// as it stands then. The same for a card of an event, and an area
+        /// that is gone shows none.
         #[test]
-        fn a_snapshot_taken_with_notifications_off_asks_for_no_card() {
-            let bounds = Rect::new(100, 100, 300, 200);
-            let mut list = targets_for(&[bounds], Watch::Snapshot);
-            list[0].tuning.snapshot = 1;
-            let mut fake = Fake::new(list);
-            fake.patch = Some((Rect::new(150, 130, 90, 60), 40));
-            let mut memory = Memory::default();
-            run(&mut fake, &mut memory, 4);
-            fake.targets[0].tuning.snapshot = 2;
-            fake.targets[0].tuning.notifications = false;
-            run(&mut fake, &mut memory, 4);
-            assert_eq!(fake.taken_with_card, vec![false]);
-            fake.targets[0].tuning.snapshot = 3;
-            fake.targets[0].tuning.notifications = true;
-            run(&mut fake, &mut memory, 4);
-            assert_eq!(fake.taken_with_card, vec![false, true]);
+        fn a_card_goes_by_the_areas_switch_and_the_flash_does_not() {
+            use crate::watch::{Mutex, PoisonError, Tuning, show_taken, with_card};
+            let bounds = Rect::new(0, 0, 100, 100);
+            let mut store = AreaStore::new();
+            let (Some(id), Some(gone)) = (
+                store.create(AreaType::Watch, bounds),
+                store.create(AreaType::Watch, bounds),
+            ) else {
+                panic!("two areas")
+            };
+            assert!(store.remove(gone).is_some());
+            let store = Mutex::new(store);
+            let shown = |id| {
+                let (mut flashes, mut cards, mut events) = (0, 0, 0);
+                show_taken(&store, id, || flashes += 1, |_| cards += 1);
+                with_card(&store, id, |_| events += 1);
+                (flashes, cards, events)
+            };
+            let switch = |on| {
+                let tuning = Tuning {
+                    notifications: on,
+                    ..Tuning::default()
+                };
+                store
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .set_tuning(id, tuning)
+            };
+            assert_eq!(shown(id), (1, 1, 1));
+            assert!(switch(false));
+            assert_eq!(shown(id), (1, 0, 0));
+            assert!(switch(true));
+            assert_eq!(shown(id), (1, 1, 1));
+            assert_eq!(shown(gone), (1, 0, 0));
         }
 
         /// Roadmap `1.80`: choosing *Notify when it looks like a snapshot*
