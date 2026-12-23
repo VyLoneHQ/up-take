@@ -9063,16 +9063,19 @@ mod snapshot_target {
         let picture = reference
             .picture()
             .unwrap_or_else(|| unreachable!("pixels kept"));
-        let pixels: Vec<&[u8]> = picture.pixels().chunks(4).collect();
-        let red_pixels = pixels.iter().filter(|p| p[..3] == red).count();
-        let page_pixels = pixels.iter().filter(|p| p[..3] == light).count();
-        assert_eq!(red_pixels, 40, "the whole bar, at full detail");
-        assert_eq!(
-            red_pixels + page_pixels,
-            pixels.len(),
-            "nothing but the page"
-        );
-        assert!(pixels.iter().all(|p| p[3] == 255), "nothing was hidden");
+        // Every pixel where it was, the margin round the picture left out.
+        let margin = super::snapshot_margin(30);
+        let side = 30 - 2 * margin;
+        assert_eq!((picture.width(), picture.height()), (side, side));
+        let expected: Vec<u8> = (margin..margin + side)
+            .flat_map(|y| (margin..margin + side).map(move |x| (x, y)))
+            .flat_map(|(x, y)| {
+                let on_bar = (10..20).contains(&x) && (13..17).contains(&y);
+                let [r, g, b] = if on_bar { red } else { light };
+                [r, g, b, 255]
+            })
+            .collect();
+        assert!(picture.pixels() == expected, "not the picture taken");
     }
 
     /// Roadmap `1.77`, *Ignore the background*, through the detector: a red

@@ -338,8 +338,9 @@ export interface PanelView {
   click_through: boolean;
   /** Whether it holds a capture to copy or save. */
   capture: boolean;
-  /** For a snapshot area: the number of the snapshot it has stored, whose
-   * picture `panel_snapshot` gives; `null` while none is (roadmap 1.77). */
+  /** For a snapshot area: which stored snapshot is its own, a number no other
+   * capture has, whose picture `panel_snapshot` gives; `null` while it has
+   * none (roadmap 1.77). */
   snapshot: number | null;
 }
 

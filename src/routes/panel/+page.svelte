@@ -65,7 +65,9 @@ async function load(): Promise<void> {
     return;
   }
   if (!isPanelView(next)) {
+    // No panel is open: nothing of the last one is kept.
     view = null;
+    editing = false;
     return;
   }
   // Rust starts every panel it opens at a first guess, and this page outlives
@@ -286,35 +288,28 @@ $effect(() => {
 });
 
 // Roadmap 1.77, the founder's choice of 2026-12-17, *Stored picture*: a
-// snapshot area shows its snapshot as it is stored, asked for again whenever
-// the area or the stored one's number changes (two areas can both be at their
-// first), and nothing while none is stored.
+// snapshot area shows its snapshot as it is stored, and nothing while it has
+// none. Each capture has a number of its own, so a picture asked for by it is
+// never another area's or an earlier one (review of #221, round 1).
 let snapshotUrl = $state<string | null>(null);
-let snapshotAsked: string | null = null;
-function showSnapshot(url: string | null): void {
+let snapshotShown: number | null = null;
+function dropSnapshot(): void {
   untrack(() => {
     if (snapshotUrl) URL.revokeObjectURL(snapshotUrl);
   });
-  snapshotUrl = url;
+  snapshotUrl = null;
 }
 $effect(() => {
-  const wanted =
-    view?.watch === 'snapshot' && view.snapshot !== null
-      ? `${view.id}:${view.snapshot}`
-      : null;
-  if (wanted === snapshotAsked) return;
-  // Never another area's picture while its own is fetched.
-  if (wanted?.split(':')[0] !== snapshotAsked?.split(':')[0])
-    showSnapshot(null);
-  snapshotAsked = wanted;
+  const wanted = view?.watch === 'snapshot' ? view.snapshot : null;
+  if (wanted === snapshotShown) return;
+  dropSnapshot();
+  snapshotShown = wanted;
   if (wanted === null) return;
-  void invoke<ArrayBuffer>('panel_snapshot')
+  void invoke<ArrayBuffer>('panel_snapshot', { snapshot: wanted })
     .then((bytes) => {
-      if (snapshotAsked !== wanted) return;
-      showSnapshot(
-        bytes.byteLength > 0
-          ? URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
-          : null,
+      if (snapshotShown !== wanted || bytes.byteLength === 0) return;
+      snapshotUrl = URL.createObjectURL(
+        new Blob([bytes], { type: 'image/png' }),
       );
     })
     .catch(() => {});

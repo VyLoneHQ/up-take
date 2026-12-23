@@ -491,58 +491,86 @@ test('a snapshot area has an ignore-the-background switch', async () => {
 });
 
 // Roadmap 1.77, the founder's choice of 2026-12-17, *Stored picture*: a
-// snapshot area shows the snapshot it has stored, asks for it again when a
-// new one is stored, and shows nothing while none is.
-test('a snapshot area shows its stored snapshot', async () => {
-  const made: string[] = [];
-  const revoked: string[] = [];
-  URL.createObjectURL = () => {
-    made.push(`blob:snapshot-${made.length}`);
-    return made[made.length - 1] ?? '';
+// snapshot area shows the snapshot it has stored, asked for by its own
+// number, and nothing while it has none or once the panel is closed.
+test('a snapshot area shows its own stored snapshot', async () => {
+  // Each picture's address says which bytes it was made of.
+  const live = new Set<string>();
+  URL.createObjectURL = (blob: Blob | MediaSource) => {
+    const url = `blob:${blob instanceof Blob ? blob.size : 'none'}`;
+    live.add(url);
+    return url;
   };
   URL.revokeObjectURL = (url: string) => {
-    revoked.push(url);
+    live.delete(url);
   };
-  const asked = () =>
-    vi
-      .mocked(invoke)
-      .mock.calls.filter(([command]) => command === 'panel_snapshot').length;
-  const picture = () =>
-    document.querySelector<HTMLImageElement>('img.snapshot');
-  replies.set('panel_snapshot', new Uint8Array([137, 80, 78, 71]).buffer);
-  replies.set('panel_view', { ...WATCH, watch: 'snapshot', snapshot: null });
-  render(Page);
-  await settle();
-  expect(picture()).toBeNull();
-  expect(asked()).toBe(0);
-  // A snapshot is stored.
-  replies.set('panel_view', { ...WATCH, watch: 'snapshot', snapshot: 1 });
-  handlers.get('panel://changed')?.();
-  await settle();
-  expect(picture()?.getAttribute('src')).toBe('blob:snapshot-0');
-  expect(picture()?.getAttribute('alt')).toBe('The stored snapshot');
-  // The same one again is not asked for again; a new one is.
-  handlers.get('panel://changed')?.();
-  await settle();
-  expect(asked()).toBe(1);
-  replies.set('panel_view', { ...WATCH, watch: 'snapshot', snapshot: 2 });
-  handlers.get('panel://changed')?.();
-  await settle();
-  expect(asked()).toBe(2);
-  expect(picture()?.getAttribute('src')).toBe('blob:snapshot-1');
-  expect(revoked).toEqual(['blob:snapshot-0']);
-  // Another area whose snapshot has the same number: its own picture.
-  const other = { ...WATCH, id: WATCH.id + 1, watch: 'snapshot', snapshot: 2 };
-  replies.set('panel_view', other);
-  handlers.get('panel://changed')?.();
-  await settle();
-  expect(asked()).toBe(3);
-  expect(picture()?.getAttribute('src')).toBe('blob:snapshot-2');
-  // Another choice: no picture.
-  replies.set('panel_view', { ...WATCH, watch: 'changes', snapshot: null });
-  handlers.get('panel://changed')?.();
-  await settle();
-  expect(picture()).toBeNull();
+  // The bytes of snapshot n are n long, and arrive when they are let go.
+  const asked: number[] = [];
+  const arrive = new Map<number, () => void>();
+  const others = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation((command, args) => {
+    if (command !== 'panel_snapshot') {
+      return others?.(command, args) ?? Promise.resolve(null);
+    }
+    const { snapshot } = args as { snapshot: number };
+    asked.push(snapshot);
+    return new Promise((resolve) => {
+      arrive.set(snapshot, () => resolve(new Uint8Array(snapshot).buffer));
+    });
+  });
+  const shown = () =>
+    document.querySelector('img.snapshot')?.getAttribute('src') ?? null;
+  const show = async (view: unknown) => {
+    replies.set('panel_view', view);
+    handlers.get('panel://changed')?.();
+    await settle();
+  };
+  const land = async (snapshot: number) => {
+    arrive.get(snapshot)?.();
+    await settle();
+  };
+  const area = (id: number, snapshot: number | null) => ({
+    ...WATCH,
+    id,
+    watch: 'snapshot',
+    snapshot,
+  });
+  try {
+    render(Page);
+    await show(area(1, null));
+    expect(shown()).toBeNull();
+    expect(asked).toEqual([]);
+    // A snapshot is stored; the same one is not asked for again.
+    await show(area(1, 11));
+    await land(11);
+    expect(shown()).toBe('blob:11');
+    expect(document.querySelector('img.snapshot')?.getAttribute('alt')).toBe(
+      'The stored snapshot',
+    );
+    await show(area(1, 11));
+    expect(asked).toEqual([11]);
+    // Another area's, then a third's before that has arrived: the late one
+    // is not shown, and neither is the last one meanwhile.
+    await show(area(2, 12));
+    expect(shown()).toBeNull();
+    await show(area(3, 13));
+    await land(13);
+    await land(12);
+    expect(shown()).toBe('blob:13');
+    expect([...live]).toEqual(['blob:13']);
+    // Dropped while the area stays a snapshot area.
+    await show(area(3, null));
+    expect(shown()).toBeNull();
+    expect(live.size).toBe(0);
+    // And the panel closed: the page, which outlives it, keeps none.
+    await show(area(3, 14));
+    await land(14);
+    expect(shown()).toBe('blob:14');
+    await show(null);
+    expect(live.size).toBe(0);
+  } finally {
+    if (others) vi.mocked(invoke).mockImplementation(others);
+  }
 });
 
 // Roadmap 1.74, the founder's wish of 2026-11-20: the direction can be found

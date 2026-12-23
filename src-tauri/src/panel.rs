@@ -210,9 +210,10 @@ pub struct PanelView {
     pub click_through: bool,
     /// Whether it holds a capture to copy or save (a screenshot area).
     pub capture: bool,
-    /// For a snapshot area: the number of the snapshot it has stored, so the
-    /// page asks for its picture ([`panel_snapshot`]) when it changes;
-    /// `null` while none is (roadmap `1.77`).
+    /// For a snapshot area: which stored snapshot is its own
+    /// ([`crate::watch::stored_snapshot`]), by which the page asks for its
+    /// picture ([`panel_snapshot`]); `null` while it has none (roadmap
+    /// `1.77`).
     pub snapshot: Option<u32>,
 }
 
@@ -332,6 +333,14 @@ pub fn close(app: &AppHandle) {
             // Shown by a raw `ShowWindow`, so hidden by one (`I-478`).
             if let Err(error) = crate::notice::hide_shown(&window) {
                 crate::diagnostics::trouble("panel: could not close", &error);
+            }
+            // The page outlives the panel: told, it lets go of what it showed,
+            // a snapshot's picture above all (review of `#221`, round 1).
+            if let Err(error) = window.emit(PANEL_EVENT, ()) {
+                crate::diagnostics::trouble(
+                    "panel: its page was not told it closed",
+                    &error.to_string(),
+                );
             }
             if had_keyboard
                 && crate::placement::is_placing()
@@ -553,18 +562,21 @@ pub fn panel_view(app: AppHandle) -> Option<PanelView> {
     let store = store.lock().unwrap_or_else(PoisonError::into_inner);
     let mut view = view(&store, open.area, can_stick, on_resize)?;
     if view.watch == Some(Watch::Snapshot) {
-        view.snapshot = crate::watch::stored_snapshot_number(open.area);
+        view.snapshot = view
+            .tuning
+            .and_then(|tuning| crate::watch::stored_snapshot(open.area, tuning.snapshot));
     }
     Some(view)
 }
 
-/// IPC surface: the open snapshot area's stored snapshot as PNG, as it is
-/// kept, pixel for pixel (roadmap `1.77`, the founder's choice of
-/// 2026-12-17, *"Stored picture"*); no bytes while it has none.
+/// IPC surface: the stored snapshot [`PanelView::snapshot`] named, as PNG, as
+/// it is kept, pixel for pixel (roadmap `1.77`, the founder's choice of
+/// 2026-12-17, *"Stored picture"*); no bytes once it is gone. By its own
+/// serial, not the open area's: another panel can open before this is read
+/// (review of `#221`, round 1).
 #[tauri::command]
-pub fn panel_snapshot() -> Result<tauri::ipc::Response, String> {
-    let picture = open_area().and_then(crate::watch::stored_snapshot_picture);
-    let png = match picture {
+pub fn panel_snapshot(snapshot: u32) -> Result<tauri::ipc::Response, String> {
+    let png = match crate::watch::stored_snapshot_picture(snapshot) {
         Some(picture) => crate::output::encode_png(&picture)?,
         None => Vec::new(),
     };
