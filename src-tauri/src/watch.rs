@@ -150,7 +150,9 @@
 //! [`BUDGET`] of one core however busy the screen ([`rest_after`]).
 //!
 //! - **A still screen sends no frames and costs nothing**; the thread looks
-//!   again every [`IDLE`] in case a change was missed.
+//!   again every [`IDLE`] in case a change was missed. The exception is a
+//!   snapshot search that stopped at its cap (`uptake_core`'s
+//!   `watch::detail`): it goes on until it is answered, within [`BUDGET`].
 //! - **Measured, 2026-11-10, with 4-pixel cells** (roadmap `1.61`; the
 //!   maintainer's private planning workspace, `Projects/UP-TAKE/evidence/
 //!   1.61-watch-dot-cost/`, which holds the runs, the stand-in dot and the
@@ -216,7 +218,8 @@ use crate::strings::{Text, text};
 /// responsive as possible without impacting UP-TAKE and PC performance*). It
 /// sleeps until a frame whose dirty regions touch a watch area arrives
 /// (`uptake_capture::warm::on_watch_frame`), so a change is seen within about a
-/// frame, and a still screen costs nothing. Until then it read every half
+/// frame, and a still screen costs nothing (but for a snapshot search under
+/// way, the module docs). Until then it read every half
 /// second, and before 2026-11-03 every two seconds.
 ///
 /// With nothing to wake it, it still looks again after this long: a frame the
@@ -2429,10 +2432,13 @@ mod tests {
             crate::watch::keep_stored(other, 1, &reference);
             let others = crate::watch::stored_snapshot(other, 1).unwrap_or(serial);
             assert!(crate::watch::stored_snapshot_picture(others).is_some());
-            assert!(crate::panel::picture_shown(again, again.unwrap_or(serial)).is_some());
-            assert!(crate::panel::picture_shown(again, others).is_none());
-            assert!(crate::panel::picture_shown(None, others).is_none());
-            assert!(crate::panel::picture_shown(Some(serial), serial).is_none());
+            let shown = |current, asked| crate::panel::png_shown(current, asked);
+            let whole = crate::output::encode_png(&picture);
+            assert!(whole.as_ref().is_ok_and(|png| !png.is_empty()));
+            assert_eq!(shown(again, again.unwrap_or(serial)), whole);
+            assert_eq!(shown(again, others), Ok(Vec::new()));
+            assert_eq!(shown(None, others), Ok(Vec::new()));
+            assert_eq!(shown(Some(serial), serial), Ok(Vec::new()));
             // And dropped as soon as the choice changes, before any pass.
             crate::watch::note_watch_chosen(id);
             assert_eq!(crate::watch::stored_snapshot(id, 1), None);
