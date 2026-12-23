@@ -49,9 +49,13 @@
 //! - A search that reaches its cap ([`READ_BUDGET`]) goes on at later
 //!   readings, and the watch rests between readings in proportion to what one
 //!   costs. Only a page with very many near-copies of the mark, each with
-//!   edges of its own, gets there; on one, a mark can be reported minutes
-//!   late, and one that goes and comes back while an older search is under
-//!   way can be missed.
+//!   edges of its own, gets there; on one, a mark can be reported late, and
+//!   one that goes and comes back while an older search is under way can be
+//!   missed. How late depends on the page. The worst measured, a fine
+//!   pattern of nearly the mark's colour all over a full-HD area, takes some
+//!   750 goes of 0.37 s, each with a rest of some 18 s after it: hours. The
+//!   rest is the whole watch's, so every other area is read that rarely too
+//!   while the search goes on.
 //! - A mark on a background of nearly its own colour (by the comparison rule
 //!   the two do not differ) has nothing to be told by, and is not found. Nor
 //!   is one that blends in along more of its outline than the similarity
