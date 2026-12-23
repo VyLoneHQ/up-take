@@ -571,12 +571,16 @@ pub fn panel_view(app: AppHandle) -> Option<PanelView> {
 
 /// IPC surface: the stored snapshot [`PanelView::snapshot`] named, as PNG, as
 /// it is kept, pixel for pixel (roadmap `1.77`, the founder's choice of
-/// 2026-12-17, *"Stored picture"*); no bytes once it is gone. By its own
-/// serial, not the open area's: another panel can open before this is read
-/// (review of `#221`, round 1).
+/// 2026-12-17, *"Stored picture"*); no bytes once the open area's is another,
+/// or none: the panel can have moved on before this is read (review of
+/// `#221`, rounds 1 and 3).
 #[tauri::command]
-pub fn panel_snapshot(snapshot: u32) -> Result<tauri::ipc::Response, String> {
-    let png = match crate::watch::stored_snapshot_picture(snapshot) {
+pub fn panel_snapshot(app: AppHandle, snapshot: u32) -> Result<tauri::ipc::Response, String> {
+    let current = panel_view(app).and_then(|view| view.snapshot);
+    let picture = (current == Some(snapshot))
+        .then(|| crate::watch::stored_snapshot_picture(snapshot))
+        .flatten();
+    let png = match picture {
         Some(picture) => crate::output::encode_png(&picture)?,
         None => Vec::new(),
     };
