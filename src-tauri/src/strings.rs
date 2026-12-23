@@ -189,6 +189,7 @@ texts! {
     /// Tray menu: show the overlay. `{hotkey}` is the summon shortcut.
     TrayShow => "tray.show",
     /// Tray menu: open the settings window.
+    TrayRecordings => "tray.recordings",
     TraySettings => "tray.settings",
     /// Tray menu: quit UP-TAKE.
     TrayQuit => "tray.quit",

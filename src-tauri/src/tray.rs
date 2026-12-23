@@ -27,6 +27,7 @@
 //! tray, above, is unchanged and is still the part a user sees.
 
 use tauri::AppHandle;
+use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
@@ -47,6 +48,8 @@ use crate::{hotkey, overlay};
 // the example is struck: **namespace every id**, and the next native menu is
 // still the one to watch.
 const SHOW_ID: &str = "tray:show";
+/// The icon itself, to find it again ([`show_recordings`]).
+const ICON_ID: &str = "tray:icon";
 const SETTINGS_ID: &str = "tray:settings";
 const QUIT_ID: &str = "tray:quit";
 
@@ -82,6 +85,68 @@ fn report_failure(app: &AppHandle, error: &str) {
         strings::text(Text::TrayUnavailableTitle),
         &detail,
     );
+}
+
+/// What the icon says when the pointer rests on it.
+fn tooltip(recordings: bool) -> &'static str {
+    if recordings {
+        crate::strings::text(crate::strings::Text::TrayRecordings)
+    } else {
+        "UP-TAKE"
+    }
+}
+
+/// Shows on the tray icon whether *Show UP-TAKE in screen recordings* is on
+/// (roadmap `1.78`, the founder, 2026-12-16: a dedicated indicator on the
+/// icon, as OBS has). Nothing to do without a tray, which was reported at the
+/// start.
+pub fn show_recordings(app: &AppHandle, on: bool) -> Result<(), String> {
+    let (Some(tray), Some(icon)) = (app.tray_by_id(ICON_ID), app.default_window_icon()) else {
+        return Ok(());
+    };
+    let icon = if on {
+        with_recording_dot(icon)
+    } else {
+        icon.clone().to_owned()
+    };
+    tray.set_icon(Some(icon))
+        .and_then(|()| tray.set_tooltip(Some(tooltip(on))))
+        .map_err(|e| format!("Could not change the tray icon: {e}"))
+}
+
+/// The dot's colour: a recording light's red.
+const DOT: [u8; 3] = [229, 57, 53];
+
+/// `icon` with a red dot in its lower right corner, cut out of the icon by a
+/// clear ring so that it shows on any colour below it. Drawn, not a second
+/// file, so it follows the icon. Its size is a share of the icon's, large
+/// enough to be seen at 16 pixels, where it is about 7 wide.
+fn with_recording_dot(icon: &Image<'_>) -> Image<'static> {
+    let (width, height) = (icon.width(), icon.height());
+    let side = f64::from(width.min(height));
+    let radius = side * 0.22;
+    let ring = side * 0.07;
+    let (cx, cy) = (f64::from(width) - radius, f64::from(height) - radius);
+    let mut rgba = icon.rgba().to_vec();
+    for (at, pixel) in (0_u32..).zip(rgba.chunks_exact_mut(4)) {
+        let (x, y) = (f64::from(at % width) + 0.5, f64::from(at / width) + 0.5);
+        let away = (x - cx).hypot(y - cy);
+        // How much of the pixel each disc covers, for smooth edges.
+        let cover = |radius: f64| (radius - away + 0.5).clamp(0.0, 1.0);
+        let dot = cover(radius);
+        let kept = f64::from(pixel[3]) / 255.0 * (1.0 - cover(radius + ring));
+        let alpha = dot + kept * (1.0 - dot);
+        if alpha <= 0.0 {
+            pixel.fill(0);
+            continue;
+        }
+        for (channel, red) in pixel.iter_mut().zip(DOT) {
+            let mixed = f64::from(red) * dot + f64::from(*channel) * kept * (1.0 - dot);
+            *channel = (mixed / alpha).round() as u8;
+        }
+        pixel[3] = (alpha * 255.0).round() as u8;
+    }
+    Image::new_owned(rgba, width, height)
 }
 
 /// Builds the tray icon and its menu.
@@ -127,9 +192,14 @@ fn build(app: &AppHandle) -> Result<(), String> {
     let menu = Menu::with_items(app, &[&show, &settings, &quit])
         .map_err(|e| format!("Could not build the tray menu: {e}"))?;
 
-    TrayIconBuilder::new()
-        .icon(icon)
-        .tooltip("UP-TAKE")
+    let recordings = crate::settings::current().show_in_screen_recordings;
+    TrayIconBuilder::with_id(ICON_ID)
+        .icon(if recordings {
+            with_recording_dot(&icon)
+        } else {
+            icon
+        })
+        .tooltip(tooltip(recordings))
         .menu(&menu)
         // Left click is freed for the show action below; right click (or the
         // platform's menu gesture) still opens the menu regardless of this
@@ -187,4 +257,52 @@ fn build(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| format!("Could not create the tray icon: {e}"))?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DOT, Image, with_recording_dot};
+
+    /// Roadmap `1.78`: the dot is red and whole in the lower right corner,
+    /// a clear ring parts it from the icon, and the rest of the icon is
+    /// untouched, at the smallest size the tray shows and at the file's.
+    #[test]
+    fn the_recording_dot_sits_in_the_corner() {
+        for side in [16_u32, 32, 256] {
+            let blue = [20_u8, 90, 200, 255].repeat((side * side) as usize);
+            let dotted = with_recording_dot(&Image::new_owned(blue, side, side));
+            assert_eq!((dotted.width(), dotted.height()), (side, side));
+            let at = |x: u32, y: u32| {
+                let from = ((y * side + x) * 4) as usize;
+                dotted.rgba()[from..from + 4].to_vec()
+            };
+            let centre = side * 3 / 4;
+            assert_eq!(at(centre, centre), [DOT[0], DOT[1], DOT[2], 255]);
+            assert_eq!(at(0, 0), [20, 90, 200, 255]);
+            assert_eq!(at(side / 4, side / 2), [20, 90, 200, 255]);
+            // Left of the dot, in the ring: less than half the icon shows.
+            let clearest = (side / 4..centre).map(|x| at(x, centre)[3]).min();
+            assert!(clearest < Some(64), "{side}: {clearest:?}");
+        }
+    }
+
+    /// The icon follows the setting at the start and at every change, which
+    /// needs a running app to try. Held by source.
+    #[test]
+    fn the_icon_follows_the_setting() {
+        let tray = include_str!("tray.rs");
+        assert!(
+            tray.contains("let recordings = crate::settings::current().show_in_screen_recordings;")
+        );
+        let window = include_str!("settings_window.rs");
+        let changed = window
+            .split("if settings.show_in_screen_recordings != previous.show_in_screen_recordings {")
+            .nth(1)
+            .and_then(|rest| rest.split("\n    }\n").next())
+            .unwrap_or_default();
+        assert!(
+            changed
+                .contains("crate::tray::show_recordings(&app, settings.show_in_screen_recordings)")
+        );
+    }
 }

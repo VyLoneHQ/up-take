@@ -25,6 +25,8 @@ Until then it is written by hand.
   an area, give one a type, hand the screen back and take it again, and a sheet of every shortcut.
   Each of the first three moves on when you do the thing it describes. It runs until you finish or
   skip it, and a settings file under `%APPDATA%\VyLone\UP-TAKE` remembers that you did.
+- While *Show UP-TAKE in screen recordings* is on, the tray icon has a red dot and says so when the
+  pointer rests on it.
 - A whole screen grab, `Win+Shift+G`, copying the monitor under the cursor to the clipboard without
   summoning the overlay. It goes through the same capture call the freeze uses when its fast path is
   off, so expect the same lateness.
