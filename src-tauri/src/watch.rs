@@ -150,7 +150,9 @@
 //! [`BUDGET`] of one core however busy the screen ([`rest_after`]).
 //!
 //! - **A still screen sends no frames and costs nothing**; the thread looks
-//!   again every [`IDLE`] in case a change was missed.
+//!   again every [`IDLE`] in case a change was missed. The exception is a
+//!   snapshot search that stopped at its cap (`uptake_core`'s
+//!   `watch::detail`): it goes on until it is answered, within [`BUDGET`].
 //! - **Measured, 2026-11-10, with 4-pixel cells** (roadmap `1.61`; the
 //!   maintainer's private planning workspace, `Projects/UP-TAKE/evidence/
 //!   1.61-watch-dot-cost/`, which holds the runs, the stand-in dot and the
@@ -216,7 +218,8 @@ use crate::strings::{Text, text};
 /// responsive as possible without impacting UP-TAKE and PC performance*). It
 /// sleeps until a frame whose dirty regions touch a watch area arrives
 /// (`uptake_capture::warm::on_watch_frame`), so a change is seen within about a
-/// frame, and a still screen costs nothing. Until then it read every half
+/// frame, and a still screen costs nothing (but for a snapshot search under
+/// way, the module docs). Until then it read every half
 /// second, and before 2026-11-03 every two seconds.
 ///
 /// With nothing to wake it, it still looks again after this long: a frame the
