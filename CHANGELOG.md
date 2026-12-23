@@ -57,7 +57,7 @@ Until then it is written by hand.
   When a window of the same program with the same title appears, the area joins it. Content that
   scrolls inside the window is not followed.
 - Freeze the screen while placing an area, with `Ctrl+Space`.
-- The overlay is excluded from screen capture, so other recording tools do not see it.
+- By default the overlay is excluded from screen capture, so other recording tools do not see it.
 
 <!-- source: STATUS.md Phase 1 (1A merged, 1B partial, 1D partial); ROADMAP.md tasks 1.1 to 1.9f,
      plus 1.34 and ADR-0044 decisions 1 and 3 (the entry about starting the app),

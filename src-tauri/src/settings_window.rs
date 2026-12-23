@@ -327,9 +327,12 @@ pub fn settings_write(app: AppHandle, settings: Settings) -> Result<(), String> 
         {
             fail(error);
         }
-        if let Err(error) = crate::tray::show_recordings(&app, settings.show_in_screen_recordings) {
-            fail(error);
-        }
+    }
+    // At every save, not only when the setting changed: one that failed is
+    // tried again (review of `#226`, round 1). It does nothing when the icon
+    // already says it.
+    if let Err(error) = crate::tray::show_recordings(&app, settings.show_in_screen_recordings) {
+        fail(error);
     }
 
     // Roadmap 1.72: a card stack on screen moves to a new anchor at once

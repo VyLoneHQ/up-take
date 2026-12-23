@@ -62,6 +62,11 @@ const QUIT_ID: &str = "tray:quit";
 pub fn install(app: &AppHandle) {
     if let Err(error) = build(app) {
         report_failure(app, &error);
+        return;
+    }
+    let recordings = crate::settings::current().show_in_screen_recordings;
+    if let Err(error) = show_recordings(app, recordings) {
+        crate::diagnostics::trouble("tray", &error);
     }
 }
 
@@ -96,14 +101,25 @@ fn tooltip(recordings: bool) -> &'static str {
     }
 }
 
+/// What the icon was last made to say, once both its picture and its tooltip
+/// did; `None` while a change is not known to have gone through.
+static SHOWN: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+
 /// Shows on the tray icon whether *Show UP-TAKE in screen recordings* is on
 /// (roadmap `1.78`, the founder, 2026-12-16: a dedicated indicator on the
-/// icon, as OBS has). Nothing to do without a tray, which was reported at the
-/// start.
+/// icon, as OBS has). Nothing to do when it says so already, or without a
+/// tray, which was reported at the start.
 pub fn show_recordings(app: &AppHandle, on: bool) -> Result<(), String> {
     let (Some(tray), Some(icon)) = (app.tray_by_id(ICON_ID), app.default_window_icon()) else {
         return Ok(());
     };
+    let mut shown = SHOWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *shown == Some(on) {
+        return Ok(());
+    }
+    *shown = None;
     let icon = if on {
         with_recording_dot(icon)
     } else {
@@ -111,7 +127,9 @@ pub fn show_recordings(app: &AppHandle, on: bool) -> Result<(), String> {
     };
     tray.set_icon(Some(icon))
         .and_then(|()| tray.set_tooltip(Some(tooltip(on))))
-        .map_err(|e| format!("Could not change the tray icon: {e}"))
+        .map_err(|e| format!("Could not change the tray icon: {e}"))?;
+    *shown = Some(on);
+    Ok(())
 }
 
 /// The dot's colour: a recording light's red.
@@ -192,14 +210,9 @@ fn build(app: &AppHandle) -> Result<(), String> {
     let menu = Menu::with_items(app, &[&show, &settings, &quit])
         .map_err(|e| format!("Could not build the tray menu: {e}"))?;
 
-    let recordings = crate::settings::current().show_in_screen_recordings;
     TrayIconBuilder::with_id(ICON_ID)
-        .icon(if recordings {
-            with_recording_dot(&icon)
-        } else {
-            icon
-        })
-        .tooltip(tooltip(recordings))
+        .icon(icon)
+        .tooltip(tooltip(false))
         .menu(&menu)
         // Left click is freed for the show action below; right click (or the
         // platform's menu gesture) still opens the menu regardless of this
@@ -286,23 +299,26 @@ mod tests {
         }
     }
 
-    /// The icon follows the setting at the start and at every change, which
-    /// needs a running app to try. Held by source.
+    /// The icon follows the setting at the start and at every save, which
+    /// needs a running app to try. Held by source, comments left out.
     #[test]
     fn the_icon_follows_the_setting() {
-        let tray = include_str!("tray.rs");
-        assert!(
-            tray.contains("let recordings = crate::settings::current().show_in_screen_recordings;")
+        let body = |source: &str, from: &str| -> String {
+            let rest = source.split(from).nth(1).unwrap_or_default();
+            let body = rest.split("\n}\n").next().unwrap_or_default();
+            let code = |line: &&str| !line.trim_start().starts_with("//");
+            body.lines().filter(code).collect::<Vec<_>>().join("\n")
+        };
+        let start = body(include_str!("tray.rs"), "\npub fn install(");
+        assert!(start.contains("= crate::settings::current().show_in_screen_recordings;"));
+        assert!(start.contains("show_recordings(app, recordings)"));
+        let save = body(
+            include_str!("settings_window.rs"),
+            "\npub fn settings_write(",
         );
-        let window = include_str!("settings_window.rs");
-        let changed = window
-            .split("if settings.show_in_screen_recordings != previous.show_in_screen_recordings {")
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .unwrap_or_default();
-        assert!(
-            changed
-                .contains("crate::tray::show_recordings(&app, settings.show_in_screen_recordings)")
-        );
+        // Four spaces in: at the function's own level, under no condition.
+        assert!(save.contains(
+            "\n    if let Err(error) = crate::tray::show_recordings(&app, settings.show_in_screen_recordings)"
+        ));
     }
 }
