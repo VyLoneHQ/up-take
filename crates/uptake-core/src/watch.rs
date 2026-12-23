@@ -2345,18 +2345,18 @@ impl Detector {
                 && let Some(look) = snapshot.look(&reading)
             {
                 // An older search was of the other route's pictures. One of
-                // this reading that stopped at its cap goes on, and says what
-                // it finds as this reading would have: without a report
-                // (review of `#220`, round 11, finding 3).
+                // this reading that stopped at its cap goes on. Until it, or
+                // a later reading that is answered sooner, says whether the
+                // snapshot is there, that is not known by this route, and the
+                // first answer is no report (review of `#220`, rounds 11 and
+                // 12).
                 snapshot.unfinished = look.stopped.map(|checked| Unfinished {
                     reading,
                     checked,
                     was: None,
                     overtaken: false,
                 });
-                if let Some(found) = look.now {
-                    snapshot.showing = Some(found);
-                }
+                snapshot.showing = look.now;
             }
             return;
         }
@@ -9349,6 +9349,34 @@ mod snapshot_target {
             detector.observe(slow_page_with_the_mark(0)),
             Some(Event::Matched)
         );
+    }
+
+    /// Round 12, finding 1: nor when a later reading of the new route is
+    /// answered before that search is, whatever the last route showed.
+    #[test]
+    fn a_reading_that_overtakes_another_routes_first_one_reports_nothing() {
+        let mut detector = detector_of_the_bar();
+        let dark = [30, 40, 70];
+        let bar: Vec<_> = (0..10)
+            .flat_map(|x| (0..4).map(move |y| (100 + x, 80 + y, [220, 30, 30])))
+            .collect();
+        let blank = painted((200, 150), dark, &[]);
+        assert_eq!(detector.observe(blank.clone()), None);
+        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(2_000)));
+        detector.rebase_at(slow_page_with_the_mark(0), std::time::Duration::ZERO);
+        assert_eq!(
+            detector.snapshot_showing().map(|judged| judged.showing),
+            None
+        );
+        let alone = painted((200, 150), dark, &bar);
+        assert_eq!(detector.observe(alone.clone()), None);
+        super::detail::TEST_BUDGET.with(|budget| budget.set(None));
+        assert_eq!(
+            detector.snapshot_showing().map(|judged| judged.showing),
+            Some(true)
+        );
+        assert_eq!(detector.observe(blank), None);
+        assert_eq!(detector.observe(alone), Some(Event::Matched));
     }
 
     /// Review of `#220`, round 1, finding 1: a snapshot given back to a

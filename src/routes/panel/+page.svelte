@@ -57,13 +57,19 @@ let name = $state('');
 let editing = false;
 let shell: HTMLDivElement | undefined = $state();
 
+let loads = 0;
 async function load(): Promise<void> {
+  loads += 1;
+  const mine = loads;
   let next: unknown;
   try {
     next = await invoke('panel_view');
   } catch {
     return;
   }
+  // An answer that arrives after a later question was asked is of an area the
+  // panel may have left, or of a panel since closed (review of #221, round 2).
+  if (mine !== loads) return;
   if (!isPanelView(next)) {
     // No panel is open: nothing of the last one is kept.
     view = null;
@@ -293,6 +299,7 @@ $effect(() => {
 // never another area's or an earlier one (review of #221, round 1).
 let snapshotUrl = $state<string | null>(null);
 let snapshotShown: number | null = null;
+let snapshotAsks = 0;
 function dropSnapshot(): void {
   untrack(() => {
     if (snapshotUrl) URL.revokeObjectURL(snapshotUrl);
@@ -304,10 +311,15 @@ $effect(() => {
   if (wanted === snapshotShown) return;
   dropSnapshot();
   snapshotShown = wanted;
+  // Counted, not told by the capture alone: back at an area whose picture was
+  // still on its way, both answers are of the same capture, and one of them
+  // would never be let go of (round 2).
+  snapshotAsks += 1;
+  const mine = snapshotAsks;
   if (wanted === null) return;
   void invoke<ArrayBuffer>('panel_snapshot', { snapshot: wanted })
     .then((bytes) => {
-      if (snapshotShown !== wanted || bytes.byteLength === 0) return;
+      if (mine !== snapshotAsks || bytes.byteLength === 0) return;
       snapshotUrl = URL.createObjectURL(
         new Blob([bytes], { type: 'image/png' }),
       );
