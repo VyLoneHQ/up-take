@@ -287,9 +287,10 @@ $effect(() => {
 
 // Roadmap 1.77, the founder's choice of 2026-12-17, *Stored picture*: a
 // snapshot area shows its snapshot as it is stored, asked for again whenever
-// the stored one's number changes, and nothing while none is stored.
+// the area or the stored one's number changes (two areas can both be at their
+// first), and nothing while none is stored.
 let snapshotUrl = $state<string | null>(null);
-let snapshotAsked: number | null = null;
+let snapshotAsked: string | null = null;
 function showSnapshot(url: string | null): void {
   untrack(() => {
     if (snapshotUrl) URL.revokeObjectURL(snapshotUrl);
@@ -297,16 +298,19 @@ function showSnapshot(url: string | null): void {
   snapshotUrl = url;
 }
 $effect(() => {
-  const number = view?.watch === 'snapshot' ? view.snapshot : null;
-  if (number === snapshotAsked) return;
-  snapshotAsked = number;
-  if (number === null) {
+  const wanted =
+    view?.watch === 'snapshot' && view.snapshot !== null
+      ? `${view.id}:${view.snapshot}`
+      : null;
+  if (wanted === snapshotAsked) return;
+  // Never another area's picture while its own is fetched.
+  if (wanted?.split(':')[0] !== snapshotAsked?.split(':')[0])
     showSnapshot(null);
-    return;
-  }
+  snapshotAsked = wanted;
+  if (wanted === null) return;
   void invoke<ArrayBuffer>('panel_snapshot')
     .then((bytes) => {
-      if (snapshotAsked !== number) return;
+      if (snapshotAsked !== wanted) return;
       showSnapshot(
         bytes.byteLength > 0
           ? URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))

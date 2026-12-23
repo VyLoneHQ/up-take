@@ -2265,11 +2265,6 @@ mod tests {
             assert_eq!(fake.notified, vec![Event::Matched]);
         }
 
-        /// Review of `#211`, round 3, finding 3: with every area paused the
-        /// loop returned before it settled the kept snapshots, so a paused
-        /// area switched to another choice and back to *Snapshot* was given
-        /// its old snapshot. What it watches chosen again, the next reading is
-        /// its snapshot.
         /// Roadmap `1.77`, *Stored picture*: the snapshot the loop keeps is
         /// the one the panel is given, from the moment it is taken, with the
         /// panel told; and it goes when the area no longer looks for it.
@@ -2303,6 +2298,11 @@ mod tests {
             assert!(crate::watch::stored_snapshot_picture(id).is_none());
         }
 
+        /// Review of `#211`, round 3, finding 3: with every area paused the
+        /// loop returned before it settled the kept snapshots, so a paused
+        /// area switched to another choice and back to *Snapshot* was given
+        /// its old snapshot. What it watches chosen again, the next reading is
+        /// its snapshot.
         #[test]
         fn a_snapshot_area_chosen_again_while_paused_takes_a_new_snapshot() {
             let bounds = Rect::new(100, 100, 300, 200);

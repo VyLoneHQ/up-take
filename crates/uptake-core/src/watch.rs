@@ -9040,10 +9040,6 @@ mod snapshot_target {
         );
     }
 
-    /// Roadmap `1.77`, *Ignore the background*, through the detector: a red
-    /// bar taken on a light page is found on a dark one with the switch on,
-    /// and not with it off; and the switch changed after the snapshot was
-    /// taken applies to it.
     #[test]
     fn the_stored_snapshot_is_its_picture_at_full_detail() {
         // Roadmap 1.77, *Stored picture*: what the panel shows is the
@@ -9071,6 +9067,10 @@ mod snapshot_target {
         assert!(pixels.iter().all(|p| p[3] == 255), "nothing was hidden");
     }
 
+    /// Roadmap `1.77`, *Ignore the background*, through the detector: a red
+    /// bar taken on a light page is found on a dark one with the switch on,
+    /// and not with it off; and the switch changed after the snapshot was
+    /// taken applies to it.
     #[test]
     fn ignoring_the_background_finds_the_mark_on_another_page() {
         let (light, dark, red) = ([235, 235, 235], [30, 40, 70], [220, 30, 30]);

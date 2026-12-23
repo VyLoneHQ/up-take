@@ -531,6 +531,13 @@ test('a snapshot area shows its stored snapshot', async () => {
   expect(asked()).toBe(2);
   expect(picture()?.getAttribute('src')).toBe('blob:snapshot-1');
   expect(revoked).toEqual(['blob:snapshot-0']);
+  // Another area whose snapshot has the same number: its own picture.
+  const other = { ...WATCH, id: WATCH.id + 1, watch: 'snapshot', snapshot: 2 };
+  replies.set('panel_view', other);
+  handlers.get('panel://changed')?.();
+  await settle();
+  expect(asked()).toBe(3);
+  expect(picture()?.getAttribute('src')).toBe('blob:snapshot-2');
   // Another choice: no picture.
   replies.set('panel_view', { ...WATCH, watch: 'changes', snapshot: null });
   handlers.get('panel://changed')?.();
