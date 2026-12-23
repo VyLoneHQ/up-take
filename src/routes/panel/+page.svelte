@@ -1054,7 +1054,6 @@ input:focus {
   max-height: 160px;
   margin: 0 auto;
   border: 1px solid rgba(235, 238, 240, 0.16);
-  border-radius: 6px;
   background: rgba(255, 255, 255, 0.04);
   object-fit: contain;
 }

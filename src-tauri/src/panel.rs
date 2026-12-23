@@ -577,22 +577,20 @@ pub fn panel_view(app: AppHandle) -> Option<PanelView> {
 #[tauri::command]
 pub fn panel_snapshot(app: AppHandle, snapshot: u32) -> Result<tauri::ipc::Response, String> {
     let current = panel_view(app).and_then(|view| view.snapshot);
-    let png = match picture_shown(current, snapshot) {
-        Some(picture) => crate::output::encode_png(&picture)?,
-        None => Vec::new(),
-    };
+    let png = png_shown(current, snapshot)?;
     Ok(tauri::ipc::Response::new(png))
 }
 
-/// The stored picture `asked` names, only while it is the open area's,
-/// `current`.
-pub(crate) fn picture_shown(
-    current: Option<u32>,
-    asked: u32,
-) -> Option<uptake_core::bitmap::RgbaBitmap> {
-    (current == Some(asked))
+/// The stored picture `asked` names, as PNG, only while it is the open
+/// area's, `current`; else no bytes.
+pub(crate) fn png_shown(current: Option<u32>, asked: u32) -> Result<Vec<u8>, String> {
+    let picture = (current == Some(asked))
         .then(|| crate::watch::stored_snapshot_picture(asked))
-        .flatten()
+        .flatten();
+    picture.map_or_else(
+        || Ok(Vec::new()),
+        |picture| crate::output::encode_png(&picture),
+    )
 }
 
 /// Applies `act` to the open area and, when it changed something, tells
