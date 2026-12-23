@@ -207,18 +207,12 @@ describe('an area that withdraws its cards', () => {
     for (const [id, kind] of ['1:a', '2:a', '3:a', '4:a', '5:a'].entries())
       stack = receive(stack, card(kind), 0, id);
     const off = { ...card('7:'), withdraws: true };
-    let wakes = 1;
-    const answers = [[card('7:changed')], [off]];
-    const cards = await takeAll(
-      async () => {
-        const answer = answers.shift();
-        // The withdrawal is queued while the first answer is on its way.
-        if (answers.length === 1) wakes += 1;
-        return answer;
-      },
-      () => wakes,
-    );
+    // The withdrawal is queued while the first answer is on its way, and
+    // another area goes on raising cards: asked twice and no more.
+    const answers = [[card('7:changed')], [off], [card('5:a')], [card('5:a')]];
+    const cards = await takeAll(async () => answers.shift());
     expect(cards).toHaveLength(2);
+    expect(answers).toHaveLength(2);
     const after = receiveAll(stack, cards, 1, 9, false).stack;
     expect(kinds(after)).toEqual(kinds(stack));
     // One queued after the withdrawal, switched back on, is drawn.

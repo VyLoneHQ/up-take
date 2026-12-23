@@ -294,23 +294,20 @@ function withdrawnAfter(
 }
 
 /**
- * Everything `take` gives, asked again while `woken` changed during the last
- * ask: something was queued meanwhile, and a withdrawal among it must be met
- * together with the cards it takes, not after they are drawn (review of #224,
- * round 5).
+ * Everything queued, asked for twice: a withdrawal queued while the first
+ * answer was on its way is met together with the cards it takes, not after
+ * they are drawn (review of #224, round 5). Asked whatever the page has been
+ * told by then, since word of the withdrawal can arrive after the answer; and
+ * only once more, so areas that keep raising cards cannot hold it up (round
+ * 6). Nothing queued, nothing asked again.
  */
 export async function takeAll(
   take: () => Promise<unknown>,
-  woken: () => number,
 ): Promise<unknown[]> {
-  const all: unknown[] = [];
-  let before: number;
-  do {
-    before = woken();
-    const cards = await take();
-    if (Array.isArray(cards)) all.push(...cards);
-  } while (woken() !== before);
-  return all;
+  const first = await take();
+  if (!Array.isArray(first) || first.length === 0) return [];
+  const second = await take();
+  return Array.isArray(second) ? [...first, ...second] : first;
 }
 
 /** What a card shows, from what arrived; the latest name wins on a repeat. */
