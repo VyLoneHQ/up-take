@@ -2313,13 +2313,21 @@ impl Detector {
             // the region looks like it is read as at a first reading, unless
             // one of UP-TAKE's own windows lies over it ([`SnapshotWatch::observe`]).
             if !reading.windowed
-                && let Some(Look {
-                    now: Some(found), ..
-                }) = snapshot.look(&reading)
+                && let Some(look) = snapshot.look(&reading)
             {
-                // An older search was of the other route's pictures.
-                snapshot.unfinished = None;
-                snapshot.showing = Some(found);
+                // An older search was of the other route's pictures. One of
+                // this reading that stopped at its cap goes on, and says what
+                // it finds as this reading would have: without a report
+                // (review of `#220`, round 11, finding 3).
+                snapshot.unfinished = look.stopped.map(|checked| Unfinished {
+                    reading,
+                    checked,
+                    was: None,
+                    overtaken: false,
+                });
+                if let Some(found) = look.now {
+                    snapshot.showing = Some(found);
+                }
             }
             return;
         }
@@ -9240,6 +9248,32 @@ mod snapshot_target {
         super::detail::TEST_BUDGET.with(|budget| budget.set(None));
     }
 
+    /// Review of `#220`, round 11, finding 3: the first reading by another
+    /// route says nothing, also when its search stops at the cap and the same
+    /// picture is searched on after it.
+    #[test]
+    fn a_stopped_search_of_another_routes_first_reading_reports_nothing() {
+        let mut detector = detector_of_the_bar();
+        let blank = painted((200, 150), [30, 40, 70], &[]);
+        assert_eq!(detector.observe(blank.clone()), None);
+        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(2_000)));
+        detector.rebase_at(slow_page_with_the_mark(0), std::time::Duration::ZERO);
+        for _ in 0..200 {
+            assert_eq!(detector.observe(slow_page_with_the_mark(0)), None);
+        }
+        super::detail::TEST_BUDGET.with(|budget| budget.set(None));
+        assert_eq!(
+            detector.snapshot_showing().map(|judged| judged.showing),
+            Some(true)
+        );
+        // Gone and back is told as ever.
+        assert_eq!(detector.observe(blank), None);
+        assert_eq!(
+            detector.observe(slow_page_with_the_mark(0)),
+            Some(Event::Matched)
+        );
+    }
+
     /// Review of `#220`, round 1, finding 1: a snapshot given back to a
     /// restarted watcher is searched by *Ignore the background* as it is
     /// now, in both directions, whatever it was when the snapshot was taken.
@@ -9607,7 +9641,8 @@ mod snapshot_target {
     ///    slowest measured (428 ms), room for a slower CI runner and no more,
     ///    so a search that got several times slower fails here.
     /// 3. **Total:** CI's release job on every push to a pull request, about
-    ///    ten pushes a pull request: some 48 s a pull request.
+    ///    ten pushes a pull request, and one run in the merge queue and one on
+    ///    `main` after it: twelve runs, some 58 s a pull request.
     /// 4. **Debug and release:** not both. Debug ran the same cases with a
     ///    20 s limit, half of it already spent by the 10 s search: it cost
     ///    27 s of every CI run and would fail on a runner half as fast,
