@@ -53,7 +53,9 @@
 //!   late, and one that goes and comes back while an older search is under
 //!   way can be missed.
 //! - A mark on a background of nearly its own colour (by the comparison rule
-//!   the two do not differ) has nothing to be told by, and is not found.
+//!   the two do not differ) has nothing to be told by, and is not found. Nor
+//!   is one whose outline only ever fades, no two neighbouring pixels of it
+//!   differing.
 
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
@@ -133,15 +135,21 @@ pub(super) struct Detail {
 
 /// A snapshot's known pixels by index ([`Detail::listed`]): the mark's
 /// first, so a position where the mark is not is given up at once; the rest;
-/// the edge, each pixel with the mark pixel beside it; and the mark's own
-/// inner edges, neighbours in it that differed when taken.
+/// the edge, each pixel with the mark pixel beside it; the mark's own inner
+/// edges, neighbours in it that differed when taken; and the places just
+/// outside the snapshot, left and top counted from its own, each with the
+/// mark pixel at the snapshot's border beside it.
 #[derive(Debug, Clone, Default)]
 struct Order {
     marks: Vec<u32>,
     rest: Vec<u32>,
     edge: Vec<(u32, u32)>,
     inner: Vec<(u32, u32)>,
+    beyond: Vec<((i64, i64), u32)>,
 }
+
+/// Two neighbouring places, from the snapshot's top left.
+type Pair = ((i64, i64), (i64, i64));
 
 impl Clone for Detail {
     fn clone(&self) -> Self {
@@ -298,6 +306,13 @@ impl Detail {
             if !self.mask[at] || !self.mark[at] {
                 continue;
             }
+            let (x, y) = ((at % w) as i64, (at / w) as i64);
+            for (dx, dy) in [(0, -1), (-1, 0), (1, 0), (0, 1)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if nx < 0 || ny < 0 || nx >= w as i64 || ny >= i64::from(self.height) {
+                    order.beyond.push(((nx, ny), at as u32));
+                }
+            }
             let right = (at % w + 1 < w).then_some(at + 1);
             for next in [right, Some(at + w)].into_iter().flatten() {
                 if next < self.mask.len() && self.mark[next] && self.differed(at, next) {
@@ -410,8 +425,11 @@ impl Detail {
     /// area's very edge is judged by the sides that show (review of `#220`,
     /// round 7, finding 3). Where none shows, the mark filling the reading,
     /// it is judged by its own inner edges in the same way (round 8, finding
-    /// 2): a mark of one flat colour has none, and a page of that colour
-    /// cannot be told from it.
+    /// 2). A mark of one flat colour has none: where the snapshot's border
+    /// cut it off, it is judged by what now lies beyond that border, which
+    /// the snapshot does not know but which must differ from the mark (round
+    /// 10, finding 1). With nothing of that to be seen either, a page of the
+    /// mark's colour cannot be told from it, and it holds nowhere.
     fn edge_holds(
         &self,
         picture: &impl Picture,
@@ -419,32 +437,38 @@ impl Detail {
         needed: u64,
         reads: &mut u64,
     ) -> bool {
-        self.pairs_hold(picture, at, &self.order.edge, needed, reads)
-            .or_else(|| self.pairs_hold(picture, at, &self.order.inner, needed, reads))
+        let w = self.width;
+        let place = |at: u32| (i64::from(at % w), i64::from(at / w));
+        let inside = |&(a, b): &(u32, u32)| (place(a), place(b));
+        let order = &self.order;
+        let mut hold = |pairs: &mut dyn ExactSizeIterator<Item = Pair>| {
+            Self::pairs_hold(picture, at, pairs, needed, reads)
+        };
+        hold(&mut order.edge.iter().map(inside))
+            .or_else(|| hold(&mut order.inner.iter().map(inside)))
+            .or_else(|| hold(&mut order.beyond.iter().map(|&(out, near)| (out, place(near)))))
             .unwrap_or(false)
     }
 
-    /// Whether, of `pairs` of the snapshot's pixels, placed at `x, y`, the
-    /// share that differ from each other in the reading reaches `needed`;
+    /// Whether, of `pairs` of places counted from the snapshot's top left,
+    /// with that at `x, y`, the share that differ from each other in the reading reaches `needed`;
     /// `None` when no pair can be seen.
     fn pairs_hold(
-        &self,
         picture: &impl Picture,
         (x, y): (i64, i64),
-        pairs: &[(u32, u32)],
+        pairs: &mut dyn ExactSizeIterator<Item = Pair>,
         needed: u64,
         reads: &mut u64,
     ) -> Option<bool> {
-        let w = self.width;
         let (pw, ph) = picture.size();
-        let place = |at: u32| -> Option<(u32, u32)> {
-            let px = u32::try_from(x + i64::from(at % w)).ok()?;
-            let py = u32::try_from(y + i64::from(at / w)).ok()?;
+        let place = |(px, py): (i64, i64)| -> Option<(u32, u32)> {
+            let px = u32::try_from(x + px).ok()?;
+            let py = u32::try_from(y + py).ok()?;
             (px < pw && py < ph).then_some((px, py))
         };
         let allowed = pairs.len() as u64 * (1000 - needed);
         let (mut edge, mut kept) = (0_u64, 0_u64);
-        for &(at, near) in pairs {
+        for (at, near) in pairs {
             *reads += 2;
             let (Some((px, py)), Some((qx, qy))) = (place(at), place(near)) else {
                 continue;
@@ -1568,7 +1592,13 @@ mod tests {
         // The contrast count may only leave out what the edge rule refuses.
         // A busy page of few colours, so that every kind of place turns up,
         // also at its borders, with nothing hidden and with a window over it.
-        let snapshot = snapshot_of_a_bar();
+        // The bar whole, and cut off by the snapshot's border.
+        for snapshot in [snapshot_of_a_bar(), snapshot_of_a_cut_off_bar()] {
+            contrast_leaves_out_only_what_the_edge_rule_refuses(&snapshot);
+        }
+    }
+
+    fn contrast_leaves_out_only_what_the_edge_rule_refuses(snapshot: &Detail) {
         let (left, top, width, height) = snapshot.mark_box;
         let mut state = 7_u32;
         for case in 0..40 {
@@ -1617,6 +1647,38 @@ mod tests {
             }
         }
         assert!(snapshot.found_in(&reading, (5, 5), 950, true));
+    }
+
+    /// A grey 10 by 4 bar at the bottom of a 10 by 14 snapshot whose border
+    /// cuts it off on three sides.
+    fn snapshot_of_a_cut_off_bar() -> Detail {
+        let mut taken = Plain::filled(10, 14, PAGE);
+        for y in 10..14 {
+            for x in 0..10 {
+                taken.set(x, y, [100, 100, 100]);
+            }
+        }
+        Detail::of(&taken, (0, 0), (10, 14))
+    }
+
+    #[test]
+    fn a_mark_the_snapshot_cut_off_is_found_with_its_known_side_out_of_sight() {
+        // Review of #220, round 10, finding 1, its case: the bar at the very
+        // top of the area, where the one side the snapshot knows is outside.
+        let snapshot = snapshot_of_a_cut_off_bar();
+        for top in [0, 1, 8] {
+            let mut reading = Plain::filled(16, 12, [30, 30, 30]);
+            for y in top..top + 4 {
+                for x in 3..13 {
+                    reading.set(x, y, [100, 100, 100]);
+                }
+            }
+            assert!(snapshot.found_in(&reading, (0, 0), 950, true), "at {top}");
+        }
+        for (width, height) in [(16, 12), (10, 4), (40, 40)] {
+            let flat = Plain::filled(width, height, [100, 100, 100]);
+            assert!(!snapshot.found_in(&flat, (0, 0), 950, true));
+        }
     }
 
     /// A 30 by 30 page with a 10 by 4 red bar at (10, 13), kept from five
