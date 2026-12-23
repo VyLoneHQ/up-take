@@ -42,15 +42,18 @@ export const DIRECTIONS: readonly PanelDirection[] = [
 /** How many percentages a bar may notify at on the way (Rust's `MARKS`). */
 export const MARKS = 4;
 
-/** Which of a watch area's events become a card (roadmap 1.65). */
-export type PanelNotify = 'never' | 'once' | 'each';
+/** Which of a watch area's events become a card while its notifications are
+ * on (roadmap 1.65). */
+export type PanelNotify = 'once' | 'each';
 
-/** The notification choices, in the order the panel shows them. */
-export const NOTIFY: readonly PanelNotify[] = ['never', 'once', 'each'];
+/** The event behaviours, in the order the panel shows them. */
+export const NOTIFY: readonly PanelNotify[] = ['once', 'each'];
 
 /** How a watch area reads and reports, as Rust's `Tuning` sends it. */
 export interface PanelTuning {
-  /** Which events become a card. */
+  /** Whether the area shows any card at all (roadmap 1.81). */
+  notifications: boolean;
+  /** Which events become a card, while `notifications` is on. */
   notify: PanelNotify;
   /** For `once`: how long without an event ends a burst, in ms. */
   calm_ms: number;
@@ -260,6 +263,7 @@ export function isPanelTuning(value: unknown): value is PanelTuning {
   if (typeof value !== 'object' || value === null) return false;
   const tuning = value as Record<string, unknown>;
   return (
+    typeof tuning.notifications === 'boolean' &&
     typeof tuning.notify === 'string' &&
     (NOTIFY as readonly string[]).includes(tuning.notify) &&
     isCount(tuning.calm_ms) &&

@@ -88,6 +88,7 @@ const WATCH = {
   watch: 'changes',
   held: false,
   tuning: {
+    notifications: true,
     notify: 'each',
     calm_ms: 150,
     gap_ms: 0,
@@ -161,8 +162,35 @@ test('each of the menu rows sends its own command', async () => {
   ).toBe(false);
 });
 
-// Roadmap 1.65, his choices of 2026-11-07: notifications (none, once, every
-// time), a quiet time for "once", a minimum gap, and a sampling slider.
+// Roadmap 1.81, his decisions of 2026-12-23: a switch for all of the area's
+// cards, and the event behaviour beside it offers no "none" of its own.
+test("a watch area's notifications are one switch, and the event behaviour has no none", async () => {
+  render(Page);
+  await settle();
+  const base = WATCH.tuning;
+  expect(switchNamed('Notifications').getAttribute('aria-checked')).toBe(
+    'true',
+  );
+  switchNamed('Notifications').click();
+  expect(lastSet()).toEqual([
+    'panel_set_tuning',
+    { tuning: { ...base, notifications: false } },
+  ]);
+  await settle();
+  expect(switchNamed('Notifications').getAttribute('aria-checked')).toBe(
+    'false',
+  );
+  const label = [...document.querySelectorAll('.label')].find(
+    (candidate) => candidate.textContent?.trim() === 'Event behaviour',
+  );
+  const choices = [
+    ...(label?.parentElement?.querySelectorAll('[role="radio"]') ?? []),
+  ].map((choice) => choice.textContent?.trim());
+  expect(choices).toEqual(['Once', 'Every time']);
+});
+
+// Roadmap 1.65, his choices of 2026-11-07: which events become a card (once,
+// every time), a quiet time for "once", a minimum gap, and a sampling slider.
 test("a watch area's tuning is sent whole with the one value changed", async () => {
   render(Page);
   await settle();

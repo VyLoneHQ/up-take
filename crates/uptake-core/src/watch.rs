@@ -1298,13 +1298,13 @@ const fn luma(r: u8, g: u8, b: u8) -> u8 {
     (weighted / 1000) as u8
 }
 
-/// Which of an area's events become a notification card (roadmap `1.65`,
-/// the maintainer's choice of 2026-11-07).
+/// Which of an area's events count for its notifications (roadmap `1.65`,
+/// the maintainer's choice of 2026-11-07), *Event behaviour* in the panel.
+/// Whether the area shows cards at all is [`Tuning::notifications`], so there
+/// is no choice of none here (the founder, 2026-12-23, roadmap `1.81`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Notify {
-    /// No card. The area still watches, and its events still count.
-    Never,
     /// One card per burst: the first event after [`Tuning::calm_ms`] without
     /// one.
     Once,
@@ -1320,7 +1320,12 @@ pub enum Notify {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Tuning {
-    /// Which events become a card.
+    /// Whether the area shows any notification card: the panel's
+    /// *Notifications* switch. Off is none at all, *snapshot taken* included
+    /// (the founder, 2026-12-23: *"None means absolutely none"*, roadmap
+    /// `1.81`). The area still watches, and its events still count.
+    pub notifications: bool,
+    /// Which events become a card, while [`Self::notifications`] is on.
     pub notify: Notify,
     /// For [`Notify::Once`]: how long without an event ends a burst, so the
     /// next event notifies again. His wish: *"the option to set a custom
@@ -1409,6 +1414,7 @@ pub const MARK_MAX: u8 = 99;
 impl Default for Tuning {
     fn default() -> Self {
         Self {
+            notifications: true,
             notify: Notify::Each,
             calm_ms: 200,
             gap_ms: 0,
@@ -1475,6 +1481,7 @@ impl Tuning {
     #[must_use]
     pub fn clamped(self) -> Self {
         Self {
+            notifications: self.notifications,
             notify: self.notify,
             calm_ms: self.calm_ms.clamp(CALM_MS.0, CALM_MS.1),
             gap_ms: self.gap_ms.min(GAP_MS_MAX),
@@ -1547,11 +1554,13 @@ impl EventGate {
             };
         }
         self.fired = Some(at);
-        let notifies = match tuning.notify {
-            Notify::Never => false,
-            Notify::Each => true,
-            Notify::Once => !std::mem::replace(&mut self.noticed, true),
-        };
+        // Off does not use up the burst's one card, so switching the
+        // notifications back on inside a burst still shows it.
+        let notifies = tuning.notifications
+            && match tuning.notify {
+                Notify::Each => true,
+                Notify::Once => !std::mem::replace(&mut self.noticed, true),
+            };
         Admitted {
             fires: true,
             notifies,
@@ -4991,15 +5000,39 @@ mod tuning_tests {
         assert_eq!(noticed, BURST);
     }
 
+    /// Roadmap `1.81`: with the notifications off the events still fire and
+    /// none becomes a card, whichever event behaviour is chosen.
     #[test]
-    fn never_fires_and_shows_no_card() {
-        let tuning = Tuning {
-            notify: Notify::Never,
+    fn notifications_off_fires_and_shows_no_card() {
+        for notify in [Notify::Once, Notify::Each] {
+            let tuning = Tuning {
+                notifications: false,
+                notify,
+                ..Tuning::default()
+            };
+            let (fired, noticed) = run(tuning, &BURST);
+            assert_eq!(fired, BURST);
+            assert!(noticed.is_empty(), "{notify:?}");
+        }
+    }
+
+    /// Roadmap `1.81`: events while the notifications are off do not use up
+    /// the one card of a burst.
+    #[test]
+    fn switched_back_on_inside_a_burst_once_still_shows_its_card() {
+        let on = Tuning {
+            notify: Notify::Once,
+            calm_ms: 150,
             ..Tuning::default()
         };
-        let (fired, noticed) = run(tuning, &BURST);
-        assert_eq!(fired, BURST);
-        assert!(noticed.is_empty());
+        let off = Tuning {
+            notifications: false,
+            ..on
+        };
+        let mut gate = EventGate::default();
+        assert!(!gate.admit(off, Duration::ZERO).notifies);
+        assert!(gate.admit(on, Duration::from_millis(100)).notifies);
+        assert!(!gate.admit(on, Duration::from_millis(200)).notifies);
     }
 
     /// Once: one card per burst, a burst ending after the chosen calm.
@@ -5055,6 +5088,7 @@ mod tuning_tests {
     #[test]
     fn values_from_the_page_are_kept_in_range() {
         let wild = Tuning {
+            notifications: false,
             notify: Notify::Each,
             calm_ms: u32::MAX,
             gap_ms: u32::MAX,
@@ -5070,6 +5104,7 @@ mod tuning_tests {
             colour_from_area: true,
         }
         .clamped();
+        assert!(!wild.notifications);
         assert_eq!(wild.colour, [1, 2, 3]);
         assert_eq!(wild.closeness_permille, super::CLOSENESS_PERMILLE.1);
         assert_eq!(wild.similarity_permille, super::SIMILARITY_PERMILLE.1);

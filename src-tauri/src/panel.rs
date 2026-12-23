@@ -821,6 +821,7 @@ mod tests {
             "Tuning",
             &Tuning::default(),
             &[
+                "notifications",
                 "notify",
                 "calm_ms",
                 "gap_ms",

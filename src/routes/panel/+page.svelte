@@ -220,7 +220,6 @@ function withMark(
 }
 
 const notifyLabel: Record<PanelNotify, TextKey> = {
-  never: 'panel.watch.notify.never',
   once: 'panel.watch.notify.once',
   each: 'panel.watch.notify.each',
 };
@@ -620,6 +619,25 @@ onMount(() => {
         />
       </label>
       {/if}
+      <div
+        class="toggle"
+        class:on={tuning.notifications}
+        role="switch"
+        tabindex="0"
+        aria-checked={tuning.notifications}
+        onclick={() => {
+          setTuning({ notifications: !tuning.notifications });
+          done();
+        }}
+        onkeydown={(event) =>
+          onSwitchKey(event, () => {
+            setTuning({ notifications: !tuning.notifications });
+            done();
+          })}
+      >
+        <span>{text(language, 'panel.notifications')}</span>
+        <span class="switch" aria-hidden="true"></span>
+      </div>
       <div class="field">
         <span class="label">{text(language, 'panel.watch.notify')}</span>
         <div class="choice" role="radiogroup">

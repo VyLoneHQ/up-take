@@ -931,7 +931,8 @@ trait Host {
     fn notify(&mut self, event: Event, id: AreaId, bounds: Rect);
     /// The snapshot the user asked area `id` for was taken: the area's
     /// flash and a card say so ([`snapshot_taken`]).
-    fn snapshot_taken(&mut self, id: AreaId, bounds: Rect);
+    /// `card` is the area's notifications switch: off, only the flash shows.
+    fn snapshot_taken(&mut self, id: AreaId, bounds: Rect, card: bool);
 }
 
 /// How an area was read from a held session, for [`Troubles`].
@@ -1082,8 +1083,8 @@ impl Host for AppHost<'_> {
     fn notify(&mut self, event: Event, id: AreaId, bounds: Rect) {
         notify(self.app, event, id, bounds);
     }
-    fn snapshot_taken(&mut self, id: AreaId, bounds: Rect) {
-        snapshot_taken(self.app, id, bounds);
+    fn snapshot_taken(&mut self, id: AreaId, bounds: Rect, card: bool) {
+        snapshot_taken(self.app, id, bounds, card);
     }
 }
 
@@ -1588,7 +1589,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                     // asked for, and is not shown. `|` and not `||`: the
                     // request is used up either way.
                     if replaced.is_some() | asked.remove(&target.id) {
-                        host.snapshot_taken(target.id, target.bounds);
+                        host.snapshot_taken(target.id, target.bounds, target.tuning.notifications);
                     }
                 }
             }
@@ -1675,11 +1676,14 @@ fn notify(app: &AppHandle, event: Event, id: AreaId, bounds: Rect) {
 
 /// Shows that area `id` took the snapshot its user asked for: the flash a
 /// Copy or a Save plays, and a card `<name> // Watch area · snapshot taken`
-/// (the founder, 2026-12-16, roadmap `1.80`). The card is the answer to the
-/// user's own act, like the flash, so the area's notification settings,
-/// which are about what the area sees, do not hold it back.
-fn snapshot_taken(app: &AppHandle, id: AreaId, bounds: Rect) {
+/// (the founder, 2026-12-16, roadmap `1.80`). With the area's notifications
+/// off, `card` is `false` and only the flash plays: off means no card at all
+/// (his decisions of 2026-12-23, roadmap `1.81`).
+fn snapshot_taken(app: &AppHandle, id: AreaId, bounds: Rect, card: bool) {
     crate::overlay::emit_flash(app, id);
+    if !card {
+        return;
+    }
     let name = {
         let store = app.state::<Mutex<AreaStore>>();
         let store = store.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1760,6 +1764,7 @@ mod tests {
             notified: Vec<Event>,
             /// The areas whose asked-for snapshot was shown as taken.
             taken: Vec<AreaId>,
+            taken_with_card: Vec<bool>,
             /// What the loop last asked to hold sessions for.
             held: Vec<Rect>,
             /// How many times it let them go.
@@ -1810,6 +1815,7 @@ mod tests {
                     captured: Vec::new(),
                     notified: Vec::new(),
                     taken: Vec::new(),
+                    taken_with_card: Vec::new(),
                     held: Vec::new(),
                     released: 0,
                     card: None,
@@ -1996,8 +2002,9 @@ mod tests {
             fn notify(&mut self, event: Event, _id: AreaId, _bounds: Rect) {
                 self.notified.push(event);
             }
-            fn snapshot_taken(&mut self, id: AreaId, _bounds: Rect) {
+            fn snapshot_taken(&mut self, id: AreaId, _bounds: Rect, card: bool) {
                 self.taken.push(id);
+                self.taken_with_card.push(card);
             }
         }
 
@@ -2323,6 +2330,27 @@ mod tests {
             assert_eq!(fake.taken, vec![id]);
             run(&mut fake, &mut memory, 4);
             assert_eq!(fake.taken, vec![id]);
+        }
+
+        /// Roadmap `1.81`: with the area's notifications off, a snapshot asked
+        /// for is still shown as taken, without its card.
+        #[test]
+        fn a_snapshot_taken_with_notifications_off_asks_for_no_card() {
+            let bounds = Rect::new(100, 100, 300, 200);
+            let mut list = targets_for(&[bounds], Watch::Snapshot);
+            list[0].tuning.snapshot = 1;
+            let mut fake = Fake::new(list);
+            fake.patch = Some((Rect::new(150, 130, 90, 60), 40));
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            fake.targets[0].tuning.snapshot = 2;
+            fake.targets[0].tuning.notifications = false;
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(fake.taken_with_card, vec![false]);
+            fake.targets[0].tuning.snapshot = 3;
+            fake.targets[0].tuning.notifications = true;
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(fake.taken_with_card, vec![false, true]);
         }
 
         /// Roadmap `1.80`: choosing *Notify when it looks like a snapshot*
@@ -3637,7 +3665,7 @@ mod tests {
             assert_eq!(fake.captured.len(), 5, "one reading a second");
 
             list[0].tuning = uptake_core::watch::Tuning {
-                notify: uptake_core::watch::Notify::Never,
+                notifications: false,
                 ..uptake_core::watch::Tuning::default()
             };
             let mut fake = Fake::new(list);
