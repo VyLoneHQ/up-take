@@ -167,14 +167,13 @@ test('each of the menu rows sends its own command', async () => {
 test("a watch area's notifications are one switch, and the event behaviour has no none", async () => {
   render(Page);
   await settle();
-  const base = WATCH.tuning;
   expect(switchNamed('Notifications').getAttribute('aria-checked')).toBe(
     'true',
   );
   switchNamed('Notifications').click();
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { tuning: { ...base, notifications: false } },
+    { change: { notifications: false } },
   ]);
   await settle();
   expect(switchNamed('Notifications').getAttribute('aria-checked')).toBe(
@@ -194,19 +193,18 @@ test("a watch area's notifications are one switch, and the event behaviour has n
 test("a watch area's tuning is sent whole with the one value changed", async () => {
   render(Page);
   await settle();
-  const base = WATCH.tuning;
   expect(document.body.textContent).not.toContain('Quiet time before the next');
   button('Once').click();
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { tuning: { ...base, notify: 'once' } },
+    { change: { notify: 'once' } },
   ]);
   await settle();
   expect(document.body.textContent).toContain('Quiet time before the next');
   button('1 s').click();
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { tuning: { ...base, notify: 'once', gap_ms: 1_000 } },
+    { change: { gap_ms: 1_000 } },
   ]);
   const sliders = document.querySelectorAll<HTMLInputElement>(
     'input[type="range"]',
@@ -218,7 +216,7 @@ test("a watch area's tuning is sent whole with the one value changed", async () 
   expect(lastSet()).toEqual([
     'panel_set_tuning',
     {
-      tuning: { ...base, notify: 'once', gap_ms: 1_000, sample_ms: 5_000 },
+      change: { sample_ms: 5_000 },
     },
   ]);
   await settle();
@@ -228,7 +226,6 @@ test("a watch area's tuning is sent whole with the one value changed", async () 
 test("a watch area's tolerance runs from any change to the whole area (1.61)", async () => {
   render(Page);
   await settle();
-  const base = WATCH.tuning;
   expect(document.body.textContent).toContain('How much must change');
   expect(document.body.textContent).toContain('Any change');
   const share = document.querySelectorAll<HTMLInputElement>(
@@ -238,7 +235,7 @@ test("a watch area's tolerance runs from any change to the whole area (1.61)", a
   share.dispatchEvent(new Event('input', { bubbles: true }));
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { tuning: { ...base, share_permille: 1_000 } },
+    { change: { share_permille: 1_000 } },
   ]);
   await settle();
   expect(document.body.textContent).toContain('100% of the area');
@@ -287,7 +284,7 @@ test('every slider moves 1% a step, and 10% with Ctrl held', async () => {
   share.dispatchEvent(new Event('input', { bubbles: true }));
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { tuning: { ...WATCH.tuning, share_permille: 370 } },
+    { change: { share_permille: 370 } },
   ]);
   await settle();
   expect(document.body.textContent).toContain('37% of the area');
@@ -363,7 +360,7 @@ test('the bar mode shows its direction and its percentages', async () => {
   button('Right').click();
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { tuning: { ...WATCH.tuning, direction: 'right_to_left' } },
+    { change: { direction: 'right_to_left' } },
   ]);
   const marks = () => [
     ...document.querySelectorAll<HTMLInputElement>('input[type="range"]'),
@@ -378,9 +375,7 @@ test('the bar mode shows its direction and its percentages', async () => {
   expect(lastSet()).toEqual([
     'panel_set_tuning',
     {
-      tuning: {
-        ...WATCH.tuning,
-        direction: 'right_to_left',
+      change: {
         marks: [20, 0, 0, 0],
       },
     },
@@ -419,8 +414,7 @@ test('the colour mode shows its colour, its closeness and its share', async () =
   expect(lastSet()).toEqual([
     'panel_set_tuning',
     {
-      tuning: {
-        ...WATCH.tuning,
+      change: {
         colour: [255, 128, 0],
         colour_from_area: false,
       },
@@ -444,10 +438,7 @@ test('the colour mode shows its colour, its closeness and its share', async () =
   expect(lastSet()).toEqual([
     'panel_set_tuning',
     {
-      tuning: {
-        ...WATCH.tuning,
-        colour: [255, 128, 0],
-        colour_from_area: false,
+      change: {
         closeness_permille: 250,
       },
     },
@@ -471,10 +462,7 @@ test('the snapshot mode shows its similarity and takes a new snapshot', async ()
   expect(document.body.textContent).toContain('95% of the area');
   expect(document.body.textContent).not.toContain('How much must change');
   button('Take a new snapshot').click();
-  expect(lastSet()).toEqual([
-    'panel_set_tuning',
-    { tuning: { ...WATCH.tuning, snapshot: 1 } },
-  ]);
+  expect(lastSet()).toEqual(['panel_set_tuning', { change: { snapshot: 1 } }]);
   const similarity = document.querySelector<HTMLInputElement>(
     'input[type="range"]',
   );
@@ -483,7 +471,7 @@ test('the snapshot mode shows its similarity and takes a new snapshot', async ()
   similarity.dispatchEvent(new Event('input', { bubbles: true }));
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { tuning: { ...WATCH.tuning, snapshot: 1, similarity_permille: 800 } },
+    { change: { similarity_permille: 800 } },
   ]);
 });
 
@@ -513,7 +501,7 @@ test('the bar mode offers Auto first and sends it', async () => {
   radios[0]?.click();
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { tuning: { ...WATCH.tuning, direction: 'auto' } },
+    { change: { direction: 'auto' } },
   ]);
 });
 

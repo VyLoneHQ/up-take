@@ -109,13 +109,13 @@ function setWatch(watch: PanelWatch): void {
   done();
 }
 
-// A watch area's tuning (roadmap 1.65): sent whole, with one value changed;
-// Rust keeps each in its range.
+// A watch area's tuning (roadmap 1.65): only what changed is sent, and Rust
+// changes that alone, so a view read before another change cannot undo it
+// (review of #224, round 9). Rust keeps each value in its range.
 function setTuning(change: Partial<PanelTuning>): void {
   if (!view?.tuning) return;
-  const tuning = { ...view.tuning, ...change };
-  view.tuning = tuning;
-  void invoke('panel_set_tuning', { tuning }).catch(() => {});
+  view.tuning = { ...view.tuning, ...change };
+  void invoke('panel_set_tuning', { change }).catch(() => {});
 }
 
 const number = (value: number): string =>

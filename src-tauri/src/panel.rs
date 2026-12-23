@@ -703,14 +703,38 @@ pub fn panel_set_watch(app: AppHandle, watch: Watch) -> Result<(), String> {
     Ok(())
 }
 
-/// IPC surface: how the open watch area reads and reports (roadmap `1.65`).
-/// Each value is kept in its range by the store, whatever the page sent.
+/// What the page changed of a [`Tuning`], by its fields' wire names.
+type TuningChange = serde_json::Map<String, serde_json::Value>;
+
+/// IPC surface: changes how the open watch area reads and reports (roadmap
+/// `1.65`). Only the fields in `change`: the page's view can be older than
+/// another change, and sent whole it undid it, the notifications switch above
+/// all (review of `#224`, round 9). Each value is kept in its range by the
+/// store, whatever the page sent.
 #[tauri::command]
-pub fn panel_set_tuning(app: AppHandle, tuning: Tuning) -> Result<(), String> {
-    if with_open_area(|id| crate::overlay::set_area_tuning(&app, id, tuning)) == Some(true) {
+pub fn panel_set_tuning(app: AppHandle, change: TuningChange) -> Result<(), String> {
+    let mut refused = None;
+    let done = with_open_area(|id| {
+        crate::overlay::update_area_tuning(&app, id, |tuning| match changed_by(*tuning, &change) {
+            Ok(new) => *tuning = new,
+            Err(error) => refused = Some(error),
+        })
+    });
+    if done == Some(true) {
         changed(&app)?;
     }
-    Ok(())
+    refused.map_or(Ok(()), Err)
+}
+
+/// `tuning` with the fields in `change` as they say, and the others as they
+/// are.
+fn changed_by(tuning: Tuning, change: &TuningChange) -> Result<Tuning, String> {
+    let mut all = serde_json::to_value(tuning).map_err(|error| error.to_string())?;
+    for (name, value) in change {
+        *all.get_mut(name)
+            .ok_or_else(|| format!("not a watch setting: {name}"))? = value.clone();
+    }
+    serde_json::from_value(all).map_err(|error| error.to_string())
 }
 
 /// IPC surface: pauses or resumes the open area (`ADR-0053`).
@@ -731,6 +755,33 @@ mod tests {
 
     const MONITOR: Rect = Rect::new(0, 0, 1920, 1080);
     const SIZE: (u32, u32) = (280, 200);
+
+    /// Review of `#224`, round 9: the page sends what the user changed, and
+    /// everything else stays as it is, whatever the page last read.
+    #[test]
+    fn a_change_of_one_setting_leaves_the_others() {
+        let now = Tuning {
+            notifications: false,
+            colour: [1, 2, 3],
+            ..Tuning::default()
+        };
+        let change = |json: serde_json::Value| match json {
+            serde_json::Value::Object(change) => super::changed_by(now, &change),
+            _ => unreachable!("an object"),
+        };
+        let expected = Tuning {
+            share_permille: 370,
+            ..now
+        };
+        assert_eq!(
+            change(serde_json::json!({ "share_permille": 370 })),
+            Ok(expected)
+        );
+        assert_eq!(change(serde_json::json!({})), Ok(now));
+        // A name or a value that is none is refused, not read as a default.
+        assert!(change(serde_json::json!({ "share": 370 })).is_err());
+        assert!(change(serde_json::json!({ "share_permille": "all" })).is_err());
+    }
 
     /// Beside the area, on the side with the most room that fits.
     #[test]

@@ -1693,21 +1693,12 @@ pub(crate) fn set_area_watch(app: &AppHandle, id: AreaId, watch: Watch) -> bool 
     changed
 }
 
-/// Sets how a watch area reads and reports (roadmap `1.65`) and wakes the
+/// Changes how a watch area reads and reports (roadmap `1.65`) and wakes the
 /// watcher, which reads the new tuning on its next look. Returns whether it
-/// changed.
-pub(crate) fn set_area_tuning(
-    app: &AppHandle,
-    id: AreaId,
-    tuning: uptake_core::watch::Tuning,
-) -> bool {
-    update_area_tuning(app, id, |current| *current = tuning)
-}
-
-/// [`set_area_tuning`] for a part of it: `change` is given the tuning as it
-/// is now, under the store's lock, so what it leaves alone stays as the user
-/// has it. A colour read in the background wrote back all of an older one,
-/// and could switch the notifications on again (review of `#224`, round 8).
+/// changed. `change` is given the tuning as it is now, under the store's
+/// lock, so what it leaves alone stays as the user has it: a colour read in
+/// the background wrote back all of an older one, and could switch the
+/// notifications on again (review of `#224`, round 8).
 pub(crate) fn update_area_tuning(
     app: &AppHandle,
     id: AreaId,
@@ -1723,22 +1714,26 @@ pub(crate) fn update_area_tuning(
 }
 
 /// [`update_area_tuning`] without the app: `withdraw` takes the cards of an
-/// area that shows none from now on.
+/// area whose notifications were just switched off. Not at any other change
+/// while they are off: that one could take a card raised after they were on
+/// again (review of `#224`, round 9).
 fn change_tuning(
     store: &Mutex<AreaStore>,
     id: AreaId,
     change: impl FnOnce(&mut uptake_core::watch::Tuning),
     withdraw: impl FnOnce(u64),
 ) -> bool {
-    let (changed, notifications) = {
+    let (changed, switched_off) = {
         let mut store = lock(store);
         let Some(mut tuning) = store.get(id).map(|area| area.tuning) else {
             return false;
         };
+        let were_on = tuning.notifications;
         change(&mut tuning);
-        (store.set_tuning(id, tuning), tuning.notifications)
+        let switched_off = were_on && !tuning.notifications;
+        (store.set_tuning(id, tuning), switched_off)
     };
-    if changed && !notifications {
+    if changed && switched_off {
         // After the store has the choice: a card is queued under the store's
         // lock (`watch::with_card`), so none can follow this.
         withdraw(id.get());
@@ -3665,10 +3660,9 @@ mod tests {
         let colour = |tuning: &mut uptake_core::watch::Tuning| tuning.colour = [4, 5, 6];
         assert!(change_tuning(&store, id, colour, withdraw));
         assert_eq!(shows(), Some(false));
-        // Nothing changed, nothing withdrawn.
-        let before = withdrawn.borrow().len();
+        // Only the switch going off withdraws, once.
         assert!(!change_tuning(&store, id, |_| {}, withdraw));
-        assert_eq!(withdrawn.borrow().len(), before);
+        assert_eq!(withdrawn.borrow().len(), 1);
     }
 
     #[test]

@@ -1693,8 +1693,9 @@ fn raised(
 }
 
 /// Shows that area `id` took the snapshot its user asked for: the flash a
-/// Copy or a Save plays, and a card `<name> // Watch area · snapshot taken`
-/// (the founder, 2026-12-16, roadmap `1.80`).
+/// Copy or a Save plays, always, and a card `<name> // Watch area · snapshot
+/// taken` while its notifications are on (the founder, 2026-12-16, roadmap
+/// `1.80`, and 2026-12-23, `1.81`).
 fn snapshot_taken(app: &AppHandle, id: AreaId, bounds: Rect) {
     show_taken(
         app.state::<Mutex<AreaStore>>().inner(),
