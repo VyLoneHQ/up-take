@@ -1151,8 +1151,20 @@ struct Stored {
 /// memory only, like the snapshot.
 static STORED: Mutex<Option<HashMap<AreaId, Stored>>> = Mutex::new(None);
 
-/// A snapshot was taken for area `id`: the panel shows it from now on.
+/// A snapshot was taken for area `id`: the panel shows it from now on. Not
+/// one taken while the area was given another choice: the next pass drops it
+/// ([`note_watch_chosen`]), also when the area is back on *Snapshot* by then
+/// (review of `#221`, round 3).
 fn keep_stored(id: AreaId, number: u32, reference: &uptake_core::watch::Reference) {
+    // Held to the end, as [`note_watch_chosen`] does, so that it drops the
+    // picture or is seen here.
+    let notes = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
+    if notes
+        .as_ref()
+        .is_some_and(|notes| notes.rechosen.contains(&id))
+    {
+        return;
+    }
     static SERIAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     STORED
@@ -2330,6 +2342,9 @@ mod tests {
             assert!(again.is_some_and(|again| again != serial), "{again:?}");
             // And dropped as soon as the choice changes, before any pass.
             crate::watch::note_watch_chosen(id);
+            assert_eq!(crate::watch::stored_snapshot(id, 1), None);
+            // Also when a capture under way then finishes.
+            crate::watch::keep_stored(id, 1, &reference);
             assert_eq!(crate::watch::stored_snapshot(id, 1), None);
         }
 

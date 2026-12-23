@@ -496,6 +496,7 @@ test('a snapshot area has an ignore-the-background switch', async () => {
 test('a snapshot area shows its own stored snapshot', async () => {
   // Each picture's address says which bytes it was made of, and is its own.
   const live = new Set<string>();
+  const { createObjectURL, revokeObjectURL } = URL;
   let made = 0;
   URL.createObjectURL = (blob: Blob | MediaSource) => {
     made += 1;
@@ -585,6 +586,7 @@ test('a snapshot area shows its own stored snapshot', async () => {
     await show(null);
     expect(live.size).toBe(0);
   } finally {
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
     if (others) vi.mocked(invoke).mockImplementation(others);
   }
 });
