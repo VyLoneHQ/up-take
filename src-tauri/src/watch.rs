@@ -1154,16 +1154,18 @@ static STORED: Mutex<Option<HashMap<AreaId, Stored>>> = Mutex::new(None);
 /// A snapshot was taken for area `id`: the panel shows it from now on. Not
 /// one taken while the area was given another choice: the next pass drops it
 /// ([`note_watch_chosen`]), also when the area is back on *Snapshot* by then
-/// (review of `#221`, round 3).
-fn keep_stored(id: AreaId, number: u32, reference: &uptake_core::watch::Reference) {
+/// (review of `#221`, round 3). Nor one from a capture during which a picture
+/// was chosen from a file: that is the area's snapshot, taken up by the next
+/// pass (review of `#225`, round 2). Returns whether it was kept.
+fn keep_stored(id: AreaId, number: u32, reference: &uptake_core::watch::Reference) -> bool {
     // Held to the end, as [`note_watch_chosen`] does, so that it drops the
     // picture or is seen here.
     let notes = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
-    if notes
-        .as_ref()
-        .is_some_and(|notes| notes.rechosen.contains(&id))
-    {
-        return;
+    if notes.as_ref().is_some_and(|notes| {
+        let other = |(chosen, _): &(u32, _)| *chosen != number;
+        notes.rechosen.contains(&id) || notes.chosen.get(&id).is_some_and(other)
+    }) {
+        return false;
     }
     static SERIAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1179,6 +1181,7 @@ fn keep_stored(id: AreaId, number: u32, reference: &uptake_core::watch::Referenc
                 reference: reference.clone(),
             },
         );
+    true
 }
 
 /// Drops area `id`'s stored snapshot. Returns whether it had one.
@@ -1725,8 +1728,8 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
             let showing = watcher.detector.snapshot_showing();
             match snapshots.get_mut(&target.id) {
                 Some(kept) if kept.number == number => kept.showing = showing,
+                _ if !keep_stored(target.id, number, taken) => {}
                 _ => {
-                    keep_stored(target.id, number, taken);
                     snapshots.insert(
                         target.id,
                         KeptSnapshot {
@@ -1864,6 +1867,8 @@ mod tests {
             /// The page's scale ([`Host::mark_seen`]).
             scale: f64,
             state: (OverlayState, bool),
+            /// A picture chosen from a file while the next capture runs.
+            chosen_in_capture: Option<(AreaId, (u32, uptake_core::watch::Reference))>,
             /// Applied to `state` right after the first capture of a pass.
             state_after_capture: Option<(OverlayState, bool)>,
             /// What `in_gesture` answers, in order; then `None`.
@@ -1920,6 +1925,7 @@ mod tests {
                 Self {
                     targets,
                     state: (OverlayState::Living, false),
+                    chosen_in_capture: None,
                     state_after_capture: None,
                     gestures: VecDeque::new(),
                     still: true,
@@ -2011,6 +2017,16 @@ mod tests {
                 if self.unready > 0 {
                     self.unready -= 1;
                     return Ok(None);
+                }
+                if let Some((id, chosen)) = self.chosen_in_capture.take() {
+                    // For this pass's own look at the notes, and the next's.
+                    crate::watch::NOTES
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get_or_insert_with(crate::watch::Notes::default)
+                        .chosen
+                        .insert(id, chosen.clone());
+                    self.notes.chosen.insert(id, chosen);
                 }
                 if let Some(state) = self.state_after_capture.take() {
                     self.state = state;
@@ -2428,7 +2444,10 @@ mod tests {
         /// Roadmap `1.77`, *Choose an image...*: a picture from a file is what
         /// the area looks for from then on, in place of the snapshot it took,
         /// and is what the panel shows; also when the pass that hears of it
-        /// read the area just before, and when the area is paused.
+        /// read the area just before, when it was chosen during the capture
+        /// that would have been the area's own snapshot, and when the area is
+        /// paused. On the screen already then, it is reported once it has
+        /// gone and come back.
         #[test]
         fn a_chosen_picture_is_the_areas_snapshot() {
             // What the fake screen shows: a square of one grey on another.
@@ -2472,6 +2491,45 @@ mod tests {
                 fake.patch = Some((Rect::new(300, 220, 40, 20), mark));
                 run(&mut fake, &mut memory, 3);
                 assert_eq!(fake.notified.len(), 1, "late: {late}");
+            }
+            for (case, paused) in [("9177013", true), ("9177014", false)] {
+                let mut list = targets_for(&[Rect::new(100, 100, 300, 200)], Watch::Snapshot);
+                list[0].tuning.snapshot = 1;
+                list[0].id = serde_json::from_str(case).unwrap_or_else(|_| unreachable!("an id"));
+                let id = list[0].id;
+                let mut fake = Fake::new(list);
+                fake.level = page;
+                fake.patch = Some((Rect::new(300, 220, 40, 20), mark));
+                let mut memory = Memory::default();
+                if paused {
+                    run(&mut fake, &mut memory, 4);
+                    let mut target = fake.targets.remove(0);
+                    fake.resting = vec![id];
+                    fake.notes.chosen.insert(id, (2, reference.clone()));
+                    run(&mut fake, &mut memory, 1);
+                    assert!(crate::watch::stored_snapshot(id, 2).is_some(), "at once");
+                    target.tuning.snapshot = 2;
+                    fake.targets.push(target);
+                    fake.resting.clear();
+                } else {
+                    fake.chosen_in_capture = Some((id, (2, reference.clone())));
+                    while fake.chosen_in_capture.is_some() {
+                        run(&mut fake, &mut memory, 1);
+                    }
+                    assert_eq!(crate::watch::stored_snapshot(id, 1), None, "not its own");
+                    assert!(fake.changed.is_empty(), "{:?}", fake.changed);
+                    fake.targets[0].tuning.snapshot = 2;
+                }
+                run(&mut fake, &mut memory, 3);
+                let stored = crate::watch::stored_snapshot(id, 2)
+                    .and_then(crate::watch::stored_snapshot_picture);
+                assert_eq!(stored.as_ref(), Some(&picture), "paused: {paused}");
+                assert!(fake.notified.is_empty(), "already there: {paused}");
+                fake.patch = None;
+                run(&mut fake, &mut memory, 3);
+                fake.patch = Some((Rect::new(300, 220, 40, 20), mark));
+                run(&mut fake, &mut memory, 3);
+                assert_eq!(fake.notified.len(), 1, "back: {paused}");
             }
         }
 

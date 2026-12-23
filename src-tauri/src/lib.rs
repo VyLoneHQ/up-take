@@ -154,9 +154,10 @@ pub fn run() -> tauri::Result<()> {
         .register_asynchronous_uri_scheme_protocol(captures::SCHEME, |ctx, request, responder| {
             responder.respond(captures::serve(ctx, request));
         })
-        // Used only from Rust, and only to report a failed hotkey registration
-        // (architecture §4). No frontend capability grants it, so the WebView
-        // cannot open dialogs.
+        // Used only from Rust: to report a failure (architecture §4) and to
+        // choose an image file for a snapshot (roadmap 1.77). No frontend
+        // capability grants it: the WebView can ask for the panel's command
+        // that opens the file dialog, and for no dialog of its own.
         .plugin(tauri_plugin_dialog::init())
         // The freeze probe's IPC endpoint is registered in debug builds only.
         // Nothing stamps a probe in release, so the release form was an inert

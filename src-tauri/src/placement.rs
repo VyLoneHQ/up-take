@@ -3139,7 +3139,10 @@ fn handle_mouse(wparam: WPARAM, lparam: LPARAM) -> bool {
             // still-held button is one the same gesture can dismiss by accident.
             // Not over the first-run coach: the menu would open for whatever
             // area sits under the panel, which the user cannot see.
+            // Nor while an image file is chosen for the panel's area: neither
+            // the menu nor another area's panel opens behind that dialog.
             if mode() != Mode::Hidden
+                && !crate::panel::is_choosing()
                 && crate::first_run::hit(point).is_none()
                 && let Some(app) = APP.get()
             {
@@ -4429,10 +4432,6 @@ fn ctrl_held() -> bool {
 /// the click also used). Closes any open menu either way, and with no area
 /// under `point` the click has nothing to act on.
 fn open_panel(app: &AppHandle, point: Point) {
-    // The panel stays while an image file is chosen for its area.
-    if crate::panel::is_choosing() {
-        return;
-    }
     close_menu(app);
     match pointer_target(app, point) {
         Some(area) => crate::panel::open(app, area.id, point),
@@ -7065,9 +7064,13 @@ mod tests {
         assert!(body.contains("pointer_target(app, point)"));
         assert!(body.contains("Some(area) => crate::panel::open(app, area.id, point)"));
         assert!(body.contains("None => crate::panel::close(app)"));
-        // Not while a file is chosen, asked before either (review of `#225`).
-        let choosing = body.find("if crate::panel::is_choosing() {\n        return;");
-        assert!(choosing.is_some() && choosing < body.find("close_menu(app);"));
+        // Neither opens while a file is chosen (review of `#225`).
+        let release = source
+            .split("WM_RBUTTONUP if RIGHT_PENDING.swap(false, Ordering::SeqCst) => {")
+            .nth(1)
+            .and_then(|rest| rest.split("match right_click_opens(ctrl_held()) {").next())
+            .unwrap_or_default();
+        assert!(release.contains("&& !crate::panel::is_choosing()"));
     }
 
     /// `open_menu` needs an `AppHandle`, so this reads its source, with the
