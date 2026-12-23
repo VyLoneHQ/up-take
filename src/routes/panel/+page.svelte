@@ -550,9 +550,13 @@ onMount(() => {
           <span class="label"
             >{text(language, 'panel.watch.similarity')}
             <span class="value"
-              >{fill(language, 'panel.watch.share.percent', {
-                n: number(tuning.similarity_permille / 10),
-              })}</span
+              >{fill(
+                language,
+                tuning.ignore_background
+                  ? 'panel.watch.similarity.without_background'
+                  : 'panel.watch.share.percent',
+                { n: number(tuning.similarity_permille / 10) },
+              )}</span
             ></span
           >
           <input

@@ -73,8 +73,9 @@ export interface PanelTuning {
   /** For "colour": how close a cell must be, in thousandths of the largest
    * distance, 10 to 1000 (Rust's `CLOSENESS_PERMILLE`). */
   closeness_permille: number;
-  /** For "snapshot": how much of the area must look as it did, in
-   * thousandths, 10 to 1000 (Rust's `SIMILARITY_PERMILLE`). */
+  /** For "snapshot": how much of the snapshot must look as it did, or with
+   * {@link PanelTuning.ignore_background} of its mark, in thousandths,
+   * 10 to 1000 (Rust's `SIMILARITY_PERMILLE`). */
   similarity_permille: number;
   /** For "snapshot": which snapshot; counting it up asks for a new one. */
   snapshot: number;

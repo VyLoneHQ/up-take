@@ -44,8 +44,16 @@
 //! below [`CANDIDATES`] others is not found. Correlation ranks a true match
 //! near the top unless the misses it allows are large and many; the tests
 //! below pin the cases this repository cares about. With *Ignore the
-//! background* on there is no such limit: every position that could match is
-//! checked, over several searches where one reaches its cap.
+//! background* on there is no such limit, and these instead:
+//!
+//! - A search that reaches its cap ([`READ_BUDGET`]) goes on at later
+//!   readings, and the watch rests between readings in proportion to what one
+//!   costs. Only a page with very many near-copies of the mark, each with
+//!   edges of its own, gets there; on one, a mark can be reported minutes
+//!   late, and one that goes and comes back while an older search is under
+//!   way can be missed.
+//! - A mark on a background of nearly its own colour (by the comparison rule
+//!   the two do not differ) has nothing to be told by, and is not found.
 
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
@@ -79,9 +87,8 @@ const BATCH: usize = 4096;
 
 /// With *Ignore the background*, the most pixels one search reads while it
 /// checks positions by the rule: a page of very many near-copies of the mark
-/// is given up at that, and searched on at the next reading, two seconds
-/// later at most ([`Detail::found_by_rule`]; the founder's decision of
-/// 2026-12-17, *"a fixed cap on positions checked so it never hangs"*). It is
+/// is given up at that, and searched on at the next reading
+/// ([`Detail::found_by_rule`]; the founder's decision of 2026-12-17, *"a fixed cap on positions checked so it never hangs"*). It is
 /// looked at after each position, so a search may read past it by the one
 /// position it was at, and the place the snapshot was taken is checked
 /// before it counts: a few pixels each where the mark is not, at most three
@@ -597,9 +604,10 @@ impl Detail {
     /// Every position that could match is checked, nearest the mark's
     /// colours first ([`Self::scores`]), until one matches: a position is
     /// left out only when its colours are too far from the mark's for any
-    /// match (the bound there), so no look-alike can hide the mark. The edge
-    /// is checked before the mark, so a flat stretch of the mark's colour is
-    /// given up within a few pixels. The checks stop after [`READ_BUDGET`]
+    /// match (the bound there), or when there is too little contrast round it
+    /// for the edge rule to hold ([`Contrast`]), so no look-alike can hide the
+    /// mark, and a flat stretch of the mark's colour costs four reads of a
+    /// table a position. The checks stop after [`READ_BUDGET`]
     /// pixel reads, so a page of very many near-copies of the mark cannot
     /// hold the watch up: the search is then [`Search::Unfinished`], with
     /// how many positions it checked, and the same reading searched again
@@ -617,6 +625,8 @@ impl Detail {
         // snapshot's top left lies up and left of it.
         let (left, top, _, _) = self.mark_box;
         let mut near = self.scores(picture, true, needed_permille);
+        let contrast = Contrast::of(picture);
+        near.retain(|&(_, x, y)| self.may_stand_out(&contrast, x, y, needed_permille));
         let mut reads = 0_u64;
         let mut checked = 0_usize;
         let mut rest = &mut near[..];
@@ -651,6 +661,32 @@ impl Detail {
             rest = later;
         }
         Search::Absent
+    }
+
+    /// Whether the edge rule ([`Self::edge_holds`]) can hold with the mark's
+    /// box at `x, y`: `false` only where it cannot. The pairs it counts are
+    /// neighbours in the box and one pixel round it, so no more of them
+    /// differ than there are differing neighbours there. With all of them to
+    /// be seen that must reach the needed share of them; otherwise at least
+    /// one must differ.
+    fn may_stand_out(&self, contrast: &Contrast, x: u32, y: u32, needed_permille: u16) -> bool {
+        let needed = u64::from(needed_permille.min(1000));
+        let (_, _, width, height) = self.mark_box;
+        let (right, bottom) = (x + width + 1, y + height + 1);
+        let whole = x > 0
+            && y > 0
+            && right <= contrast.width
+            && bottom <= contrast.height
+            && !contrast.any_hidden;
+        let differing = contrast.within(
+            (x.saturating_sub(1), y.saturating_sub(1)),
+            (right.min(contrast.width), bottom.min(contrast.height)),
+        );
+        if whole && !self.order.edge.is_empty() {
+            differing * 1000 >= self.order.edge.len() as u64 * needed
+        } else {
+            needed == 0 || differing > 0
+        }
     }
 
     /// Every position's score, from the Fourier transform.
@@ -957,6 +993,54 @@ fn centre(plane: &mut [Complex<f32>]) -> Complex<f32> {
         *z -= mean;
     }
     mean
+}
+
+/// Where a reading's neighbouring pixels differ from each other by the
+/// comparison rule, summed, so the count in any rectangle takes four reads.
+struct Contrast {
+    width: u32,
+    height: u32,
+    /// `(width + 1) * (height + 1)` sums, row-major, of how many of its right
+    /// and lower neighbours each pixel differs from.
+    sums: Vec<u32>,
+    /// Whether any pixel is hidden: a pair with one is not counted by the
+    /// edge rule, so how many it counts is then not known here.
+    any_hidden: bool,
+}
+
+impl Contrast {
+    fn of(picture: &impl Picture) -> Self {
+        let (width, height) = picture.size();
+        let stride = width as usize + 1;
+        let mut sums = vec![0_u32; stride * (height as usize + 1)];
+        let mut any_hidden = false;
+        for y in 0..height {
+            let mut row = 0;
+            for x in 0..width {
+                any_hidden |= picture.hidden_at(x, y);
+                let (luma, colour) = (picture.luma_at(x, y), picture.colour_of(x, y));
+                row += u32::from(x + 1 < width && differs(picture, x + 1, y, luma, colour));
+                row += u32::from(y + 1 < height && differs(picture, x, y + 1, luma, colour));
+                let at = (y as usize + 1) * stride + x as usize + 1;
+                sums[at] = sums[at - stride] + row;
+            }
+        }
+        Self {
+            width,
+            height,
+            sums,
+            any_hidden,
+        }
+    }
+
+    /// How many differing neighbours the pixels from `from` up to, not
+    /// including, `to` have.
+    fn within(&self, from: (u32, u32), to: (u32, u32)) -> u64 {
+        let at = |x: u32, y: u32| {
+            u64::from(self.sums[y as usize * (self.width as usize + 1) + x as usize])
+        };
+        at(to.0, to.1) + at(from.0, from.1) - at(from.0, to.1) - at(to.0, from.1)
+    }
 }
 
 /// Whether the reading's pixel at `x, y` differs from `luma` and `colour` by
@@ -1401,8 +1485,8 @@ mod tests {
 
     #[test]
     fn a_search_stopped_at_its_cap_goes_on_where_it_stopped() {
-        // Review of #220, round 6, finding 1: a page whose flat stretch, a
-        // shade nearer the mark's colour than the mark itself, comes first,
+        // Review of #220, round 6, finding 1: a page of a fine pattern nearer
+        // the mark's colour than the mark itself, which comes first,
         // searched with a cap that stops each search after a few hundred
         // positions. Each search of the same picture goes on from the last,
         // and one finds the mark; started from the beginning each time,
@@ -1415,9 +1499,16 @@ mod tests {
         }
         let snapshot = Detail::of(&taken, (0, 0), (16, 12));
         let mut reading = Plain::filled(400, 100, [99, 99, 99]);
+        for y in 0..100 {
+            for x in 0..400 {
+                if (x + y) % 2 == 0 {
+                    reading.set(x, y, [107, 107, 107]);
+                }
+            }
+        }
         for y in 46..50 {
             for x in 360..364 {
-                reading.set(x, y, [104, 104, 104]);
+                reading.set(x, y, [106, 106, 106]);
             }
         }
         for y in 45..51 {
@@ -1430,7 +1521,7 @@ mod tests {
                 reading.set(x, y, [20, 20, 20]);
             }
         }
-        let budget = 2_000;
+        let budget = 100_000;
         let first = snapshot.search_capped(&reading, (0, 0), 950, true, 0, budget);
         let super::Search::Unfinished(mut from) = first else {
             unreachable!("the cap stops the first search: {first:?}");
@@ -1454,6 +1545,78 @@ mod tests {
             assert!(searches < 1_000, "found in the end");
         }
         assert!(searches > 1);
+    }
+
+    #[test]
+    fn a_flat_page_of_the_marks_colour_costs_no_search() {
+        // Review of #220, round 9, finding 3: thousands of places match the
+        // mark and have no edge. Each is left out by the contrast round it,
+        // at the default similarity and at the lowest, so even a search that
+        // may read next to nothing answers at once.
+        let snapshot = snapshot_of_a_bar();
+        let flat = Plain::filled(300, 200, [220, 30, 30]);
+        for similarity in [950, 10] {
+            assert_eq!(
+                snapshot.search_capped(&flat, (5, 5), similarity, true, 0, 1),
+                super::Search::Absent
+            );
+        }
+    }
+
+    #[test]
+    fn no_place_the_edge_rule_accepts_is_left_out_by_its_contrast() {
+        // The contrast count may only leave out what the edge rule refuses.
+        // A busy page of few colours, so that every kind of place turns up,
+        // also at its borders, with nothing hidden and with a window over it.
+        let snapshot = snapshot_of_a_bar();
+        let (left, top, width, height) = snapshot.mark_box;
+        let mut state = 7_u32;
+        for case in 0..40 {
+            let mut page = Plain::filled(24, 16, PAGE);
+            for y in 0..16 {
+                for x in 0..24 {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    if (state >> 24) % 40 < case {
+                        page.set(x, y, [220, 30, 30]);
+                    }
+                }
+            }
+            page.hidden[30] = case % 2 == 1;
+            let contrast = super::Contrast::of(&page);
+            for similarity in [10_u16, 300, 600] {
+                for y in 0..=16 - height {
+                    for x in 0..=24 - width {
+                        let origin = (
+                            i64::from(x) - i64::from(left),
+                            i64::from(y) - i64::from(top),
+                        );
+                        let holds =
+                            snapshot.edge_holds(&page, origin, u64::from(similarity), &mut 0);
+                        assert!(
+                            !holds || snapshot.may_stand_out(&contrast, x, y, similarity),
+                            "case {case}, {similarity} at ({x}, {y})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_mark_with_one_side_to_be_seen_is_not_left_out_by_its_contrast() {
+        // One of UP-TAKE's windows, of the bar's own colour, lies round the
+        // bar on all sides but the left: four pairs are all there is to
+        // judge, all four hold, and too few differ for a whole outline.
+        let snapshot = snapshot_of_a_bar();
+        let mut reading = Plain::filled(60, 40, [30, 40, 70]);
+        for y in 10..30 {
+            for x in 30..60 {
+                reading.set(x, y, [220, 30, 30]);
+                let on_bar = (30..40).contains(&x) && (18..22).contains(&y);
+                reading.hidden[(y * 60 + x) as usize] = !on_bar;
+            }
+        }
+        assert!(snapshot.found_in(&reading, (5, 5), 950, true));
     }
 
     /// A 30 by 30 page with a 10 by 4 red bar at (10, 13), kept from five

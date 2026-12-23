@@ -27,8 +27,9 @@
 //!   one. **An area that looks for a snapshot** keeps that snapshot at full
 //!   detail, every pixel's brightness and colour (roadmap `1.77`), with a
 //!   picture of the same size with each square's average colour, and
-//!   between two searches the last reading it searched with its brightness
-//!   and colour at every pixel, in memory only (`uptake_core::watch`'s
+//!   between two searches the last reading it searched, and a second one
+//!   while a search of it is unfinished, each with its brightness and
+//!   colour at every pixel, in memory only (`uptake_core::watch`'s
 //!   introduction says how). **An area that looks for a colour** reads each square's average
 //!   colour too, red, green and blue; it compares that reading with its
 //!   colour and drops it, keeping only whether the colour was there (and the

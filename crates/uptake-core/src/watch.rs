@@ -1960,7 +1960,9 @@ impl SnapshotWatch {
         // Otherwise the older one goes on whatever this reading held, so
         // neither a screen that keeps changing (review of `#220`, round 7,
         // finding 2) nor one that is blank in between (round 8, finding 1)
-        // keeps a mark it did show from being reported, some readings late.
+        // throws its progress away. One older search at a time: what shows
+        // only on readings met while it is under way can be missed (`detail`
+        // states this limit; round 9, finding 1).
         // That costs a second search a reading, while one is unfinished.
         let mut event = None;
         if look.now == Some(true) {
@@ -9066,29 +9068,11 @@ mod snapshot_target {
     /// the same picture never searched again.
     #[test]
     fn a_search_stopped_at_its_cap_goes_on_at_the_next_reading() {
-        let (light, dark, red) = ([235, 235, 235], [30, 40, 70], [220, 30, 30]);
-        let bar = |left: u32, top: u32, colour: [u8; 3]| -> Vec<(u32, u32, [u8; 3])> {
-            (0..10)
-                .flat_map(|x| (0..4).map(move |y| (left + x, top + y, colour)))
-                .collect()
-        };
-        let mut detector = snapshot_detector(Tuning {
-            ignore_background: true,
-            ..Tuning::default()
-        });
-        assert_eq!(
-            detector.observe(painted((30, 30), light, &bar(10, 13, red))),
-            None
-        );
-        assert_eq!(detector.observe(painted((200, 150), dark, &[])), None);
-        // A flat stretch of the mark's exact colour, nearer to it than the
-        // mark itself, a shade off, so all of it is checked first.
-        let mut marks: Vec<(u32, u32, [u8; 3])> = (10..50)
-            .flat_map(|x| (10..30).map(move |y| (x, y, red)))
-            .collect();
-        marks.extend(bar(121, 87, [214, 30, 30]));
-        let screen = painted((200, 150), dark, &marks);
-        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(60)));
+        let mut detector = detector_of_the_bar();
+        let page = painted((200, 150), [30, 40, 70], &[]);
+        assert_eq!(detector.observe(page), None);
+        let screen = slow_page_with_the_mark(0);
+        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(2_000)));
         let mut readings = 1;
         while detector.observe(screen.clone()).is_none() {
             readings += 1;
@@ -9104,33 +9088,15 @@ mod snapshot_target {
     /// begun again at every blink, it never was.
     #[test]
     fn a_stopped_search_finishes_while_the_screen_changes() {
-        let (light, dark, red) = ([235, 235, 235], [30, 40, 70], [220, 30, 30]);
-        let bar = |left: u32, top: u32, colour: [u8; 3]| -> Vec<(u32, u32, [u8; 3])> {
-            (0..10)
-                .flat_map(|x| (0..4).map(move |y| (left + x, top + y, colour)))
-                .collect()
-        };
-        let mut detector = snapshot_detector(Tuning {
-            ignore_background: true,
-            ..Tuning::default()
-        });
-        assert_eq!(
-            detector.observe(painted((30, 30), light, &bar(10, 13, red))),
-            None
-        );
-        assert_eq!(detector.observe(painted((200, 150), dark, &[])), None);
-        let mut marks: Vec<(u32, u32, [u8; 3])> = (10..50)
-            .flat_map(|x| (10..30).map(move |y| (x, y, red)))
-            .collect();
-        marks.extend(bar(121, 87, [214, 30, 30]));
-        let screen = |blink: u8| {
-            let mut marks = marks.clone();
-            marks.push((199, 149, [blink, blink, blink]));
-            painted((200, 150), dark, &marks)
-        };
-        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(60)));
+        let mut detector = detector_of_the_bar();
+        let page = painted((200, 150), [30, 40, 70], &[]);
+        assert_eq!(detector.observe(page), None);
+        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(2_000)));
         let mut readings = 1_u32;
-        while detector.observe(screen((readings % 200) as u8)).is_none() {
+        while detector
+            .observe(slow_page_with_the_mark((readings % 200) as u8))
+            .is_none()
+        {
             readings += 1;
             assert!(readings < 500, "found on the changing screen in the end");
         }
@@ -9138,15 +9104,15 @@ mod snapshot_target {
         assert!(readings > 1, "the cap stopped the first search");
     }
 
-    /// A page of the mark's own colour beside the mark, a shade off: with a
-    /// small cap its search stops many times before it reaches the mark.
+    /// A fine pattern nearer the mark's colour than the mark beside it, which
+    /// is a shade off: every place in it has edges enough to be checked, so
+    /// with a small cap the search stops many times before the mark.
     /// `blink` is the grey of one pixel far from both.
     fn slow_page_with_the_mark(blink: u8) -> Fingerprint {
-        let red = [220, 30, 30];
         let mut marks: Vec<(u32, u32, [u8; 3])> = (10..50)
-            .flat_map(|x| (10..30).map(move |y| (x, y, red)))
+            .flat_map(|x| (10..30).map(move |y| (x, y, [220, 30 + 15 * ((x + y) % 2) as u8, 30])))
             .collect();
-        marks.extend((121..131).flat_map(|x| (87..91).map(move |y| (x, y, [214, 30, 30]))));
+        marks.extend((121..131).flat_map(|x| (87..91).map(move |y| (x, y, [220, 30, 50]))));
         marks.push((199, 149, [blink; 3]));
         painted((200, 150), [30, 40, 70], &marks)
     }
@@ -9174,7 +9140,7 @@ mod snapshot_target {
         let mut detector = detector_of_the_bar();
         let blank = painted((200, 150), [30, 40, 70], &[]);
         assert_eq!(detector.observe(blank.clone()), None);
-        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(60)));
+        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(2_000)));
         let mut readings = 1;
         loop {
             let screen = if readings % 2 == 1 {
@@ -9199,9 +9165,9 @@ mod snapshot_target {
     fn a_stopped_search_reports_no_mark_that_was_already_showing() {
         let mut detector = detector_of_the_bar();
         let blank = painted((200, 150), [30, 40, 70], &[]);
-        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(60)));
+        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(2_000)));
         assert_eq!(detector.observe(slow_page_with_the_mark(0)), None);
-        for _ in 0..500 {
+        for _ in 0..200 {
             assert_eq!(detector.observe(blank.clone()), None);
         }
         super::detail::TEST_BUDGET.with(|budget| budget.set(None));
@@ -9222,7 +9188,7 @@ mod snapshot_target {
     #[test]
     fn a_stopped_search_does_not_undo_what_a_later_screen_said() {
         let mut detector = detector_of_the_bar();
-        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(60)));
+        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(2_000)));
         assert_eq!(detector.observe(slow_page_with_the_mark(0)), None);
         let blank = painted((200, 150), [30, 40, 70], &[]);
         assert_eq!(detector.observe(blank), None);
@@ -9232,7 +9198,7 @@ mod snapshot_target {
             .is_none()
         {
             readings += 1;
-            assert!(readings < 1_000, "reported in the end");
+            assert!(readings < 500, "reported in the end");
         }
         super::detail::TEST_BUDGET.with(|budget| budget.set(None));
     }
@@ -9594,18 +9560,17 @@ mod snapshot_target {
     ///    MAIN, each search 160 to 341 ms the first time (the snapshot's own
     ///    transforms are made then) and 120 to 305 ms again. With *Ignore
     ///    the background* on (2026-12-23, every search run until it
-    ///    answers), 190 to 422 ms the first time and 135 to 351 ms again;
-    ///    the area all of the mark's own colour, the slowest, stops at its
-    ///    cap eight times and answers at the ninth go, 2.8 s in all. While
-    ///    the screen also changes, a reading costs two such goes. About the
-    ///    same for every snapshot size otherwise, since the cost follows the
-    ///    area's; the test 7 s in all. The old search at full detail would
+    ///    answers), 250 to 287 ms the first time and 175 to 204 ms again;
+    ///    one go that stops at its cap, on a fine pattern all over the area,
+    ///    404 ms. While such a screen also changes, a reading costs two such
+    ///    goes. About the same for every snapshot size otherwise, since the
+    ///    cost follows the area's; the test 4.8 s in all. The old search at full detail would
     ///    have taken 2.2 s.
     /// 2. **What the limit rests on:** 1 s a search is over twice the
-    ///    slowest measured (422 ms), room for a slower CI runner and no more,
+    ///    slowest measured (404 ms), room for a slower CI runner and no more,
     ///    so a search that got several times slower fails here.
     /// 3. **Total:** CI's release job on every push to a pull request, about
-    ///    ten pushes a pull request: some 70 s a pull request.
+    ///    ten pushes a pull request: some 48 s a pull request.
     /// 4. **Debug and release:** not both. Debug ran the same cases with a
     ///    20 s limit, half of it already spent by the 10 s search: it cost
     ///    27 s of every CI run and would fail on a runner half as fast,
@@ -9796,6 +9761,27 @@ mod snapshot_target {
             Search::Absent,
         );
         assert!(!found && took < limit);
+        // One go of a search that stops at its cap: a fine pattern all over
+        // the area, near the mark's colour and full of edges.
+        let pattern = {
+            let mut pixels = Vec::with_capacity(1920 * 1080 * 4);
+            for y in 0..1080_u32 {
+                for x in 0..1920_u32 {
+                    let value = 30 + 8 * ((x + y) % 2) as u8;
+                    pixels.extend_from_slice(&[value, value, value, 255]);
+                }
+            }
+            let bitmap = RgbaBitmap::from_pixels(Size::new(1920, 1080), pixels)
+                .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
+            with_pixels(&bitmap)
+        };
+        let mut ignoring = flat_marked.as_reference();
+        ignoring.only_mark = true;
+        let start = std::time::Instant::now();
+        let done = pattern.search(&ignoring, 950, 0);
+        let took = start.elapsed();
+        eprintln!("snapshot search, a fine pattern, one go to the cap: {took:?}, {done:?}");
+        assert!(matches!(done, Search::Unfinished(_)) && took < limit);
         // A small busy snapshot (a 160 by 120 pixel icon) in a busy area.
         let small = {
             let mut next = noise(5);

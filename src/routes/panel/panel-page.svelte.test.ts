@@ -475,6 +475,14 @@ test('a snapshot area has an ignore-the-background switch', async () => {
     'panel_set_tuning',
     { tuning: { ...WATCH.tuning, ignore_background: true } },
   ]);
+  await settle();
+  // The similarity is then of the mark, not of the area (review of #220,
+  // round 9), and of the area again with the switch off.
+  expect(document.body.textContent).toContain('95% without the background');
+  expect(document.body.textContent).not.toContain('95% of the area');
+  switchNamed('Ignore the background').click();
+  await settle();
+  expect(document.body.textContent).toContain('95% of the area');
   replies.set('panel_view', { ...WATCH, watch: 'fills' });
   handlers.get('panel://changed')?.();
   await settle();
