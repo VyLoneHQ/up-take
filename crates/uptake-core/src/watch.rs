@@ -1870,7 +1870,10 @@ impl SnapshotWatch {
     /// finishes, says what its reading held, as if judged when it was read:
     /// the snapshot is reported if it was not showing before that reading,
     /// and it changes what shows only where no later reading has said
-    /// otherwise.
+    /// otherwise. Where `reading`, the one read now, is that same picture
+    /// again, it is judged by it too, as any reading just searched is (review
+    /// of `#220`, round 15): back after a blank one, the snapshot is reported
+    /// now, not at the next reading.
     fn go_on(&mut self, reading: &Fingerprint) -> Option<Event> {
         let reference = self.reference.as_ref()?;
         let mut search = self.unfinished.take()?;
@@ -1883,11 +1886,13 @@ impl SnapshotWatch {
             return None;
         }
         let found = done == Search::Found;
-        if !search.overtaken {
+        let read_now = search.reading.same_search(reading);
+        let came_back = read_now && self.showing == Some(false);
+        let event = (found && (search.was == Some(false) || came_back)).then_some(Event::Matched);
+        if read_now || !search.overtaken {
             self.showing = Some(found);
         }
-        let event = (found && search.was == Some(false)).then_some(Event::Matched);
-        if search.reading.same_search(reading) {
+        if read_now {
             self.searched = Some((search.reading, found));
         }
         event
@@ -9268,6 +9273,29 @@ mod snapshot_target {
         assert_eq!(detector.observe(alone), Some(Event::Matched));
     }
 
+    /// Round 15, finding 2: the snapshot shows, a slow page with it on is
+    /// searched in goes, a blank reading in between says it is gone, and the
+    /// slow page comes back: the go that finishes on it reports the return at
+    /// once and only once.
+    #[test]
+    fn a_search_that_finishes_on_the_picture_read_now_reports_its_return() {
+        let mut detector = detector_of_the_bar();
+        let blank = painted((200, 150), [30, 40, 70], &[]);
+        assert_eq!(
+            detector.snapshot_showing().map(|judged| judged.showing),
+            Some(true)
+        );
+        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(2_000)));
+        assert_eq!(detector.observe(slow_page_with_the_mark(0)), None);
+        assert_eq!(detector.observe(blank), None);
+        super::detail::TEST_BUDGET.with(|budget| budget.set(None));
+        assert_eq!(
+            detector.observe(slow_page_with_the_mark(0)),
+            Some(Event::Matched)
+        );
+        assert_eq!(detector.observe(slow_page_with_the_mark(0)), None);
+    }
+
     /// Round 14, finding 1: nor does a search of the last route's picture go
     /// on once the route changed, also when the new route's first reading is
     /// covered by one of UP-TAKE's own windows.
@@ -9421,8 +9449,9 @@ mod snapshot_target {
         );
     }
 
-    /// An area smaller than its reference cannot match, however it is
-    /// smaller, and does not fail; made big enough again, it finds it.
+    /// An area smaller than its reference cannot match without *Ignore the
+    /// background*, however it is smaller, and does not fail; made big enough
+    /// again, it finds it.
     #[test]
     fn an_area_smaller_than_the_snapshot_cannot_match() {
         let sprite = sprite();
