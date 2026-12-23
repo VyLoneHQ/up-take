@@ -930,7 +930,8 @@ trait Host {
     /// Raises the notification for `event`, for the area `id` at `bounds`.
     fn notify(&mut self, event: Event, id: AreaId, bounds: Rect);
     /// The snapshot the user asked area `id` for was taken: the area's
-    /// flash and a card say so ([`snapshot_taken`]).
+    /// flash says so, and a card while the area's notifications are on
+    /// ([`snapshot_taken`]).
     fn snapshot_taken(&mut self, id: AreaId, bounds: Rect);
 }
 
