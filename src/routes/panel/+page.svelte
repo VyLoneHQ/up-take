@@ -321,16 +321,21 @@ $effect(() => {
     .then((bytes) => {
       if (mine !== snapshotAsks) return;
       if (bytes.byteLength === 0) {
-        // Rust had another area open when it was asked: asked again at the
-        // next refresh (review of #221, round 4).
+        // Rust had another area or capture when it was asked: what it has
+        // now is read again, and asked for by that (review of #221, rounds
+        // 4 and 5: waiting for the next refresh, none might come).
         snapshotShown = null;
+        void load();
         return;
       }
       snapshotUrl = URL.createObjectURL(
         new Blob([bytes], { type: 'image/png' }),
       );
     })
-    .catch(() => {});
+    .catch(() => {
+      // Not at once, which could fail for ever: at the next refresh.
+      if (mine === snapshotAsks) snapshotShown = null;
+    });
 });
 
 onMount(() => {

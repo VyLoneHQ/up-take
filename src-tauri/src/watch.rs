@@ -2340,6 +2340,16 @@ mod tests {
             crate::watch::keep_stored(id, 1, &reference);
             let again = crate::watch::stored_snapshot(id, 1);
             assert!(again.is_some_and(|again| again != serial), "{again:?}");
+            // The panel is answered with the open area's only, not with
+            // another area's that is kept too, nor once it is closed.
+            let other: AreaId = serde_json::from_str("9177021").unwrap_or(id);
+            crate::watch::keep_stored(other, 1, &reference);
+            let others = crate::watch::stored_snapshot(other, 1).unwrap_or(serial);
+            assert!(crate::watch::stored_snapshot_picture(others).is_some());
+            assert!(crate::panel::picture_shown(again, again.unwrap_or(serial)).is_some());
+            assert!(crate::panel::picture_shown(again, others).is_none());
+            assert!(crate::panel::picture_shown(None, others).is_none());
+            assert!(crate::panel::picture_shown(Some(serial), serial).is_none());
             // And dropped as soon as the choice changes, before any pass.
             crate::watch::note_watch_chosen(id);
             assert_eq!(crate::watch::stored_snapshot(id, 1), None);
