@@ -430,23 +430,47 @@ fn withdraw_from(queue: &mut Vec<NoticePayload>, area: u64, on_page: bool) {
     }
 }
 
+/// [`withdraw_from`] for every queue there is and every page in `pages`, by
+/// window label.
+fn withdraw_everywhere(
+    queues: &mut HashMap<String, Vec<NoticePayload>>,
+    area: u64,
+    pages: &[String],
+) {
+    for label in pages {
+        queues.entry(label.clone()).or_default();
+    }
+    for (label, queue) in queues {
+        withdraw_from(queue, area, pages.contains(label));
+    }
+}
+
 /// Takes every card of area `area` away, waiting or on screen: its
 /// notifications were switched off, and off is none at all (the founder,
-/// 2026-12-23, roadmap `1.81`).
+/// 2026-12-23, roadmap `1.81`). Every card window there is, not only those of
+/// the monitors as they are now: a window made before the monitors were
+/// rearranged keeps its label and its cards (review of `#224`, round 4).
 pub fn withdraw(app: &AppHandle, area: u64) {
-    for monitor in crate::overlay::monitors_cached() {
-        let label = label_for(monitor.bounds);
-        let on_page = app.get_webview_window(&label).is_some();
-        {
-            let mut queues = QUEUES.lock().unwrap_or_else(PoisonError::into_inner);
-            let queue = queues
-                .get_or_insert_with(HashMap::new)
-                .entry(label.clone())
-                .or_default();
-            withdraw_from(queue, area, on_page);
-        }
-        if on_page {
-            wake_on_main(app, label, monitor);
+    let windows: Vec<_> = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(label, _)| label.starts_with(LABEL_PREFIX))
+        .collect();
+    let pages: Vec<String> = windows.iter().map(|(label, _)| label.clone()).collect();
+    withdraw_everywhere(
+        QUEUES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(HashMap::new),
+        area,
+        &pages,
+    );
+    for (_, window) in windows {
+        if let Err(error) = window.emit(NOTICE_EVENT, ()) {
+            crate::diagnostics::trouble(
+                "notice: a page could not be told that cards go",
+                &error.to_string(),
+            );
         }
     }
 }
@@ -1030,6 +1054,26 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![("17:changed", false), ("7:", true)]
         );
+    }
+
+    /// Review of `#224`, round 4: a window at a place no monitor is at any
+    /// more is told too, and cards waiting for a window never made go.
+    #[test]
+    fn a_withdrawal_reaches_every_queue_and_every_page() {
+        let mut raised = sample_raised(Rect::new(0, 0, 1, 1));
+        raised.area = 7;
+        let card = payload_of(raised);
+        let mut queues = std::collections::HashMap::from([
+            ("notice-waiting".to_string(), vec![card.clone()]),
+            ("notice-former".to_string(), vec![card]),
+        ]);
+        let pages = ["notice-former".to_string(), "notice-idle".to_string()];
+        super::withdraw_everywhere(&mut queues, 7, &pages);
+        assert!(queues["notice-waiting"].is_empty());
+        for page in pages {
+            let queue = &queues[&page];
+            assert!(queue.len() == 1 && queue[0].withdraws, "{page}");
+        }
     }
 
     /// Review of `#224`, round 2: a full queue drops its oldest card and
