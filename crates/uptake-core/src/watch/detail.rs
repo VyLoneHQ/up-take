@@ -103,6 +103,11 @@ const BATCH: usize = 4096;
 /// reads or so for every pixel of the snapshot where it is.
 const READ_BUDGET: u64 = 20_000_000;
 
+/// How many pixels a cut-out picture's soft edge may take to fade out, for
+/// what lies beyond it to be found ([`Detail::beyond`]). A smooth icon's takes
+/// one or two; three leaves one to spare.
+const SOFT_EDGE: i64 = 3;
+
 #[cfg(test)]
 thread_local! {
     /// A smaller cap than [`READ_BUDGET`] for this thread's searches, so a
@@ -137,8 +142,9 @@ pub(super) struct Detail {
     /// all nought with no mark. With *Ignore the background* it is all that
     /// has to lie inside a reading.
     mark_box: (u32, u32, u32, u32),
-    /// Whether it is a picture with transparent pixels ([`Self::cut_out`]).
-    is_cut_out: bool,
+    /// How opaque each pixel is, for a picture with transparent pixels
+    /// ([`Self::cut_out`]); `None` for any other.
+    alpha: Option<Vec<u8>>,
     /// The snapshot's transforms for a reading of a given size, kept from the
     /// last search: an area that keeps its size transforms the snapshot once.
     spectra: Mutex<Option<Arc<Spectra>>>,
@@ -173,7 +179,7 @@ impl Clone for Detail {
             mask: self.mask.clone(),
             order: self.order.clone(),
             mark_box: self.mark_box,
-            is_cut_out: self.is_cut_out,
+            alpha: self.alpha.clone(),
             spectra: Mutex::new(None),
         }
     }
@@ -187,7 +193,7 @@ impl PartialEq for Detail {
             && self.colour == other.colour
             && self.mark == other.mark
             && self.mask == other.mask
-            && self.is_cut_out == other.is_cut_out
+            && self.alpha == other.alpha
     }
 }
 
@@ -263,7 +269,7 @@ impl Detail {
             mask: known,
             order: Order::default(),
             mark_box: (0, 0, 0, 0),
-            is_cut_out: false,
+            alpha: None,
             spectra: Mutex::new(None),
         };
         detail.order = detail.listed();
@@ -271,16 +277,16 @@ impl Detail {
         detail
     }
 
-    /// This picture with only the pixels in `opaque` in it: they are its
-    /// mark, and the others its background, whatever colours the file gives
-    /// them (roadmap `1.77`, the founder's decision of 2026-12-17: *"The
+    /// This picture with only its wholly opaque pixels in it, `alpha` saying
+    /// how opaque each is: they are its mark, and the others its background,
+    /// whatever colours the file gives them (roadmap `1.77`, the founder's decision of 2026-12-17: *"The
     /// background is the transparent pixels of a picked PNG"*). What lies
     /// round such a mark on the screen is never known, so it is always
     /// searched for as with *Ignore the background* on.
-    pub(super) fn cut_out(mut self, opaque: Vec<bool>) -> Self {
-        self.mark.clone_from(&opaque);
-        self.mask = opaque;
-        self.is_cut_out = true;
+    pub(super) fn cut_out(mut self, alpha: Vec<u8>) -> Self {
+        self.mask = alpha.iter().map(|&alpha| alpha == u8::MAX).collect();
+        self.mark.clone_from(&self.mask);
+        self.alpha = Some(alpha);
         self.order = self.listed();
         self.mark_box = self.mark_extents();
         self.spectra = Mutex::new(None);
@@ -338,10 +344,8 @@ impl Detail {
             }
             let (x, y) = ((at % w) as i64, (at / w) as i64);
             for (dx, dy) in [(0, -1), (-1, 0), (1, 0), (0, 1)] {
-                let (nx, ny) = (x + dx, y + dy);
-                let outside = nx < 0 || ny < 0 || nx >= w as i64 || ny >= i64::from(self.height);
-                if outside || (self.is_cut_out && !self.mask[ny as usize * w + nx as usize]) {
-                    order.beyond.push(((nx, ny), at as u32));
+                if let Some(out) = self.beyond((x, y), (dx, dy)) {
+                    order.beyond.push((out, at as u32));
                 }
             }
             let right = (at % w + 1 < w).then_some(at + 1);
@@ -352,6 +356,39 @@ impl Detail {
             }
         }
         order
+    }
+
+    /// The place beyond the picture's own content next to its pixel at
+    /// `x, y`, the way `dx, dy` points: just outside its border, or, in a
+    /// cut-out picture, where it is clearest. A soft edge fades out over a
+    /// pixel or two, and on the screen the first of them looks much like the
+    /// mark: judged by that one, a smooth icon stood out nowhere and was
+    /// never found (review of `#225`, round 2, finding 2). So the clearest of
+    /// the next [`SOFT_EDGE`] pixels counts, up to the first wholly clear one
+    /// or the next opaque one.
+    fn beyond(&self, (x, y): (i64, i64), (dx, dy): (i64, i64)) -> Option<(i64, i64)> {
+        let mut clearest: Option<(u8, (i64, i64))> = None;
+        for step in 1..=SOFT_EDGE {
+            let (nx, ny) = (x + dx * step, y + dy * step);
+            let outside =
+                nx < 0 || ny < 0 || nx >= i64::from(self.width) || ny >= i64::from(self.height);
+            // What is outside the picture is wholly clear.
+            let alpha = if outside {
+                0
+            } else {
+                self.alpha.as_ref()?[(ny * i64::from(self.width) + nx) as usize]
+            };
+            if alpha == u8::MAX {
+                break;
+            }
+            if clearest.is_none_or(|(least, _)| alpha < least) {
+                clearest = Some((alpha, (nx, ny)));
+            }
+            if alpha == 0 {
+                break;
+            }
+        }
+        clearest.map(|(_, place)| place)
     }
 
     /// Whether the snapshot is at `x, y` in `picture` by the comparison rule
@@ -576,7 +613,7 @@ impl Detail {
         only_mark: bool,
         from: usize,
     ) -> Search {
-        let only_mark = only_mark || self.is_cut_out;
+        let only_mark = only_mark || self.alpha.is_some();
         #[cfg(test)]
         let budget = TEST_BUDGET
             .with(std::cell::Cell::get)
@@ -733,14 +770,20 @@ impl Detail {
     fn may_stand_out(&self, contrast: &Contrast, x: u32, y: u32, needed_permille: u16) -> bool {
         let needed = u64::from(needed_permille.min(1000));
         let (_, _, width, height) = self.mark_box;
-        let (right, bottom) = (x + width + 1, y + height + 1);
+        // A soft edge is judged by pixels further out ([`Self::beyond`]).
+        let round = if self.alpha.is_some() {
+            SOFT_EDGE as u32
+        } else {
+            1
+        };
+        let (right, bottom) = (x + width + round, y + height + round);
         let whole = x > 0
             && y > 0
             && right <= contrast.width
             && bottom <= contrast.height
             && !contrast.any_hidden;
         let differing = contrast.within(
-            (x.saturating_sub(1), y.saturating_sub(1)),
+            (x.saturating_sub(round), y.saturating_sub(round)),
             (right.min(contrast.width), bottom.min(contrast.height)),
         );
         if whole && !self.order.edge.is_empty() {
@@ -1726,8 +1769,9 @@ mod tests {
         // is searched for by its mark whatever the switch says.
         let mut file = Plain::filled(24, 18, [0, 0, 0]);
         file.checkmark(3, 2, GREEN);
-        let opaque: Vec<bool> = file.colour.iter().map(|&c| c == GREEN).collect();
-        let snapshot = Detail::of(&file, (0, 0), (24, 18)).cut_out(opaque);
+        let opaque = |&c: &[u8; 3]| if c == GREEN { 255 } else { 0 };
+        let alpha = file.colour.iter().map(opaque).collect();
+        let snapshot = Detail::of(&file, (0, 0), (24, 18)).cut_out(alpha);
         for page in [PAGE, [30, 40, 70], [0, 0, 0]] {
             let mut reading = Plain::filled(120, 90, page);
             assert!(!snapshot.found_in(&reading, (0, 0), 950, false), "{page:?}");

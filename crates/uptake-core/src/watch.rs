@@ -873,14 +873,16 @@ impl Reference {
     pub fn from_picture(picture: &RgbaBitmap) -> Option<Self> {
         let size = (picture.width(), picture.height());
         let mut reference = Pixels::of(picture, &[]).reference_inside((0, 0), size);
-        let opaque: Vec<bool> = picture
+        let alpha: Vec<u8> = picture
             .pixels()
-            .chunks_exact(4)
-            .map(|pixel| pixel[3] == u8::MAX)
+            .iter()
+            .skip(3)
+            .step_by(4)
+            .copied()
             .collect();
-        if opaque.contains(&false) {
+        if alpha.iter().any(|&alpha| alpha < u8::MAX) {
             let detail = std::sync::Arc::unwrap_or_clone(reference.detail.take()?);
-            reference.detail = Some(std::sync::Arc::new(detail.cut_out(opaque)));
+            reference.detail = Some(std::sync::Arc::new(detail.cut_out(alpha)));
         }
         reference.stands_out().then_some(reference)
     }
@@ -9123,6 +9125,77 @@ mod snapshot_target {
             let blank = RgbaBitmap::from_pixels(Size::new(12, 8), blank)
                 .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
             assert!(super::Reference::from_picture(&blank).is_none());
+        }
+    }
+
+    /// Review of `#225`, round 2, finding 2: icons are drawn with smooth
+    /// edges, part mark and part page. A disc and a checkmark drawn so, as a
+    /// program saves them and as a screen shows them, are found at the
+    /// default similarity on every page they stand out from, and not on the
+    /// page alone or one of their own colour.
+    #[test]
+    fn a_smooth_icon_from_a_file_is_found() {
+        const SIDE: u32 = 32;
+        let near = |(x, y): (f64, f64), (ax, ay): (f64, f64), (bx, by): (f64, f64)| {
+            let (dx, dy) = (bx - ax, by - ay);
+            let along = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy);
+            let along = along.clamp(0.0, 1.0);
+            (x - ax - along * dx).hypot(y - ay - along * dy) < 2.6
+        };
+        let disc = |x: f64, y: f64| (x - 16.0).hypot(y - 16.0) < 12.0;
+        let check = |x: f64, y: f64| {
+            near((x, y), (6.0, 17.0), (13.0, 24.0)) || near((x, y), (13.0, 24.0), (26.0, 8.0))
+        };
+        let shapes: [&dyn Fn(f64, f64) -> bool; 2] = [&disc, &check];
+        for shape in shapes {
+            // How much of each pixel the shape covers, by 8 by 8 samples.
+            let cover: Vec<f64> = (0..SIDE * SIDE)
+                .map(|at| {
+                    let inside = (0..64).filter(|sample| {
+                        let (i, j) = (f64::from(sample % 8), f64::from(sample / 8));
+                        shape(
+                            f64::from(at % SIDE) + (i + 0.5) / 8.0,
+                            f64::from(at / SIDE) + (j + 0.5) / 8.0,
+                        )
+                    });
+                    f64::from(u32::try_from(inside.count()).unwrap_or(0)) / 64.0
+                })
+                .collect();
+            for mark in [[30_u8, 160, 60], [230, 230, 230], [120, 120, 120]] {
+                let pixels = cover
+                    .iter()
+                    .flat_map(|part| [mark[0], mark[1], mark[2], (part * 255.0).round() as u8])
+                    .collect();
+                let picture = RgbaBitmap::from_pixels(Size::new(SIDE, SIDE), pixels)
+                    .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
+                let reference = super::Reference::from_picture(&picture)
+                    .unwrap_or_else(|| unreachable!("it stands out"));
+                for page in [
+                    [255_u8, 255, 255],
+                    [30, 30, 30],
+                    [200, 210, 220],
+                    [90, 90, 160],
+                ] {
+                    let blend = |part: f64| {
+                        [0, 1, 2].map(|i| {
+                            let mixed =
+                                f64::from(mark[i]) * part + f64::from(page[i]) * (1.0 - part);
+                            mixed.round() as u8
+                        })
+                    };
+                    let paint: Vec<_> = (0..SIDE * SIDE)
+                        .zip(&cover)
+                        .map(|(at, &part)| (60 + at % SIDE, 40 + at / SIDE, blend(part)))
+                        .collect();
+                    let shown = painted((160, 120), page, &paint);
+                    let needed = SIMILARITY_PERMILLE_DEFAULT;
+                    assert!(shown.holds(&reference, needed), "{mark:?} on {page:?}");
+                    let page_alone = painted((160, 120), page, &[]);
+                    assert!(!page_alone.holds(&reference, needed));
+                }
+                let own = painted((160, 120), mark, &[]);
+                assert!(!own.holds(&reference, SIMILARITY_PERMILLE_DEFAULT));
+            }
         }
     }
 
