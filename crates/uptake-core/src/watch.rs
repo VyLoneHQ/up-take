@@ -9848,6 +9848,15 @@ mod snapshot_target {
         let took = start.elapsed();
         eprintln!("snapshot search, a fine pattern, one go to the cap: {took:?}, {done:?}");
         assert!(matches!(done, Search::Unfinished(_)) && took < limit);
+        // And a late one, which ranks the area again and sorts its way past
+        // what the ones before it checked (review of `#220`, round 13).
+        for checked in [1_000_000, 1_900_000] {
+            let start = std::time::Instant::now();
+            let done = pattern.search(&ignoring, 950, checked);
+            let took = start.elapsed();
+            eprintln!("snapshot search, the same, going on after {checked}: {took:?}, {done:?}");
+            assert!(done != Search::Found && took < limit);
+        }
         // A small busy snapshot (a 160 by 120 pixel icon) in a busy area.
         let small = {
             let mut next = noise(5);
