@@ -861,6 +861,29 @@ pub struct Reference {
 }
 
 impl Reference {
+    /// A picture from a file as a snapshot (roadmap `1.77`), pixel for pixel
+    /// (the founder's choice of 2026-12-17: one pixel of it is one pixel of
+    /// the screen, never resized), all of it, no margin left out. With any
+    /// pixel not wholly opaque, only the opaque ones are looked for, on any
+    /// background ([`detail::Detail::cut_out`]). `None` when nothing in it
+    /// stands out: it would be found on any blank page of its colour, as for
+    /// a snapshot taken from the screen.
+    #[must_use]
+    pub fn from_picture(picture: &RgbaBitmap) -> Option<Self> {
+        let size = (picture.width(), picture.height());
+        let mut reference = Pixels::of(picture, &[]).reference_inside((0, 0), size);
+        let opaque: Vec<bool> = picture
+            .pixels()
+            .chunks_exact(4)
+            .map(|pixel| pixel[3] == u8::MAX)
+            .collect();
+        if opaque.contains(&false) {
+            let detail = std::sync::Arc::unwrap_or_clone(reference.detail.take()?);
+            reference.detail = Some(std::sync::Arc::new(detail.cut_out(opaque)));
+        }
+        reference.stands_out().then_some(reference)
+    }
+
     /// The snapshot as it is stored, for the panel to show (roadmap `1.77`,
     /// the founder's choice of 2026-12-17, *"Stored picture"*): every pixel's
     /// colour at full detail, a pixel one of UP-TAKE's windows hid when it
@@ -1121,6 +1144,12 @@ impl Pixels {
         // of its snapshot had to be put back to the pixel).
         let (left, top) = (snapshot_margin(self.width), snapshot_margin(self.height));
         let size = (self.width - 2 * left, self.height - 2 * top);
+        self.reference_inside((left, top), size)
+    }
+
+    /// The part of this picture `size` pixels large at `left, top` as a
+    /// reference.
+    fn reference_inside(&self, (left, top): (u32, u32), size: (u32, u32)) -> Reference {
         // Where a side is not a multiple of CELL, the last square sits flush
         // with the edge and shares a few pixels with the one before it, so
         // every pixel of the snapshot is compared (review of `#211`, round
@@ -9038,6 +9067,51 @@ mod snapshot_target {
             detector.observe(painted((300, 200), green, &bar(201, 133))),
             Some(Event::Matched)
         );
+    }
+
+    /// Roadmap `1.77`: a picture from a file is looked for whole, no margin
+    /// left out, and shown as it is; one with nothing to be told by is not
+    /// taken.
+    #[test]
+    fn a_picture_from_a_file_is_a_snapshot() {
+        let (light, red) = ([235, 235, 235], [220, 30, 30]);
+        let picture = |opaque: bool| {
+            let mut pixels = Vec::new();
+            for y in 0..8 {
+                for x in 0..12 {
+                    let on_bar = (1..11).contains(&x) && (2..6).contains(&y);
+                    let [r, g, b] = if on_bar { red } else { light };
+                    let alpha = if on_bar || opaque { 255 } else { 0 };
+                    pixels.extend_from_slice(&[r, g, b, alpha]);
+                }
+            }
+            RgbaBitmap::from_pixels(Size::new(12, 8), pixels)
+                .unwrap_or_else(|| unreachable!("a well-formed bitmap"))
+        };
+        let screen = |page: [u8; 3]| {
+            let bar: Vec<_> = (0..10)
+                .flat_map(|x| (0..4).map(move |y| (50 + x, 33 + y, red)))
+                .collect();
+            painted((100, 80), page, &bar)
+        };
+        let reference = |opaque| {
+            super::Reference::from_picture(&picture(opaque))
+                .unwrap_or_else(|| unreachable!("the bar stands out"))
+        };
+        let whole = reference(true);
+        assert_eq!(whole.picture().as_ref(), Some(&picture(true)));
+        assert!(screen(light).holds(&whole, 950));
+        assert!(!screen([30, 40, 70]).holds(&whole, 950), "not its page");
+        let cut_out = reference(false);
+        assert!(screen(light).holds(&cut_out, 950));
+        assert!(screen([30, 40, 70]).holds(&cut_out, 950), "on any page");
+        assert!(!painted((100, 80), light, &[]).holds(&cut_out, 950));
+        for alpha in [0, 255] {
+            let blank = [200, 200, 200, alpha].repeat(12 * 8);
+            let blank = RgbaBitmap::from_pixels(Size::new(12, 8), blank)
+                .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
+            assert!(super::Reference::from_picture(&blank).is_none());
+        }
     }
 
     #[test]

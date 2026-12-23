@@ -128,6 +128,8 @@ pub(super) struct Detail {
     /// all nought with no mark. With *Ignore the background* it is all that
     /// has to lie inside a reading.
     mark_box: (u32, u32, u32, u32),
+    /// Whether it is a picture with transparent pixels ([`Self::cut_out`]).
+    is_cut_out: bool,
     /// The snapshot's transforms for a reading of a given size, kept from the
     /// last search: an area that keeps its size transforms the snapshot once.
     spectra: Mutex<Option<Arc<Spectra>>>,
@@ -137,8 +139,8 @@ pub(super) struct Detail {
 /// first, so a position where the mark is not is given up at once; the rest;
 /// the edge, each pixel with the mark pixel beside it; the mark's own inner
 /// edges, neighbours in it that differed when taken; and the places just
-/// outside the snapshot, left and top counted from its own, each with the
-/// mark pixel at the snapshot's border beside it.
+/// outside the snapshot, left and top counted from its own, and those a
+/// cut-out picture leaves transparent, each with the mark pixel beside it.
 #[derive(Debug, Clone, Default)]
 struct Order {
     marks: Vec<u32>,
@@ -162,6 +164,7 @@ impl Clone for Detail {
             mask: self.mask.clone(),
             order: self.order.clone(),
             mark_box: self.mark_box,
+            is_cut_out: self.is_cut_out,
             spectra: Mutex::new(None),
         }
     }
@@ -175,6 +178,7 @@ impl PartialEq for Detail {
             && self.colour == other.colour
             && self.mark == other.mark
             && self.mask == other.mask
+            && self.is_cut_out == other.is_cut_out
     }
 }
 
@@ -250,11 +254,28 @@ impl Detail {
             mask: known,
             order: Order::default(),
             mark_box: (0, 0, 0, 0),
+            is_cut_out: false,
             spectra: Mutex::new(None),
         };
         detail.order = detail.listed();
         detail.mark_box = detail.mark_extents();
         detail
+    }
+
+    /// This picture with only the pixels in `opaque` in it: they are its
+    /// mark, and the others its background, whatever colours the file gives
+    /// them (roadmap `1.77`, the founder's decision of 2026-12-17: *"The
+    /// background is the transparent pixels of a picked PNG"*). What lies
+    /// round such a mark on the screen is never known, so it is always
+    /// searched for as with *Ignore the background* on.
+    pub(super) fn cut_out(mut self, opaque: Vec<bool>) -> Self {
+        self.mark.clone_from(&opaque);
+        self.mask = opaque;
+        self.is_cut_out = true;
+        self.order = self.listed();
+        self.mark_box = self.mark_extents();
+        self.spectra = Mutex::new(None);
+        self
     }
 
     /// See [`Self::mark_box`].
@@ -309,7 +330,8 @@ impl Detail {
             let (x, y) = ((at % w) as i64, (at / w) as i64);
             for (dx, dy) in [(0, -1), (-1, 0), (1, 0), (0, 1)] {
                 let (nx, ny) = (x + dx, y + dy);
-                if nx < 0 || ny < 0 || nx >= w as i64 || ny >= i64::from(self.height) {
+                let outside = nx < 0 || ny < 0 || nx >= w as i64 || ny >= i64::from(self.height);
+                if outside || (self.is_cut_out && !self.mask[ny as usize * w + nx as usize]) {
                     order.beyond.push(((nx, ny), at as u32));
                 }
             }
@@ -545,6 +567,7 @@ impl Detail {
         only_mark: bool,
         from: usize,
     ) -> Search {
+        let only_mark = only_mark || self.is_cut_out;
         #[cfg(test)]
         let budget = TEST_BUDGET
             .with(std::cell::Cell::get)
@@ -1659,6 +1682,28 @@ mod tests {
             }
         }
         assert!(snapshot.found_in(&reading, (5, 5), 950, true));
+    }
+
+    #[test]
+    fn a_cut_out_picture_is_found_on_any_background_and_on_none() {
+        // Roadmap 1.77: a PNG of the green checkmark on nothing. Its hidden
+        // colours (black, as programs write them) count for nothing, and it
+        // is searched for by its mark whatever the switch says.
+        let mut file = Plain::filled(24, 18, [0, 0, 0]);
+        file.checkmark(3, 2, GREEN);
+        let opaque: Vec<bool> = file.colour.iter().map(|&c| c == GREEN).collect();
+        let snapshot = Detail::of(&file, (0, 0), (24, 18)).cut_out(opaque);
+        for page in [PAGE, [30, 40, 70], [0, 0, 0]] {
+            let mut reading = Plain::filled(120, 90, page);
+            assert!(!snapshot.found_in(&reading, (0, 0), 950, false), "{page:?}");
+            reading.checkmark(71, 43, GREEN);
+            for switch in [false, true] {
+                assert!(snapshot.found_in(&reading, (0, 0), 950, switch), "{page:?}");
+            }
+        }
+        // A page of its own colour is not it.
+        let flat = Plain::filled(120, 90, GREEN);
+        assert!(!snapshot.found_in(&flat, (0, 0), 950, false));
     }
 
     /// A grey 10 by 4 bar at the bottom of a 10 by 14 snapshot whose border
