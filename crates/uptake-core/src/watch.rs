@@ -28,7 +28,8 @@
 //! **An area set to [`Watch::Snapshot`] keeps more, and in colour**
 //! (roadmap `1.61`; colour since the founder's choice of 2026-12-16, after
 //! his rig pass, which replaces the greyscale of his decision of
-//! 2026-12-01): its snapshot, the area's inside at full detail, every
+//! 2026-12-01): its snapshot, the area's inside at full detail, or all of an
+//! image file the user chose ([`Reference::from_picture`]), every
 //! pixel's brightness and colour (roadmap `1.77`, the founder's decision of
 //! 2026-12-17, which replaces the quarter-size picture of 2026-12-01), with
 //! one brightness and one average colour for every [`CELL`] by [`CELL`]

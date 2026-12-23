@@ -4429,6 +4429,10 @@ fn ctrl_held() -> bool {
 /// the click also used). Closes any open menu either way, and with no area
 /// under `point` the click has nothing to act on.
 fn open_panel(app: &AppHandle, point: Point) {
+    // The panel stays while an image file is chosen for its area.
+    if crate::panel::is_choosing() {
+        return;
+    }
     close_menu(app);
     match pointer_target(app, point) {
         Some(area) => crate::panel::open(app, area.id, point),
@@ -7061,6 +7065,9 @@ mod tests {
         assert!(body.contains("pointer_target(app, point)"));
         assert!(body.contains("Some(area) => crate::panel::open(app, area.id, point)"));
         assert!(body.contains("None => crate::panel::close(app)"));
+        // Not while a file is chosen, asked before either (review of `#225`).
+        let choosing = body.find("if crate::panel::is_choosing() {\n        return;");
+        assert!(choosing.is_some() && choosing < body.find("close_menu(app);"));
     }
 
     /// `open_menu` needs an `AppHandle`, so this reads its source, with the
