@@ -300,6 +300,10 @@ function withdrawnAfter(
  * told by then, since word of the withdrawal can arrive after the answer; and
  * only once more, so areas that keep raising cards cannot hold it up (round
  * 6). Nothing queued, nothing asked again.
+ *
+ * An area switched off after the second answer was read has its card drawn
+ * and then faded, taking a place in the stack meanwhile, as one drawn just
+ * before the switch does: its withdrawal comes with the next batch (round 7).
  */
 export async function takeAll(
   take: () => Promise<unknown>,

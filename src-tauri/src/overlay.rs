@@ -3607,6 +3607,28 @@ mod tests {
         }
     }
 
+    /// Roadmap `1.81`: an area's cards leave when its notifications are
+    /// switched off. What takes them, and the page dropping them, have tests
+    /// of their own (`notice.rs`, `notice.test.ts`); this is the call between
+    /// the switch and those, read from the source because it needs a running
+    /// app. After the store has the choice, or a card could follow it.
+    #[test]
+    fn switching_notifications_off_withdraws_the_areas_cards() {
+        let source = include_str!("overlay.rs");
+        let start = source
+            .find("fn set_area_tuning(")
+            .unwrap_or_else(|| panic!("set_area_tuning is in overlay.rs"));
+        let body = &source[start..];
+        let body = &body[..body.find("\n}\n").unwrap_or(body.len())];
+        let stored = body.find(".set_tuning(id, tuning)");
+        let off = body.find("if changed && !tuning.notifications {");
+        let withdrawn = body.find("        crate::notice::withdraw(app, id.get());");
+        assert!(
+            stored.is_some() && stored < off && off < withdrawn,
+            "{body}"
+        );
+    }
+
     #[test]
     fn no_payload_in_this_module_escapes_the_key_table() {
         // The completeness half, and the half a hand-maintained table cannot
