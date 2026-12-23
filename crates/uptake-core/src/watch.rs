@@ -9576,11 +9576,11 @@ mod snapshot_target {
     }
 
     /// One reading of a monitor-sized area costs little (his rule: reading
-    /// well first, and no more CPU than it needs). Three snapshots of the
-    /// kinds that cost most: a busy picture, a mostly flat one with a small
-    /// mark, and a flat one, each searched for in a full-HD area at quarter
-    /// scale (480 by 270 cells) where it is NOT, which is the search that
-    /// has to look everywhere. Run `cargo test --release -p uptake-core
+    /// well first, and no more CPU than it needs). The snapshots that cost
+    /// most, a large and a small busy one and a flat one with a mark, each
+    /// searched for at full detail in a full-HD area: mostly where it is NOT,
+    /// which is the search that has to look everywhere, once where it is, and
+    /// once on a pattern that stops a search at its cap. Run `cargo test --release -p uptake-core
     /// snapshot_search_cost -- --nocapture` for the numbers.
     ///
     /// # Workflow check
@@ -9597,14 +9597,14 @@ mod snapshot_target {
     ///    MAIN, each search 160 to 341 ms the first time (the snapshot's own
     ///    transforms are made then) and 120 to 305 ms again. With *Ignore
     ///    the background* on (2026-12-23, every search run until it
-    ///    answers), 250 to 287 ms the first time and 175 to 204 ms again;
+    ///    answers), 250 to 316 ms the first time and 175 to 240 ms again;
     ///    one go that stops at its cap, on a fine pattern all over the area,
-    ///    404 ms. While such a screen also changes, a reading costs two such
+    ///    428 ms. While such a screen also changes, a reading costs two such
     ///    goes. About the same for every snapshot size otherwise, since the
     ///    cost follows the area's; the test 4.8 s in all. The old search at full detail would
     ///    have taken 2.2 s.
     /// 2. **What the limit rests on:** 1 s a search is over twice the
-    ///    slowest measured (404 ms), room for a slower CI runner and no more,
+    ///    slowest measured (428 ms), room for a slower CI runner and no more,
     ///    so a search that got several times slower fails here.
     /// 3. **Total:** CI's release job on every push to a pull request, about
     ///    ten pushes a pull request: some 48 s a pull request.
@@ -9614,8 +9614,11 @@ mod snapshot_target {
     ///    while showing nothing the release run does not. So it runs in
     ///    release only, where CI runs it too (`cargo test (release)`), which
     ///    also checks every answer found or not found.
-    /// 5. **Cheapest equivalent:** this one test, in release, on the five
-    ///    cases that cost most; the small cases are the other tests here.
+    /// 5. **Cheapest equivalent:** this one test, in release, on the six
+    ///    cases that cost most: a busy snapshot, a flat one with its mark
+    ///    absent, present, and on an area all of the mark's colour, a fine
+    ///    pattern (the only one to reach the cap, so the only one to time a
+    ///    whole go), and a small busy one; the small cases are the other tests here.
     /// 6. **Stop:** if a search passes 1 s twice in a row on CI with no change
     ///    to the search, the limit is not raised: the work stops and the
     ///    numbers go to the founder.
