@@ -510,6 +510,7 @@ test('a snapshot area shows its own stored snapshot', async () => {
   // The bytes of snapshot n are n long, and arrive when they are let go.
   const asked: number[] = [];
   let empty = false;
+  let refused = false;
   const arrive = new Map<number, (() => void)[]>();
   const others = vi.mocked(invoke).getMockImplementation();
   vi.mocked(invoke).mockImplementation((command, args) => {
@@ -518,8 +519,11 @@ test('a snapshot area shows its own stored snapshot', async () => {
     }
     const { snapshot } = args as { snapshot: number };
     asked.push(snapshot);
-    return new Promise((resolve) => {
-      const answer = () => resolve(new Uint8Array(empty ? 0 : snapshot).buffer);
+    return new Promise((resolve, reject) => {
+      const answer = () =>
+        refused
+          ? reject(new Error('refused'))
+          : resolve(new Uint8Array(empty ? 0 : snapshot).buffer);
       arrive.set(snapshot, [...(arrive.get(snapshot) ?? []), answer]);
     });
   });
@@ -576,13 +580,25 @@ test('a snapshot area shows its own stored snapshot', async () => {
     expect(shown()).toBe('blob:14');
     await show(null);
     expect(live.size).toBe(0);
-    // Answered with nothing, asked when another area was open: asked again
-    // at the next refresh of the same capture (round 4).
+    // Answered with nothing, asked when another area was open: asked again,
+    // with no refresh to wait for (rounds 4 and 5).
     empty = true;
     await show(area(4, 17));
     await land(17);
     expect(shown()).toBeNull();
     empty = false;
+    await settle();
+    await land(17);
+    expect(shown()).toBe('blob:17');
+    // Refused: asked again at the next refresh, not at once.
+    await show(null);
+    refused = true;
+    await show(area(4, 17));
+    await land(17);
+    refused = false;
+    const before = asked.length;
+    await settle();
+    expect(asked.length).toBe(before);
     await show(area(4, 17));
     await land(17);
     expect(shown()).toBe('blob:17');
