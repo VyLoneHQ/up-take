@@ -53,7 +53,7 @@
 //!   one that goes and comes back while an older search is under way can be
 //!   missed. How late depends on the page. The worst measured, a fine
 //!   pattern of nearly the mark's colour all over a full-HD area, takes some
-//!   750 goes of 0.37 s, each with a rest of some 18 s after it: hours. The
+//!   900 goes of 0.37 s, each with a rest of some 18 s after it: hours. The
 //!   rest is the whole watch's, so every other area is read that rarely too
 //!   while the search goes on.
 //! - A mark on a background of nearly its own colour (by the comparison rule
