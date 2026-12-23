@@ -18,6 +18,7 @@ import {
   receiveAll,
   release,
   stackLook,
+  takeAll,
 } from '#lib/notice';
 import { TONES } from '#lib/tones';
 
@@ -65,19 +66,19 @@ let list: HTMLDivElement | undefined = $state();
 // One take at a time, so cards and withdrawals are met in the order Rust
 // queued them (roadmap 1.81).
 let taking: Promise<void> = Promise.resolve();
+let wakes = 0;
 function take(): Promise<void> {
+  wakes += 1;
   taking = taking.then(takeOnce);
   return taking;
 }
 
 async function takeOnce(): Promise<void> {
-  let cards: unknown;
-  try {
-    cards = await invoke('notice_take');
-  } catch {
-    return;
-  }
-  if (!Array.isArray(cards)) return;
+  const cards = await takeAll(
+    () => invoke('notice_take').catch(() => null),
+    () => wakes,
+  );
+  if (cards.length === 0) return;
   // A hold from a pointer that was over cards now gone does not carry over to
   // these (the window hid under a still pointer, so no leave arrived).
   const after = receiveAll(stack, cards, Date.now(), nextId, held);

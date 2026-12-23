@@ -258,7 +258,8 @@ export function receive(
  * empty, before the next card of the same batch arrives: a withdrawal can
  * take the last card from under the pointer, and the card after it would
  * otherwise be held with no pointer leave to let it go (review of #224,
- * round 3). The cards' ids count up from `firstId`.
+ * round 3). A card withdrawn later in the same batch is never drawn, nor
+ * does it push another area's off the stack (round 5). The cards' ids count up from `firstId`.
  */
 export function receiveAll(
   stack: readonly Card[],
@@ -271,10 +272,45 @@ export function receiveAll(
   let holds = holdFor(next, held);
   cards.forEach((card, index) => {
     if (!isNotice(card)) return;
+    if (!card.withdraws && withdrawnAfter(cards, index, card.kind)) return;
     next = receive(next, card, now, firstId + index, holds);
     holds = holdFor(next, holds);
   });
   return { stack: next, held: holds };
+}
+
+/** Whether a withdrawal after `index` in `cards` takes cards of `kind`. */
+function withdrawnAfter(
+  cards: readonly unknown[],
+  index: number,
+  kind: string,
+): boolean {
+  return cards
+    .slice(index + 1)
+    .some(
+      (later) =>
+        isNotice(later) && later.withdraws && kind.startsWith(later.kind),
+    );
+}
+
+/**
+ * Everything `take` gives, asked again while `woken` changed during the last
+ * ask: something was queued meanwhile, and a withdrawal among it must be met
+ * together with the cards it takes, not after they are drawn (review of #224,
+ * round 5).
+ */
+export async function takeAll(
+  take: () => Promise<unknown>,
+  woken: () => number,
+): Promise<unknown[]> {
+  const all: unknown[] = [];
+  let before: number;
+  do {
+    before = woken();
+    const cards = await take();
+    if (Array.isArray(cards)) all.push(...cards);
+  } while (woken() !== before);
+  return all;
 }
 
 /** What a card shows, from what arrived; the latest name wins on a repeat. */

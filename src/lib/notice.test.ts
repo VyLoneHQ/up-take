@@ -21,6 +21,7 @@ import {
   release,
   SAMPLE_KIND,
   stackLook,
+  takeAll,
 } from './notice';
 
 const card = (kind: string): NoticePayload => ({
@@ -199,6 +200,30 @@ describe('an area that withdraws its cards', () => {
     expect(kinds(receive(hold(stack, 1), off, 1, 4, true))).toEqual([
       '17:changed',
     ]);
+  });
+  it('never draws a card that was on its way when it was withdrawn', async () => {
+    // Five other cards are up; area 7's is on its way when it is withdrawn.
+    let stack: Card[] = [];
+    for (const [id, kind] of ['1:a', '2:a', '3:a', '4:a', '5:a'].entries())
+      stack = receive(stack, card(kind), 0, id);
+    const off = { ...card('7:'), withdraws: true };
+    let wakes = 1;
+    const answers = [[card('7:changed')], [off]];
+    const cards = await takeAll(
+      async () => {
+        const answer = answers.shift();
+        // The withdrawal is queued while the first answer is on its way.
+        if (answers.length === 1) wakes += 1;
+        return answer;
+      },
+      () => wakes,
+    );
+    expect(cards).toHaveLength(2);
+    const after = receiveAll(stack, cards, 1, 9, false).stack;
+    expect(kinds(after)).toEqual(kinds(stack));
+    // One queued after the withdrawal, switched back on, is drawn.
+    const again = receiveAll([], [off, card('7:changed')], 1, 9, false).stack;
+    expect(kinds(again)).toEqual(['7:changed']);
   });
   it('ends a hold on its last card before the next one arrives', () => {
     const stack = hold(receive([], card('7:changed'), 0, 1), 0);
