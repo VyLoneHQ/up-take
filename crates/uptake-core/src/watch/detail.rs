@@ -717,7 +717,7 @@ impl Detail {
         // The positions are the mark's own ([`Self::mark_box`]); the
         // snapshot's top left lies up and left of it.
         let (left, top, _, _) = self.mark_box;
-        let contrast = Contrast::of(picture);
+        let contrast = Contrast::of(picture, self.reach());
         // A flat reading holds no mark, and is not ranked to learn it (review
         // of `#220`, round 12, finding 2).
         if needed_permille > 0 && contrast.within((0, 0), (contrast.width, contrast.height)) == 0 {
@@ -761,21 +761,27 @@ impl Detail {
         Search::Absent
     }
 
+    /// How far apart the two pixels of a pair the edge rule counts can be: a
+    /// cut-out picture's soft edge is judged by pixels further out
+    /// ([`Self::beyond`]).
+    const fn reach(&self) -> u32 {
+        if self.alpha.is_some() {
+            SOFT_EDGE as u32
+        } else {
+            1
+        }
+    }
+
     /// Whether the edge rule ([`Self::edge_holds`]) can hold with the mark's
-    /// box at `x, y`: `false` only where it cannot. The pairs it counts are
-    /// neighbours in the box and one pixel round it, so no more of them
-    /// differ than there are differing neighbours there. With all of them to
+    /// box at `x, y`: `false` only where it cannot. The pairs it counts lie
+    /// in the box and [`Self::reach`] pixels round it, no further apart than
+    /// that, so no more of them differ than there are such pairs there. With all of them to
     /// be seen that must reach the needed share of them; otherwise at least
     /// one must differ.
     fn may_stand_out(&self, contrast: &Contrast, x: u32, y: u32, needed_permille: u16) -> bool {
         let needed = u64::from(needed_permille.min(1000));
         let (_, _, width, height) = self.mark_box;
-        // A soft edge is judged by pixels further out ([`Self::beyond`]).
-        let round = if self.alpha.is_some() {
-            SOFT_EDGE as u32
-        } else {
-            1
-        };
+        let round = self.reach();
         let (right, bottom) = (x + width + round, y + height + round);
         let whole = x > 0
             && y > 0
@@ -1113,13 +1119,14 @@ fn centre(plane: &mut [Complex<f32>]) -> Complex<f32> {
     mean
 }
 
-/// Where a reading's neighbouring pixels differ from each other by the
+/// Where a reading's nearby pixels differ from each other by the
 /// comparison rule, summed, so the count in any rectangle takes four reads.
 struct Contrast {
     width: u32,
     height: u32,
-    /// `(width + 1) * (height + 1)` sums, row-major, of how many of its right
-    /// and lower neighbours each pixel differs from.
+    /// `(width + 1) * (height + 1)` sums, row-major, of how many of the
+    /// pixels right of it and below it, up to the reach it was made for, each
+    /// pixel differs from.
     sums: Vec<u32>,
     /// Whether any pixel is hidden: a pair with one is not counted by the
     /// edge rule, so how many it counts is then not known here.
@@ -1127,7 +1134,8 @@ struct Contrast {
 }
 
 impl Contrast {
-    fn of(picture: &impl Picture) -> Self {
+    /// Of pixels up to `reach` apart in a row or a column.
+    fn of(picture: &impl Picture, reach: u32) -> Self {
         let (width, height) = picture.size();
         let stride = width as usize + 1;
         let mut sums = vec![0_u32; stride * (height as usize + 1)];
@@ -1137,8 +1145,11 @@ impl Contrast {
             for x in 0..width {
                 any_hidden |= picture.hidden_at(x, y);
                 let (luma, colour) = (picture.luma_at(x, y), picture.colour_of(x, y));
-                row += u32::from(x + 1 < width && differs(picture, x + 1, y, luma, colour));
-                row += u32::from(y + 1 < height && differs(picture, x, y + 1, luma, colour));
+                for away in 1..=reach {
+                    let (right, below) = (x + away, y + away);
+                    row += u32::from(right < width && differs(picture, right, y, luma, colour));
+                    row += u32::from(below < height && differs(picture, x, below, luma, colour));
+                }
                 let at = (y as usize + 1) * stride + x as usize + 1;
                 sums[at] = sums[at - stride] + row;
             }
@@ -1725,7 +1736,7 @@ mod tests {
                 }
             }
             page.hidden[30] = case % 2 == 1;
-            let contrast = super::Contrast::of(&page);
+            let contrast = super::Contrast::of(&page, 1);
             for similarity in [10_u16, 300, 600] {
                 for y in 0..=16 - height {
                     for x in 0..=24 - width {

@@ -9204,6 +9204,36 @@ mod snapshot_target {
         }
     }
 
+    /// Review of `#225`, round 3, finding 3: an edge that fades so slowly
+    /// that no two neighbours differ is still an edge three pixels out, also
+    /// where the picture is not at its own place.
+    #[test]
+    fn a_slowly_fading_edge_is_found_anywhere() {
+        // A block of 16 by 12 of grey 120, six pixels of fading round it.
+        let faded = |x: u32, y: u32| {
+            let out =
+                |at: u32, size: u32| (6_u32.saturating_sub(at)).max(at.saturating_sub(5 + size));
+            out(x, 16).max(out(y, 12)).min(6)
+        };
+        let alpha = [255_u8, 212, 170, 128, 85, 42, 0];
+        let grey = [120_u8, 115, 110, 105, 100, 95, 90];
+        let places = || (0..24_u32).flat_map(|y| (0..28_u32).map(move |x| (x, y)));
+        let pixels = places()
+            .flat_map(|(x, y)| [120, 120, 120, alpha[faded(x, y) as usize]])
+            .collect();
+        let picture = RgbaBitmap::from_pixels(Size::new(28, 24), pixels)
+            .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
+        let reference = super::Reference::from_picture(&picture)
+            .unwrap_or_else(|| unreachable!("it stands out"));
+        let paint: Vec<_> = places()
+            .map(|(x, y)| (60 + x, 40 + y, [grey[faded(x, y) as usize]; 3]))
+            .collect();
+        let shown = painted((160, 120), [90; 3], &paint);
+        assert!(shown.holds(&reference, SIMILARITY_PERMILLE_DEFAULT));
+        let page = painted((160, 120), [90; 3], &[]);
+        assert!(!page.holds(&reference, SIMILARITY_PERMILLE_DEFAULT));
+    }
+
     #[test]
     fn the_stored_snapshot_is_its_picture_at_full_detail() {
         // Roadmap 1.77, *Stored picture*: what the panel shows is the
