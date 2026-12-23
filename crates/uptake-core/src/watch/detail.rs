@@ -54,8 +54,10 @@
 //!   way can be missed.
 //! - A mark on a background of nearly its own colour (by the comparison rule
 //!   the two do not differ) has nothing to be told by, and is not found. Nor
-//!   is one whose outline only ever fades, no two neighbouring pixels of it
-//!   differing.
+//!   is one that blends in along more of its outline than the similarity
+//!   allows to be missing (half of a two-coloured bar on a page of one of its
+//!   colours, at 95%; a lower similarity finds it), nor one whose outline
+//!   only ever fades, no two neighbouring pixels of it differing.
 
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
@@ -1473,11 +1475,18 @@ mod tests {
                 }
             }
         }
+        // The mark, a tint off, so that all forty come before it by colour:
+        // on a shortlist of the nearest it would not be (round 11).
         for y in 46..50 {
             for x in 360..364 {
-                reading.set(x, y, [100, 100, 100]);
+                reading.set(x, y, [100, 100, 124]);
             }
         }
+        let scores = snapshot.scores(&reading, true, 950);
+        let of_the_mark = scores.iter().find(|&&(_, x, y)| (x, y) == (360, 46));
+        let of_the_mark = of_the_mark.map_or(0.0, |&(score, _, _)| score);
+        let nearer = scores.iter().filter(|s| s.0 < of_the_mark).count();
+        assert!(nearer >= 40, "{nearer} places nearer than the mark");
         assert!(snapshot.matches_at(&reading, 354, 42, 950, true));
         assert!(snapshot.found_in(&reading, (0, 0), 950, true));
     }
