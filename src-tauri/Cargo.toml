@@ -95,6 +95,14 @@ windows-sys = { workspace = true, features = [
 # The PNG encoder task 1.7's grab.rs example already validated (WIC-backed,
 # no new codec to vet) — reused rather than adding a second PNG dependency.
 windows-capture = { workspace = true }
+# The Windows Imaging Component's own interfaces, which `windows-sys` does not
+# have: picture_file.rs reads the image a snapshot area is given (roadmap
+# 1.77). Already in the tree through windows-capture, at the same version.
+windows = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Imaging",
+  "Win32_System_Com",
+] }
 
 [lints]
 workspace = true

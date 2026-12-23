@@ -2410,6 +2410,8 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 // Picking a colour from the screen has the keyboard: `Esc` is
                 // the picker's, and no key is placing's while it is up.
                 _ if crate::picker::is_active() => None,
+                // So does the dialog an image file is chosen in.
+                _ if crate::panel::is_choosing() => None,
                 Mode::Placement => {
                     let (ctrl, alt, win) = modifiers();
                     // Only a bare key can arm, so only a bare key needs the layout.
@@ -3725,6 +3727,10 @@ fn classify_press(point: Point) -> Gesture {
         // A press outside an open settings panel closes it, the way a press
         // outside the menu closes the menu, and does nothing else (1.60).
         if crate::panel::close_on_press(app, point) {
+            return Gesture::Inert;
+        }
+        // Behind the dialog an image file is chosen in, nothing is placed.
+        if crate::panel::is_choosing() {
             return Gesture::Inert;
         }
         // The first-run coach (roadmap 1.18) is above every area and all empty

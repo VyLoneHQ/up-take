@@ -223,6 +223,16 @@ texts! {
     OcrCopyTitle => "output.ocr_copy.title",
     /// Dialog text for the same. `{reason}`.
     OcrCopyDetail => "output.ocr_copy.detail",
+    /// The file dialog's name for the files it offers.
+    ImageFilter => "image.filter",
+    /// Dialog title: a chosen image did not become the snapshot.
+    ImageTitle => "image.title",
+    /// Why not: not a PNG or JPEG, or not readable.
+    ImageUnreadable => "image.unreadable",
+    /// Why not: it has more pixels than any monitor.
+    ImageTooLarge => "image.too_large",
+    /// Why not: nothing in it stands out.
+    ImageBlank => "image.blank",
 }
 
 type Table = HashMap<String, HashMap<String, String>>;

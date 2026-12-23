@@ -4307,6 +4307,7 @@ dependencies = [
  "uptake-core",
  "uptake-log",
  "uptake-ocr",
+ "windows",
  "windows-capture",
  "windows-sys 0.61.2",
 ]

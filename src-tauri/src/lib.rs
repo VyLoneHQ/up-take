@@ -23,6 +23,7 @@ mod overlay_state;
 mod overlay_wndproc;
 mod panel;
 mod picker;
+mod picture_file;
 // Test-only. `I-67`: a payload key reaches the frontend by a route no guard in
 // this repository can see, so each module pins its own key sets and this holds
 // the machinery they share.
@@ -195,6 +196,7 @@ pub fn run() -> tauri::Result<()> {
                     panel::panel_set_held,
                     panel::panel_set_tuning,
                     panel::panel_snapshot,
+                    panel::panel_choose_snapshot,
                     picker::panel_pick_colour,
                     picker::panel_area_main_colour,
                     picker::picker_ready,
@@ -251,6 +253,7 @@ pub fn run() -> tauri::Result<()> {
                     panel::panel_set_held,
                     panel::panel_set_tuning,
                     panel::panel_snapshot,
+                    panel::panel_choose_snapshot,
                     picker::panel_pick_colour,
                     picker::panel_area_main_colour,
                     picker::picker_ready,
