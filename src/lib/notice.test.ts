@@ -17,6 +17,7 @@ import {
   nextExpiry,
   RELEASE_FLOOR_MS,
   receive,
+  receiveAll,
   release,
   SAMPLE_KIND,
   stackLook,
@@ -198,6 +199,19 @@ describe('an area that withdraws its cards', () => {
     expect(kinds(receive(hold(stack, 1), off, 1, 4, true))).toEqual([
       '17:changed',
     ]);
+  });
+  it('ends a hold on its last card before the next one arrives', () => {
+    const stack = hold(receive([], card('7:changed'), 0, 1), 0);
+    const off = { ...card('7:'), withdraws: true };
+    const after = receiveAll(stack, [off, card('8:changed')], 1, 2, true);
+    expect(kinds(after.stack)).toEqual(['8:changed']);
+    expect(after.stack[0]?.remaining).toBeNull();
+    expect(after.held).toBe(false);
+    // With a card left under the pointer, the hold stays.
+    const both = hold(receive(stack, card('9:changed'), 0, 2), 0);
+    const still = receiveAll(both, [off, card('8:changed')], 1, 3, true);
+    expect(still.held).toBe(true);
+    expect(still.stack[0]?.remaining).not.toBeNull();
   });
 });
 

@@ -375,7 +375,8 @@ fn wake_on_main(app: &AppHandle, label: String, monitor: Monitor) {
 /// Adds `card` to `label`'s queue, dropping the oldest card past
 /// [`QUEUE_LIMIT`]. A withdrawal is never dropped: the page would go on
 /// showing cards of an area whose notifications are off (review of `#224`,
-/// round 2). There is at most one an area, so the queue stays bounded.
+/// round 2). Nor does one take a card's place in the limit (round 3); there
+/// is at most one an area, so the queue stays bounded.
 fn enqueue(label: &str, card: NoticePayload) {
     let mut queues = QUEUES.lock().unwrap_or_else(PoisonError::into_inner);
     let queue = queues
@@ -383,7 +384,7 @@ fn enqueue(label: &str, card: NoticePayload) {
         .entry(label.to_string())
         .or_default();
     queue.push(card);
-    if queue.len() > QUEUE_LIMIT
+    if queue.iter().filter(|card| !card.withdraws).count() > QUEUE_LIMIT
         && let Some(oldest) = queue.iter().position(|card| !card.withdraws)
     {
         queue.remove(oldest);
@@ -1033,8 +1034,9 @@ mod tests {
 
     /// Review of `#224`, round 2: a full queue drops its oldest card and
     /// never a withdrawal, which stays before the cards queued after it.
+    /// Round 3: more withdrawals than the limit push out no card either.
     #[test]
-    fn a_full_queue_keeps_the_withdrawal() {
+    fn a_full_queue_keeps_its_withdrawals_and_its_cards() {
         let label = "notice-test-withdrawal";
         let card = payload_of(sample_raised(Rect::new(0, 0, 1, 1)));
         super::enqueue(label, card.clone());
@@ -1044,14 +1046,17 @@ mod tests {
             .as_mut()
             .and_then(|queues| queues.get_mut(label))
         {
-            super::withdraw_from(queue, 7, true);
+            for area in 100..140 {
+                super::withdraw_from(queue, area, true);
+            }
         }
         for _ in 0..QUEUE_LIMIT + 5 {
             super::enqueue(label, card.clone());
         }
         let kinds = queued_kinds(label);
-        assert_eq!(kinds.len(), QUEUE_LIMIT);
-        assert_eq!(kinds.first().map(String::as_str), Some("7:"));
+        assert_eq!(kinds.len(), 40 + QUEUE_LIMIT);
+        assert_eq!(kinds.first().map(String::as_str), Some("100:"));
+        assert_eq!(kinds.get(39).map(String::as_str), Some("139:"));
     }
 
     /// A sample still queued for a monitor it has left (its window not yet

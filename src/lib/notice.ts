@@ -252,6 +252,31 @@ export function receive(
   return [card, ...stack].slice(0, MAX_CARDS);
 }
 
+/**
+ * The stack after everything Rust had queued arrives at `now`, in order, and
+ * whether the pointer still holds it. A hold ends the moment the stack is
+ * empty, before the next card of the same batch arrives: a withdrawal can
+ * take the last card from under the pointer, and the card after it would
+ * otherwise be held with no pointer leave to let it go (review of #224,
+ * round 3). The cards' ids count up from `firstId`.
+ */
+export function receiveAll(
+  stack: readonly Card[],
+  cards: readonly unknown[],
+  now: number,
+  firstId: number,
+  held: boolean,
+): { stack: Card[]; held: boolean } {
+  let next = [...stack];
+  let holds = holdFor(next, held);
+  cards.forEach((card, index) => {
+    if (!isNotice(card)) return;
+    next = receive(next, card, now, firstId + index, holds);
+    holds = holdFor(next, holds);
+  });
+  return { stack: next, held: holds };
+}
+
 /** What a card shows, from what arrived; the latest name wins on a repeat. */
 function fields(
   payload: NoticePayload,
