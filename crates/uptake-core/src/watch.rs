@@ -111,7 +111,8 @@ pub enum Watch {
     /// notifies once when the share of cells within [`CELL_DELTA`] of the
     /// reference reaches [`Tuning::similarity_permille`] at some position,
     /// and again only after a reading where no position does. An area
-    /// smaller than its reference cannot match. The reference is held in
+    /// smaller than its reference cannot match; with *Ignore the background*
+    /// ([`Tuning::ignore_background`]), one smaller than its mark. The reference is held in
     /// memory; keeping it in a saved layout is roadmap `1.37`'s.
     Snapshot,
 }
@@ -1780,16 +1781,39 @@ struct SnapshotWatch {
     /// Which snapshot the area asked for ([`Tuning::snapshot`]).
     taken: u32,
     showing: Option<bool>,
-    /// The last reading searched and what the search found, so a picture
-    /// that did not change is not searched again once its search finished: a
-    /// still screen then costs the search nothing. Dropped when the
-    /// reference, the similarity or *Ignore the background* changes. A
-    /// search that stopped at its cap is kept with the reading it searched
-    /// and how far it got, and goes on in that reading until it is finished,
-    /// also while the screen changes ([`Self::holds`]).
-    searched: Option<(Fingerprint, Search)>,
+    /// The last reading whose search finished and whether it held the
+    /// reference, so a picture that did not change is not searched again: a
+    /// still screen then costs the search nothing. Dropped, with
+    /// [`Self::unfinished`], when the reference, the similarity or *Ignore
+    /// the background* changes.
+    searched: Option<(Fingerprint, bool)>,
+    /// A search that stopped at its cap, which goes on at every reading until
+    /// it is finished, whatever the screen shows by then.
+    unfinished: Option<Unfinished>,
     /// [`Tuning::ignore_background`], given to every reference taken.
     only_mark: bool,
+}
+
+/// A search that stopped at its cap ([`SnapshotWatch::unfinished`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Unfinished {
+    /// The reading it searches.
+    reading: Fingerprint,
+    /// How many positions it has checked.
+    checked: usize,
+    /// Whether the snapshot showed before that reading.
+    was: Option<bool>,
+    /// A later reading has already been judged, and did not hold it.
+    overtaken: bool,
+}
+
+/// What one reading says about the snapshot by itself
+/// ([`SnapshotWatch::look`]).
+struct Look {
+    /// Whether it holds the snapshot; `None` when its search is unfinished.
+    now: Option<bool>,
+    /// Where a search begun with this reading stopped at its cap.
+    stopped: Option<usize>,
 }
 
 impl SnapshotWatch {
@@ -1800,52 +1824,79 @@ impl SnapshotWatch {
             taken: 0,
             showing: None,
             searched: None,
+            unfinished: None,
             only_mark: false,
         }
     }
 
     /// Whether the reference is in `reading`, from the last search when the
-    /// picture is the same: `None` with no reference, and `Some(None)` when
-    /// the search stopped at its cap before it could tell.
-    ///
-    /// A stopped search goes on at the next reading. Where that reading shows
-    /// another picture, the new one is searched first, and if that stops at
-    /// the cap too, the older search goes on in the reading it began with:
-    /// begun again at every change, it would never get past the cap while
-    /// anything in the area moves (review of `#220`, round 7, finding 2).
-    /// What the older reading held is then the answer, some readings late.
-    /// That costs two searches a reading, only while both stop at the cap.
-    fn holds(&mut self, reading: &Fingerprint) -> Option<Option<bool>> {
-        let verdict = |done| match done {
-            Search::Found => Some(true),
-            Search::Absent => Some(false),
-            Search::Unfinished(_) => None,
-        };
+    /// picture is the same. `None` with no reference.
+    fn look(&mut self, reading: &Fingerprint) -> Option<Look> {
         let reference = self.reference.as_ref()?;
-        let (from, older) = match self.searched.take() {
-            Some((last, done)) if last.same_search(reading) => {
-                if let Search::Unfinished(checked) = done {
-                    (checked, None)
-                } else {
-                    self.searched = Some((last, done));
-                    return Some(verdict(done));
-                }
+        let known = self
+            .searched
+            .as_ref()
+            .filter(|(last, _)| last.same_search(reading))
+            .map(|&(_, found)| found);
+        let under_way = |search: &Unfinished| search.reading.same_search(reading);
+        let done = match known {
+            Some(true) => Search::Found,
+            Some(false) => Search::Absent,
+            None if self.unfinished.as_ref().is_some_and(under_way) => {
+                return Some(Look {
+                    now: None,
+                    stopped: None,
+                });
             }
-            Some((last, Search::Unfinished(checked))) => (0, Some((last, checked))),
-            _ => (0, None),
+            None => reading.search(reference, self.similarity_permille, 0),
         };
-        let done = reading.search(reference, self.similarity_permille, from);
-        if let (Search::Unfinished(_), Some((began, checked))) = (done, older) {
-            let before = began.search(reference, self.similarity_permille, checked);
-            self.searched = Some(if matches!(before, Search::Unfinished(_)) {
-                (began, before)
-            } else {
-                (reading.clone(), done)
+        if let Search::Unfinished(checked) = done {
+            return Some(Look {
+                now: None,
+                stopped: Some(checked),
             });
-            return Some(verdict(before));
         }
-        self.searched = Some((reading.clone(), done));
-        Some(verdict(done))
+        let found = done == Search::Found;
+        if known.is_none() {
+            self.searched = Some((reading.clone(), found));
+        }
+        Some(Look {
+            now: Some(found),
+            stopped: None,
+        })
+    }
+
+    /// Goes on with the unfinished search, one more cap's worth. When it
+    /// finishes, says what its reading held, as if judged when it was read:
+    /// the snapshot is reported if it was not showing before that reading,
+    /// and it changes what shows only where no later reading has said
+    /// otherwise.
+    fn go_on(&mut self, reading: &Fingerprint) -> Option<Event> {
+        let reference = self.reference.as_ref()?;
+        let mut search = self.unfinished.take()?;
+        let done = search
+            .reading
+            .search(reference, self.similarity_permille, search.checked);
+        if let Search::Unfinished(checked) = done {
+            search.checked = checked;
+            self.unfinished = Some(search);
+            return None;
+        }
+        let found = done == Search::Found;
+        if !search.overtaken {
+            self.showing = Some(found);
+        }
+        let event = (found && search.was == Some(false)).then_some(Event::Matched);
+        if search.reading.same_search(reading) {
+            self.searched = Some((search.reading, found));
+        }
+        event
+    }
+
+    /// Drops what the searches found, to search anew.
+    fn forget_searches(&mut self) {
+        self.searched = None;
+        self.unfinished = None;
     }
 
     /// Takes the area's similarity and snapshot number: a new number drops
@@ -1856,12 +1907,12 @@ impl SnapshotWatch {
             self.taken = tuning.snapshot;
             self.reference = None;
             self.showing = None;
-            self.searched = None;
+            self.forget_searches();
         }
         if self.similarity_permille != tuning.similarity_permille {
             self.similarity_permille = tuning.similarity_permille;
             self.showing = None;
-            self.searched = None;
+            self.forget_searches();
         }
         // Like a new similarity: the rule starts again without a report.
         if self.only_mark != tuning.ignore_background {
@@ -1870,7 +1921,7 @@ impl SnapshotWatch {
                 reference.only_mark = self.only_mark;
             }
             self.showing = None;
-            self.searched = None;
+            self.forget_searches();
         }
     }
 
@@ -1884,7 +1935,7 @@ impl SnapshotWatch {
         if self.reference.is_some() && reading.windowed {
             return None;
         }
-        let Some(now) = self.holds(reading) else {
+        let Some(look) = self.look(reading) else {
             // No reference yet: this reading is the snapshot. A reading with
             // one of UP-TAKE's own windows over the area is not taken, and
             // neither is one with no pixel left to compare: a tiny area whose
@@ -1900,15 +1951,45 @@ impl SnapshotWatch {
                 if taken.stands_out() {
                     self.reference = Some(taken);
                     self.showing = Some(true);
-                    self.searched = None;
+                    self.forget_searches();
                 }
             }
             return None;
         };
-        // A search that could not finish tells nothing: the judgement stays.
-        let now = now?;
-        let was = self.showing.replace(now);
-        (was == Some(false) && now).then_some(Event::Matched)
+        // The snapshot is there now: an older search has nothing to add.
+        // Otherwise the older one goes on whatever this reading held, so
+        // neither a screen that keeps changing (review of `#220`, round 7,
+        // finding 2) nor one that is blank in between (round 8, finding 1)
+        // keeps a mark it did show from being reported, some readings late.
+        // That costs a second search a reading, while one is unfinished.
+        let mut event = None;
+        if look.now == Some(true) {
+            self.unfinished = None;
+        } else {
+            event = self.go_on(reading);
+        }
+        if let Some(now) = look.now {
+            if now && self.showing == Some(false) {
+                event = Some(Event::Matched);
+            }
+            self.showing = Some(now);
+            if let Some(search) = &mut self.unfinished {
+                search.overtaken = true;
+            }
+        }
+        // A search that could not finish tells nothing yet: the judgement
+        // stays, and the search goes on once no older one is under way.
+        if let Some(checked) = look.stopped
+            && self.unfinished.is_none()
+        {
+            self.unfinished = Some(Unfinished {
+                reading: reading.clone(),
+                checked,
+                was: self.showing,
+                overtaken: false,
+            });
+        }
+        event
     }
 }
 
@@ -2169,7 +2250,7 @@ impl Detector {
                         && judged.ignore_background == snapshot.only_mark
                 })
                 .map(|judged| judged.showing);
-            snapshot.searched = None;
+            snapshot.forget_searches();
         }
     }
 
@@ -2220,8 +2301,12 @@ impl Detector {
             // the region looks like it is read as at a first reading, unless
             // one of UP-TAKE's own windows lies over it ([`SnapshotWatch::observe`]).
             if !reading.windowed
-                && let Some(Some(found)) = snapshot.holds(&reading)
+                && let Some(Look {
+                    now: Some(found), ..
+                }) = snapshot.look(&reading)
             {
+                // An older search was of the other route's pictures.
+                snapshot.unfinished = None;
                 snapshot.showing = Some(found);
             }
             return;
@@ -9053,6 +9138,105 @@ mod snapshot_target {
         assert!(readings > 1, "the cap stopped the first search");
     }
 
+    /// A page of the mark's own colour beside the mark, a shade off: with a
+    /// small cap its search stops many times before it reaches the mark.
+    /// `blink` is the grey of one pixel far from both.
+    fn slow_page_with_the_mark(blink: u8) -> Fingerprint {
+        let red = [220, 30, 30];
+        let mut marks: Vec<(u32, u32, [u8; 3])> = (10..50)
+            .flat_map(|x| (10..30).map(move |y| (x, y, red)))
+            .collect();
+        marks.extend((121..131).flat_map(|x| (87..91).map(move |y| (x, y, [214, 30, 30]))));
+        marks.push((199, 149, [blink; 3]));
+        painted((200, 150), [30, 40, 70], &marks)
+    }
+
+    /// A detector ignoring the background, its snapshot the red bar of
+    /// [`slow_page_with_the_mark`] on a light page.
+    fn detector_of_the_bar() -> Detector {
+        let bar: Vec<_> = (10..20)
+            .flat_map(|x| (13..17).map(move |y| (x, y, [220, 30, 30])))
+            .collect();
+        let mut detector = snapshot_detector(Tuning {
+            ignore_background: true,
+            ..Tuning::default()
+        });
+        let taken = painted((30, 30), [235, 235, 235], &bar);
+        assert_eq!(detector.observe(taken), None);
+        detector
+    }
+
+    /// Review of `#220`, round 8, finding 1: a blank screen between two that
+    /// show the mark finishes its own search at once, and must not throw the
+    /// unfinished one away.
+    #[test]
+    fn a_stopped_search_finishes_while_a_blank_screen_comes_between() {
+        let mut detector = detector_of_the_bar();
+        let blank = painted((200, 150), [30, 40, 70], &[]);
+        assert_eq!(detector.observe(blank.clone()), None);
+        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(60)));
+        let mut readings = 1;
+        loop {
+            let screen = if readings % 2 == 1 {
+                slow_page_with_the_mark(0)
+            } else {
+                blank.clone()
+            };
+            if detector.observe(screen).is_some() {
+                break;
+            }
+            readings += 1;
+            assert!(readings < 500, "found in the end");
+        }
+        super::detail::TEST_BUDGET.with(|budget| budget.set(None));
+        assert!(readings > 2, "the cap stopped the first search");
+    }
+
+    /// And what an unfinished search finds late is judged as of its own
+    /// reading: a mark that was showing before it is not reported again, and
+    /// the blank screen read since still says it is gone.
+    #[test]
+    fn a_stopped_search_reports_no_mark_that_was_already_showing() {
+        let mut detector = detector_of_the_bar();
+        let blank = painted((200, 150), [30, 40, 70], &[]);
+        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(60)));
+        assert_eq!(detector.observe(slow_page_with_the_mark(0)), None);
+        for _ in 0..500 {
+            assert_eq!(detector.observe(blank.clone()), None);
+        }
+        super::detail::TEST_BUDGET.with(|budget| budget.set(None));
+        assert_eq!(
+            detector.snapshot_showing().map(|judged| judged.showing),
+            Some(false)
+        );
+        assert_eq!(
+            detector.observe(slow_page_with_the_mark(0)),
+            Some(Event::Matched),
+            "it came back"
+        );
+    }
+
+    /// A blank screen in between says the mark went, and the older search,
+    /// finishing after it, does not take that back: the mark on the screens
+    /// after the blank one is reported as come back.
+    #[test]
+    fn a_stopped_search_does_not_undo_what_a_later_screen_said() {
+        let mut detector = detector_of_the_bar();
+        super::detail::TEST_BUDGET.with(|budget| budget.set(Some(60)));
+        assert_eq!(detector.observe(slow_page_with_the_mark(0)), None);
+        let blank = painted((200, 150), [30, 40, 70], &[]);
+        assert_eq!(detector.observe(blank), None);
+        let mut readings = 1_u32;
+        while detector
+            .observe(slow_page_with_the_mark((readings % 200) as u8))
+            .is_none()
+        {
+            readings += 1;
+            assert!(readings < 1_000, "reported in the end");
+        }
+        super::detail::TEST_BUDGET.with(|budget| budget.set(None));
+    }
+
     /// Review of `#220`, round 1, finding 1: a snapshot given back to a
     /// restarted watcher is searched by *Ignore the background* as it is
     /// now, in both directions, whatever it was when the snapshot was taken.
@@ -9410,18 +9594,18 @@ mod snapshot_target {
     ///    MAIN, each search 160 to 341 ms the first time (the snapshot's own
     ///    transforms are made then) and 120 to 305 ms again. With *Ignore
     ///    the background* on (2026-12-23, every search run until it
-    ///    answers), 190 to 363 ms the first time and 135 to 325 ms again;
+    ///    answers), 190 to 422 ms the first time and 135 to 351 ms again;
     ///    the area all of the mark's own colour, the slowest, stops at its
     ///    cap eight times and answers at the ninth go, 2.8 s in all. While
     ///    the screen also changes, a reading costs two such goes. About the
     ///    same for every snapshot size otherwise, since the cost follows the
-    ///    area's; the test 6.4 s in all. The old search at full detail would
+    ///    area's; the test 7 s in all. The old search at full detail would
     ///    have taken 2.2 s.
-    /// 2. **What the limit rests on:** 1 s a search is about three times the
-    ///    slowest measured (363 ms), room for a slower CI runner and no more,
+    /// 2. **What the limit rests on:** 1 s a search is over twice the
+    ///    slowest measured (422 ms), room for a slower CI runner and no more,
     ///    so a search that got several times slower fails here.
     /// 3. **Total:** CI's release job on every push to a pull request, about
-    ///    ten pushes a pull request: some 64 s a pull request.
+    ///    ten pushes a pull request: some 70 s a pull request.
     /// 4. **Debug and release:** not both. Debug ran the same cases with a
     ///    20 s limit, half of it already spent by the 10 s search: it cost
     ///    27 s of every CI run and would fail on a runner half as fast,

@@ -79,9 +79,13 @@ const BATCH: usize = 4096;
 
 /// With *Ignore the background*, the most pixels one search reads while it
 /// checks positions by the rule: a page of very many near-copies of the mark
-/// is given up at that, and searched again at the next reading
-/// ([`Detail::found_by_rule`]; the founder's decision of 2026-12-17, *"a
-/// fixed cap on positions checked so it never hangs"*).
+/// is given up at that, and searched on at the next reading, two seconds
+/// later at most ([`Detail::found_by_rule`]; the founder's decision of
+/// 2026-12-17, *"a fixed cap on positions checked so it never hangs"*). It is
+/// looked at after each position, so a search may read past it by the one
+/// position it was at, and the place the snapshot was taken is checked
+/// before it counts: a few pixels each where the mark is not, at most three
+/// reads or so for every pixel of the snapshot where it is.
 const READ_BUDGET: u64 = 20_000_000;
 
 #[cfg(test)]
@@ -122,12 +126,14 @@ pub(super) struct Detail {
 
 /// A snapshot's known pixels by index ([`Detail::listed`]): the mark's
 /// first, so a position where the mark is not is given up at once; the rest;
-/// and the edge, each pixel with the mark pixel beside it.
+/// the edge, each pixel with the mark pixel beside it; and the mark's own
+/// inner edges, neighbours in it that differed when taken.
 #[derive(Debug, Clone, Default)]
 struct Order {
     marks: Vec<u32>,
     rest: Vec<u32>,
     edge: Vec<(u32, u32)>,
+    inner: Vec<(u32, u32)>,
 }
 
 impl Clone for Detail {
@@ -266,8 +272,8 @@ impl Detail {
         }
     }
 
-    /// The mark's known pixels, the rest of the known pixels, and the edge
-    /// ([`Self::edge_neighbour`]), each by index.
+    /// The mark's known pixels, the rest of the known pixels, the edge
+    /// ([`Self::edge_neighbour`]) and the mark's inner edges, each by index.
     fn listed(&self) -> Order {
         let mut order = Order::default();
         for (at, (&known, &mark)) in self.mask.iter().zip(&self.mark).enumerate() {
@@ -281,6 +287,15 @@ impl Detail {
         for at in 0..self.mask.len() {
             if let Some(near) = self.edge_neighbour(at % w, at / w) {
                 order.edge.push((at as u32, near as u32));
+            }
+            if !self.mask[at] || !self.mark[at] {
+                continue;
+            }
+            let right = (at % w + 1 < w).then_some(at + 1);
+            for next in [right, Some(at + w)].into_iter().flatten() {
+                if next < self.mask.len() && self.mark[next] && self.differed(at, next) {
+                    order.inner.push((at as u32, next as u32));
+                }
             }
         }
         order
@@ -386,14 +401,33 @@ impl Detail {
     /// stand out by and holds nowhere. A pixel beside the mark that lies
     /// outside the reading is left out, like a hidden one: a mark at the
     /// area's very edge is judged by the sides that show (review of `#220`,
-    /// round 7, finding 3).
+    /// round 7, finding 3). Where none shows, the mark filling the reading,
+    /// it is judged by its own inner edges in the same way (round 8, finding
+    /// 2): a mark of one flat colour has none, and a page of that colour
+    /// cannot be told from it.
     fn edge_holds(
         &self,
         picture: &impl Picture,
-        (x, y): (i64, i64),
+        at: (i64, i64),
         needed: u64,
         reads: &mut u64,
     ) -> bool {
+        self.pairs_hold(picture, at, &self.order.edge, needed, reads)
+            .or_else(|| self.pairs_hold(picture, at, &self.order.inner, needed, reads))
+            .unwrap_or(false)
+    }
+
+    /// Whether, of `pairs` of the snapshot's pixels, placed at `x, y`, the
+    /// share that differ from each other in the reading reaches `needed`;
+    /// `None` when no pair can be seen.
+    fn pairs_hold(
+        &self,
+        picture: &impl Picture,
+        (x, y): (i64, i64),
+        pairs: &[(u32, u32)],
+        needed: u64,
+        reads: &mut u64,
+    ) -> Option<bool> {
         let w = self.width;
         let (pw, ph) = picture.size();
         let place = |at: u32| -> Option<(u32, u32)> {
@@ -401,9 +435,9 @@ impl Detail {
             let py = u32::try_from(y + i64::from(at / w)).ok()?;
             (px < pw && py < ph).then_some((px, py))
         };
-        let allowed = self.order.edge.len() as u64 * (1000 - needed);
+        let allowed = pairs.len() as u64 * (1000 - needed);
         let (mut edge, mut kept) = (0_u64, 0_u64);
-        for &(at, near) in &self.order.edge {
+        for &(at, near) in pairs {
             *reads += 2;
             let (Some((px, py)), Some((qx, qy))) = (place(at), place(near)) else {
                 continue;
@@ -422,10 +456,20 @@ impl Detail {
                 kept += 1;
             } else if (edge - kept) * 1000 > allowed {
                 // No later pair can make up for this many lost.
-                return false;
+                return Some(false);
             }
         }
-        edge > 0 && kept * 1000 >= edge * needed
+        (edge > 0).then_some(kept * 1000 >= edge * needed)
+    }
+
+    /// Whether the snapshot's pixels `a` and `b` differ from each other by
+    /// the comparison rule.
+    fn differed(&self, a: usize, b: usize) -> bool {
+        self.luma[a].abs_diff(self.luma[b]) > CELL_DELTA
+            || self.colour[a]
+                .iter()
+                .zip(self.colour[b])
+                .any(|(&a, b)| a.abs_diff(b) > COLOUR_DELTA)
     }
 
     /// For a pixel of the snapshot's edge, a known pixel that is not the mark
@@ -443,14 +487,7 @@ impl Detail {
                 let (nx, ny) = (tx.checked_add_signed(dx)?, ty.checked_add_signed(dy)?);
                 (nx < w && ny < h).then_some(ny * w + nx)
             })
-            .find(|&near| {
-                self.mark[near]
-                    && (self.luma[at].abs_diff(self.luma[near]) > CELL_DELTA
-                        || self.colour[at]
-                            .iter()
-                            .zip(self.colour[near])
-                            .any(|(&a, b)| a.abs_diff(b) > COLOUR_DELTA))
-            })
+            .find(|&near| self.mark[near] && self.differed(at, near))
     }
 
     /// Whether the snapshot is anywhere in `picture`: at `first` (where it was
@@ -501,7 +538,8 @@ impl Detail {
         if width > pw || height > ph || self.order.marks.is_empty() {
             return Search::Absent;
         }
-        if self.matches_at(picture, first.0, first.1, needed_permille, only_mark) {
+        // A search that goes on has checked it already.
+        if from == 0 && self.matches_at(picture, first.0, first.1, needed_permille, only_mark) {
             return Search::Found;
         }
         if only_mark {
@@ -1452,6 +1490,28 @@ mod tests {
         let mut small = Plain::filled(14, 8, [30, 40, 70]);
         bar(&mut small, 2, 3);
         assert!(snapshot.found_in(&small, (5, 5), 950, true));
+        // An area exactly the mark's size, with none of its background to be
+        // seen (round 8, finding 2): a bar of two colours is told by the line
+        // between them, and a page of either colour is not it.
+        let halves = |page: &mut Plain, left: u32, top: u32| {
+            bar(page, left, top);
+            for y in top..top + 4 {
+                for x in left + 5..left + 10 {
+                    page.set(x, y, [30, 30, 220]);
+                }
+            }
+        };
+        let mut taken = Plain::filled(30, 30, PAGE);
+        halves(&mut taken, 10, 13);
+        let two = Detail::of(&taken, (5, 5), (20, 20));
+        let mut exact = Plain::filled(10, 4, PAGE);
+        halves(&mut exact, 0, 0);
+        assert!(two.found_in(&exact, (5, 5), 950, true));
+        for page in [[220, 30, 30], [30, 30, 220]] {
+            let flat = Plain::filled(10, 4, page);
+            assert!(!two.found_in(&flat, (5, 5), 500, true), "{page:?}");
+            assert!(!two.found_in(&flat, (5, 5), 950, true), "{page:?}");
+        }
         // A page of the bar's colour alone still holds nothing.
         let flat = Plain::filled(30, 30, [220, 30, 30]);
         assert!(!snapshot.found_in(&flat, (5, 5), 950, true));
