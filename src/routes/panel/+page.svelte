@@ -57,13 +57,19 @@ let name = $state('');
 let editing = false;
 let shell: HTMLDivElement | undefined = $state();
 
+let loads = 0;
 async function load(): Promise<void> {
+  loads += 1;
+  const mine = loads;
   let next: unknown;
   try {
     next = await invoke('panel_view');
   } catch {
     return;
   }
+  // An answer that arrives after a later question was asked is of an area the
+  // panel may have left, or of a panel since closed (review of #221, round 2).
+  if (mine !== loads) return;
   if (!isPanelView(next)) {
     view = null;
     return;
@@ -115,6 +121,9 @@ function setWatch(watch: PanelWatch): void {
 // the open one any more (round 10). Rust keeps each value in its range.
 function setTuning(change: Partial<PanelTuning>): void {
   if (!view?.tuning) return;
+  // A read under way is older than this change, and would put the control
+  // back (review of #224, round 11). Rust has it read again after the change.
+  loads += 1;
   view.tuning = { ...view.tuning, ...change };
   void invoke('panel_set_tuning', { id: view.id, change }).catch(() => {});
 }

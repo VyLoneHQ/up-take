@@ -1094,13 +1094,17 @@ mod tests {
                 super::withdraw_from(queue, area, true);
             }
         }
-        for _ in 0..QUEUE_LIMIT + 5 {
-            super::enqueue(label, card.clone());
+        for number in 0..QUEUE_LIMIT + 5 {
+            let mut numbered = card.clone();
+            numbered.kind = format!("card {number}");
+            super::enqueue(label, numbered);
         }
-        let kinds = queued_kinds(label);
-        assert_eq!(kinds.len(), 40 + QUEUE_LIMIT);
-        assert_eq!(kinds.first().map(String::as_str), Some("100:"));
-        assert_eq!(kinds.get(39).map(String::as_str), Some("139:"));
+        // The first card and the first five numbered ones went, no other.
+        let expected: Vec<String> = (100..140)
+            .map(|area| format!("{area}:"))
+            .chain((5..QUEUE_LIMIT + 5).map(|number| format!("card {number}")))
+            .collect();
+        assert_eq!(queued_kinds(label), expected);
     }
 
     /// A sample still queued for a monitor it has left (its window not yet

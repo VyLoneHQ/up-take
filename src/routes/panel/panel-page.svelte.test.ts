@@ -162,6 +162,35 @@ test('each of the menu rows sends its own command', async () => {
   ).toBe(false);
 });
 
+// Review of #224, round 11: a read asked for before the click and answered
+// after it put the switch back, and the next click then said "off" again.
+test('a read from before a change does not put the switch back', async () => {
+  const others = vi.mocked(invoke).getMockImplementation();
+  render(Page);
+  await settle();
+  const waiting: ((view: unknown) => void)[] = [];
+  vi.mocked(invoke).mockImplementation((command, args) =>
+    command === 'panel_view'
+      ? new Promise((resolve) => waiting.push(resolve))
+      : (others?.(command, args) ?? Promise.resolve(null)),
+  );
+  const state = () => switchNamed('Notifications').getAttribute('aria-checked');
+  try {
+    handlers.get('panel://changed')?.();
+    switchNamed('Notifications').click();
+    waiting[0]?.(WATCH);
+    await settle();
+    expect(state()).toBe('false');
+    // The read Rust asks for after the change is taken.
+    handlers.get('panel://changed')?.();
+    waiting[1]?.(WATCH);
+    await settle();
+    expect(state()).toBe('true');
+  } finally {
+    if (others) vi.mocked(invoke).mockImplementation(others);
+  }
+});
+
 // Roadmap 1.81, his decisions of 2026-12-23: a switch for all of the area's
 // cards, and the event behaviour beside it offers no "none" of its own.
 test("a watch area's notifications are one switch, and the event behaviour has no none", async () => {

@@ -727,15 +727,15 @@ pub fn panel_set_tuning(app: AppHandle, id: u64, change: TuningChange) -> Result
         return Ok(());
     };
     let mut refused = None;
-    let done = crate::overlay::update_area_tuning(&app, area, |tuning| {
+    let _ = crate::overlay::update_area_tuning(&app, area, |tuning| {
         match changed_by(*tuning, &change) {
             Ok(new) => *tuning = new,
             Err(error) => refused = Some(error),
         }
     });
-    if done {
-        changed(&app)?;
-    }
+    // Also when nothing changed: the page let go of a read under way when it
+    // sent this, and needs another.
+    changed(&app)?;
     refused.map_or(Ok(()), Err)
 }
 
