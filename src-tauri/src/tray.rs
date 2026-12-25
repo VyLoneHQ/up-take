@@ -60,13 +60,11 @@ const QUIT_ID: &str = "tray:quit";
 /// to refuse to start with a working hotkey. See the module docs for why the
 /// failure is surfaced rather than logged.
 pub fn install(app: &AppHandle) {
-    if let Err(error) = build(app) {
-        report_failure(app, &error);
-        return;
-    }
+    // Built as the saved setting says, so the first registration is already
+    // right (review of `#226`, round 2).
     let recordings = crate::settings::current().show_in_screen_recordings;
-    if let Err(error) = show_recordings(app, recordings) {
-        crate::diagnostics::trouble("tray", &error);
+    if let Err(error) = build(app, recordings) {
+        report_failure(app, &error);
     }
 }
 
@@ -119,11 +117,7 @@ pub fn show_recordings(app: &AppHandle, on: bool) -> Result<(), String> {
         return Ok(());
     }
     *shown = None;
-    let icon = if on {
-        in_red(icon)
-    } else {
-        icon.clone().to_owned()
-    };
+    let icon = icon_for(icon, on);
     tray.set_icon(Some(icon))
         .and_then(|()| tray.set_tooltip(Some(tooltip(on))))
         .map_err(|e| format!("Could not change the tray icon: {e}"))?;
@@ -131,14 +125,24 @@ pub fn show_recordings(app: &AppHandle, on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The picture the tray shows: `icon`, or in red while the setting is on.
+fn icon_for(icon: &Image<'_>, on: bool) -> Image<'static> {
+    if on {
+        in_red(icon)
+    } else {
+        icon.clone().to_owned()
+    }
+}
+
 /// The reds the icon turns: its darkest part and its lightest one.
 const DARK_RED: [u8; 3] = [229, 57, 53];
 const LIGHT_RED: [u8; 3] = [255, 138, 128];
 
 /// How far apart the darkest and the lightest part must be, of 255, for the
-/// icon to count as having two tones. Below it the icon is one colour, and
-/// turns one red.
-const TWO_TONES: u32 = 24;
+/// icon to count as having two tones. Below it the icon is one colour (only
+/// the softness of its edges, or compression, tells its pixels apart), and
+/// turns one red. Two tones that are close, like 100 and 120, are still two.
+const TWO_TONES: u32 = 8;
 
 /// `icon` in red: its darker parts dark red, its lighter ones light red, its
 /// shape as it was (the founder, 2026-12-25).
@@ -170,8 +174,8 @@ fn in_red(icon: &Image<'_>) -> Image<'static> {
     Image::new_owned(rgba, icon.width(), icon.height())
 }
 
-/// Builds the tray icon and its menu.
-fn build(app: &AppHandle) -> Result<(), String> {
+/// Builds the tray icon and its menu, for the recordings setting as `on`.
+fn build(app: &AppHandle, on: bool) -> Result<(), String> {
     use crate::strings::{self, Text};
     // Sourced from `bundle.icon` in tauri.conf.json — the same icon already
     // embedded for the window and the installer, so there is nothing new to
@@ -179,7 +183,7 @@ fn build(app: &AppHandle) -> Result<(), String> {
     // can't fix either.
     let icon = app
         .default_window_icon()
-        .cloned()
+        .map(|icon| icon_for(icon, on))
         .ok_or_else(|| "no default window icon is configured".to_string())?;
 
     let show = MenuItem::with_id(
@@ -215,7 +219,7 @@ fn build(app: &AppHandle) -> Result<(), String> {
 
     TrayIconBuilder::with_id(ICON_ID)
         .icon(icon)
-        .tooltip(tooltip(false))
+        .tooltip(tooltip(on))
         .menu(&menu)
         // Left click is freed for the show action below; right click (or the
         // platform's menu gesture) still opens the menu regardless of this
@@ -272,6 +276,10 @@ fn build(app: &AppHandle) -> Result<(), String> {
         .build(app)
         .map_err(|e| format!("Could not create the tray icon: {e}"))?;
 
+    // Icon and tooltip are both as `on` says, which later changes compare with.
+    *SHOWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(on);
     Ok(())
 }
 
@@ -332,6 +340,18 @@ mod tests {
 
     /// An icon of one colour turns one red, though its pixels differ a little,
     /// and its soft edge does not make a second tone of it.
+    /// Review of `#226`, round 2: two tones that are close are still two.
+    #[test]
+    fn two_close_tones_turn_two_reds() {
+        assert_eq!(
+            reddened(&[
+                with_alpha([100, 100, 100], 255),
+                with_alpha([120, 120, 120], 255),
+            ]),
+            [with_alpha(DARK_RED, 255), with_alpha(LIGHT_RED, 255)]
+        );
+    }
+
     #[test]
     fn an_icon_of_one_colour_turns_one_red() {
         let red = reddened(&[[250, 250, 250, 255], [245, 246, 244, 255], [0, 0, 0, 40]]);
@@ -362,7 +382,11 @@ mod tests {
         };
         let start = body(include_str!("tray.rs"), "\npub fn install(");
         assert!(start.contains("= crate::settings::current().show_in_screen_recordings;"));
-        assert!(start.contains("show_recordings(app, recordings)"));
+        assert!(start.contains("build(app, recordings)"));
+        // And the first registration is made as that says, not as off.
+        let build = body(include_str!("tray.rs"), "\nfn build(");
+        assert!(build.contains("icon_for(icon, on)"));
+        assert!(build.contains(".tooltip(tooltip(on))"));
         let save = body(
             include_str!("settings_window.rs"),
             "\npub fn settings_write(",
