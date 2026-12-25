@@ -113,14 +113,25 @@ pub fn show_recordings(app: &AppHandle, on: bool) -> Result<(), String> {
     let mut shown = SHOWN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    change(&mut shown, on, |on| {
+        tray.set_icon(Some(icon_for(icon, on)))
+            .and_then(|()| tray.set_tooltip(Some(tooltip(on))))
+            .map_err(|e| format!("Could not change the tray icon: {e}"))
+    })
+}
+
+/// Makes the tray say `on` with `set`, unless `shown` says it does already;
+/// `shown` is `None` while a change is not known to have gone through.
+fn change(
+    shown: &mut Option<bool>,
+    on: bool,
+    set: impl FnOnce(bool) -> Result<(), String>,
+) -> Result<(), String> {
     if *shown == Some(on) {
         return Ok(());
     }
     *shown = None;
-    let icon = icon_for(icon, on);
-    tray.set_icon(Some(icon))
-        .and_then(|()| tray.set_tooltip(Some(tooltip(on))))
-        .map_err(|e| format!("Could not change the tray icon: {e}"))?;
+    set(on)?;
     *shown = Some(on);
     Ok(())
 }
@@ -139,10 +150,10 @@ const DARK_RED: [u8; 3] = [229, 57, 53];
 const LIGHT_RED: [u8; 3] = [255, 138, 128];
 
 /// How far apart the darkest and the lightest part must be, of 255, for the
-/// icon to count as having two tones. Below it the icon is one colour (only
-/// the softness of its edges, or compression, tells its pixels apart), and
-/// turns one red. Two tones that are close, like 100 and 120, are still two.
-const TWO_TONES: u32 = 8;
+/// icon to count as having two tones. Below it the icon is one colour, which
+/// turns one red (its soft edge is left out, so it does not tell pixels
+/// apart). Any real difference is two tones, even a close one like 100 and 107.
+const TWO_TONES: u32 = 1;
 
 /// `icon` in red: its darker parts dark red, its lighter ones light red, its
 /// shape as it was (the founder, 2026-12-25).
@@ -285,7 +296,7 @@ fn build(app: &AppHandle, on: bool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DARK_RED, Image, LIGHT_RED, in_red};
+    use super::{DARK_RED, Image, LIGHT_RED, change, in_red};
 
     /// An icon of these pixels in one row, turned red.
     fn reddened(pixels: &[[u8; 4]]) -> Vec<[u8; 4]> {
@@ -338,7 +349,7 @@ mod tests {
         }
     }
 
-    /// An icon of one colour turns one red, though its pixels differ a little,
+    /// An icon of one colour turns one red,
     /// and its soft edge does not make a second tone of it.
     /// Review of `#226`, round 2: two tones that are close are still two.
     #[test]
@@ -352,9 +363,46 @@ mod tests {
         );
     }
 
+    /// Review of `#226`, round 3: below the old cutoff of 8 two tones merged.
+    #[test]
+    fn tones_a_few_levels_apart_are_still_two() {
+        assert_eq!(
+            reddened(&[
+                with_alpha([100, 100, 100], 255),
+                with_alpha([107, 107, 107], 255),
+            ]),
+            [with_alpha(DARK_RED, 255), with_alpha(LIGHT_RED, 255)]
+        );
+    }
+
+    /// Review of `#226`, round 3: the early return is observed through off,
+    /// on, off, with a failed change kept from counting as shown.
+    #[test]
+    fn the_tray_is_set_once_per_change_and_a_failure_is_retried() {
+        let mut shown = None;
+        let mut sets = Vec::new();
+        for on in [false, false, true, true, false] {
+            change(&mut shown, on, |on| {
+                sets.push(on);
+                Ok(())
+            })
+            .unwrap_or_else(|_| unreachable!());
+            assert_eq!(shown, Some(on));
+        }
+        assert_eq!(sets, vec![false, true, false]);
+        assert!(change(&mut shown, true, |_| Err("no".to_string())).is_err());
+        assert_eq!(shown, None);
+        change(&mut shown, true, |on| {
+            sets.push(on);
+            Ok(())
+        })
+        .unwrap_or_else(|_| unreachable!());
+        assert_eq!(sets, vec![false, true, false, true]);
+    }
+
     #[test]
     fn an_icon_of_one_colour_turns_one_red() {
-        let red = reddened(&[[250, 250, 250, 255], [245, 246, 244, 255], [0, 0, 0, 40]]);
+        let red = reddened(&[[250, 250, 250, 255], [250, 250, 250, 255], [0, 0, 0, 40]]);
         assert_eq!(
             red,
             [
