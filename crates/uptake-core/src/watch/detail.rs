@@ -1096,7 +1096,8 @@ fn differs(picture: &impl Picture, x: u32, y: u32, luma: u8, colour: [u8; 3]) ->
 }
 
 /// Which pixels stand out from the background: the brightness most pixels
-/// have, and the average colour of the pixels at it. The same rule the
+/// have, and the average colour of the pixels at it that are near the colour
+/// most of them have. The same rule the
 /// squares used ([`super::Reference`]), at the pixel.
 fn marks(luma: &[u8], colour: &[[u8; 3]], known: &[bool]) -> Vec<bool> {
     let mut levels = [0_u64; 256];
@@ -1108,14 +1109,34 @@ fn marks(luma: &[u8], colour: &[[u8; 3]], known: &[bool]) -> Vec<bool> {
         .enumerate()
         .max_by_key(|&(level, &count)| (count, std::cmp::Reverse(level)))
         .map_or(0, |(level, _)| level as u8);
+    // The colour most of those pixels have, and then the average of the ones
+    // near it: two colours of one brightness (red on green at 76) are two
+    // backgrounds, and their average is neither (review of `#220`, round 18).
+    let at_background = || {
+        luma.iter()
+            .zip(colour)
+            .zip(known)
+            .filter(move |&((&level, _), &k)| k && level == background)
+            .map(|((_, c), _)| c)
+    };
+    let mut shares = std::collections::HashMap::<[u8; 3], u64>::new();
+    for c in at_background() {
+        *shares.entry(*c).or_default() += 1;
+    }
+    let commonest = shares
+        .into_iter()
+        .max_by_key(|&(c, count)| (count, std::cmp::Reverse(c)))
+        .map_or([0; 3], |(c, _)| c);
     let (mut sum, mut count) = ([0_u64; 3], 0_u64);
-    for ((&level, c), _) in luma.iter().zip(colour).zip(known).filter(|(_, k)| **k) {
-        if level == background {
-            for (total, &channel) in sum.iter_mut().zip(c) {
-                *total += u64::from(channel);
-            }
-            count += 1;
+    for c in at_background().filter(|c| {
+        c.iter()
+            .zip(commonest)
+            .all(|(&a, b)| a.abs_diff(b) <= COLOUR_DELTA)
+    }) {
+        for (total, &channel) in sum.iter_mut().zip(c) {
+            *total += u64::from(channel);
         }
+        count += 1;
     }
     let back = sum.map(|total| (total / count.max(1)) as u8);
     luma.iter()
@@ -1806,4 +1827,25 @@ mod tests {
         let reading = Plain::filled(20, 20, PAGE);
         assert!(!snapshot.found_in(&reading, (0, 0), 950, false));
     }
+}
+
+/// Review of `#220`, round 18: a red bar on green, both of brightness 76,
+/// is a mark of 80 pixels on a background, not a mark of 400 pixels.
+#[test]
+fn a_background_of_the_marks_brightness_is_still_the_background() {
+    let (red, green) = ([255, 0, 0], [0, 130, 0]);
+    assert_eq!(
+        luma(red[0], red[1], red[2]),
+        luma(green[0], green[1], green[2])
+    );
+    let mut colour = vec![green; 400];
+    for y in 6..14 {
+        for x in 5..15 {
+            colour[y * 20 + x] = red;
+        }
+    }
+    let level: Vec<u8> = colour.iter().map(|c| luma(c[0], c[1], c[2])).collect();
+    let marked = marks(&level, &colour, &vec![true; 400]);
+    assert_eq!(marked.iter().filter(|&&m| m).count(), 80);
+    assert!(marked[6 * 20 + 5] && !marked[0]);
 }
