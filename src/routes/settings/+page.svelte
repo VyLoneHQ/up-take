@@ -31,6 +31,8 @@ let wasReset = $state(false);
 // Reset was pressed and waits for its second press: one press must never
 // undo every setting (the founder, 2026-12-25).
 let resetAsks = $state(false);
+/** A reset is under way: its confirmation is waiting for the defaults. */
+let resetting = $state(false);
 let resetButton = $state<HTMLButtonElement | null>(null);
 let cancelButton = $state<HTMLButtonElement | null>(null);
 // The licence files a development build does not have (I-443), and the ones
@@ -197,10 +199,19 @@ async function openSaveFolder() {
  * that was never shipped.
  */
 async function resetDefaults() {
-  resetAsks = false;
-  const defaults = await invoke<Settings>('settings_defaults');
-  commit(defaults);
-  wasReset = true;
+  // One reset at a time: the question stays up, its button off, until the
+  // defaults are in, so a second press cannot be answered by a stale question
+  // (review of `#231`, round 1).
+  if (resetting) return;
+  resetting = true;
+  try {
+    const defaults = await invoke<Settings>('settings_defaults');
+    commit(defaults);
+    wasReset = true;
+  } finally {
+    resetting = false;
+    resetAsks = false;
+  }
 }
 
 /** Asks before resetting. The keyboard goes to Cancel, so a second Enter by
@@ -426,7 +437,11 @@ onMount(() => {
                           : row.label}</button
                     >
                   {:else if row.shape === 'action' && resetAsks}
-                    <button type="button" class="quiet" onclick={resetDefaults}
+                    <button
+                      type="button"
+                      class="quiet"
+                      disabled={resetting}
+                      onclick={resetDefaults}
                       >{text(language, 'settings.reset.confirm')}</button
                     >
                     <button
