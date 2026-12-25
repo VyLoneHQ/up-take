@@ -418,7 +418,18 @@ fn still_watching(app: &AppHandle, target: Target) -> bool {
     let store = store.lock().unwrap_or_else(PoisonError::into_inner);
     store
         .get(target.id)
-        .is_some_and(|area| area.is_watching() && target_of(&store, area) == target)
+        .is_some_and(|area| area.is_watching() && same_but_tuning(target_of(&store, area), target))
+}
+
+/// Whether `now` is `then` but for its tuning: a change of tuning alone (the
+/// Notifications switch among them) keeps the watcher's baseline and gate, as
+/// the pass says when it meets the new tuning, so the check right before a
+/// capture does not throw them away (review of `#224`, round 14).
+fn same_but_tuning(now: Target, then: Target) -> bool {
+    Target {
+        tuning: then.tuning,
+        ..now
+    } == then
 }
 
 fn overlay_state(app: &AppHandle) -> OverlayState {
@@ -1150,6 +1161,10 @@ struct Notes {
     moved_or_resized: std::collections::HashSet<AreaId>,
     /// Areas whose choice of what to watch changed.
     rechosen: std::collections::HashSet<AreaId>,
+    /// Areas whose cards were taken back because their notifications went
+    /// off, whatever the state is by the next pass: a card withdrawn while
+    /// queued was never seen, so it has not used up the burst's one.
+    withdrawn: std::collections::HashSet<AreaId>,
 }
 
 static NOTES: Mutex<Option<Notes>> = Mutex::new(None);
@@ -1171,6 +1186,15 @@ pub(crate) fn note_moved_or_resized(id: AreaId) {
 pub(crate) fn note_watch_chosen(id: AreaId) {
     let mut notes = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
     notes.get_or_insert_with(Notes::default).rechosen.insert(id);
+}
+
+/// Area `id`'s cards were taken back, its notifications having gone off.
+pub(crate) fn note_cards_withdrawn(id: AreaId) {
+    let mut notes = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
+    notes
+        .get_or_insert_with(Notes::default)
+        .withdrawn
+        .insert(id);
 }
 
 /// Everything noted since the last pass took it.
@@ -1289,6 +1313,13 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
     for id in &notes.rechosen {
         if let Some(watcher) = watchers.remove(id) {
             keep_colour(colours, *id, &watcher);
+        }
+    }
+    // Cards taken back: the burst's one card is given back, also when the
+    // notifications are on again by now (review of `#224`, round 14).
+    for id in &notes.withdrawn {
+        if let Some(watcher) = watchers.get_mut(id) {
+            watcher.gate.refund();
         }
     }
     // A moved or resized snapshot area starts again, so its fresh watcher is
@@ -1446,12 +1477,6 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
             } == target;
             let was = watcher.target;
             watcher.target = target;
-            // The switch went off: its cards are taken back, a queued one
-            // included, so the burst's one is not spent by what nobody saw
-            // (review of `#224`, round 13).
-            if was.tuning.notifications && !target.tuning.notifications {
-                watcher.gate.refund();
-            }
             if !tuning_only {
                 // A colour watcher renamed keeps what it knew: its label is
                 // its own drawing, left out of a colour reading (review of
@@ -2138,9 +2163,10 @@ mod tests {
             assert_eq!(fake.notified, vec![Event::Changed], "the card still due");
         }
 
-        /// Review of `#224`, round 13: the switch going off takes back a card
-        /// still queued, so what nobody saw has not used up the burst's one
-        /// (*Once*): back on inside the burst, the next event shows it.
+        /// Review of `#224`, rounds 13 and 14: the switch going off takes back a
+        /// card still queued, so what nobody saw has not used up the burst's
+        /// one (*Once*): back on inside the burst, with no pass between the
+        /// two clicks, the next event shows it.
         #[test]
         fn switching_off_gives_the_bursts_one_card_back() {
             let mut list = targets_for(&[Rect::new(100, 100, 300, 200)], Watch::Changes);
@@ -2154,13 +2180,37 @@ mod tests {
             run(&mut fake, &mut memory, 1);
             assert_eq!(fake.notified, vec![Event::Changed], "the burst's card");
             fake.notified.clear();
-            fake.targets[0].tuning.notifications = false;
-            run(&mut fake, &mut memory, 1);
-            fake.targets[0].tuning.notifications = true;
+            // Off and on again between two passes: no pass sees it off, and
+            // the withdrawal is noted for the watcher.
+            fake.notes.withdrawn.insert(fake.targets[0].id);
             run(&mut fake, &mut memory, 12);
             fake.level = 200;
             run(&mut fake, &mut memory, 1);
             assert_eq!(fake.notified, vec![Event::Changed], "shown again");
+        }
+
+        /// Review of `#224`, round 14: the check right before a capture does
+        /// not call a watcher stale for a change of tuning alone, which would
+        /// throw its baseline and gate away; moved, resized or renamed does.
+        #[test]
+        fn the_check_before_a_capture_ignores_a_change_of_tuning_alone() {
+            let target = targets_for(&[Rect::new(100, 100, 300, 200)], Watch::Changes)[0];
+            let mut off = target;
+            off.tuning.notifications = false;
+            assert!(super::super::same_but_tuning(off, target));
+            let mut moved = target;
+            moved.bounds = Rect::new(101, 100, 300, 200);
+            assert!(!super::super::same_but_tuning(moved, target));
+            let mut other = target;
+            other.watch = Watch::Colour;
+            assert!(!super::super::same_but_tuning(other, target));
+            // And the check uses it.
+            let source = include_str!("watch.rs");
+            let start = source.find("fn still_watching(app").unwrap_or(usize::MAX);
+            assert!(start < usize::MAX);
+            let rest = &source[start..];
+            let body = &rest[..rest.find("\n}").unwrap_or(rest.len())];
+            assert!(body.contains("same_but_tuning(target_of(&store, area), target)"));
         }
 
         fn run(fake: &mut Fake, memory: &mut Memory, passes: usize) {

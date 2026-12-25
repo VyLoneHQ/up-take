@@ -1706,6 +1706,7 @@ pub(crate) fn update_area_tuning(
 ) -> bool {
     let changed = change_tuning(&app.state::<Mutex<AreaStore>>(), id, change, |area| {
         crate::notice::withdraw(app, area);
+        crate::watch::note_cards_withdrawn(id);
     });
     if changed {
         crate::watch::wake(app);
@@ -3679,6 +3680,7 @@ mod tests {
         let body = &body[..body.find("\n}\n").unwrap_or(body.len())];
         assert!(body.contains("change_tuning("));
         assert!(body.contains("crate::notice::withdraw(app, area)"));
+        assert!(body.contains("crate::watch::note_cards_withdrawn(id)"));
     }
 
     #[test]
