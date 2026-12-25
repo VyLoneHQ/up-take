@@ -724,19 +724,27 @@ pub fn panel_set_tuning(app: AppHandle, id: u64, change: TuningChange) -> Result
             .map(|area| area.id)
     };
     let Some(area) = area else {
-        return Ok(());
+        // The area is gone: the page still showing it is given the open area's
+        // view again, or its controls stay (review of `#224`, round 13).
+        return changed(&app);
     };
     let mut refused = None;
     let _ = crate::overlay::update_area_tuning(&app, area, |tuning| {
-        match changed_by(*tuning, &change) {
-            Ok(new) => *tuning = new,
-            Err(error) => refused = Some(error),
-        }
+        apply_change(tuning, &change, &mut refused);
     });
     // Also when nothing changed: the page let go of a read under way when it
     // sent this, and needs another.
     changed(&app)?;
     refused.map_or(Ok(()), Err)
+}
+
+/// What the command does to the tuning under the store's lock: the change as
+/// it says, or `refused` told why not.
+fn apply_change(tuning: &mut Tuning, change: &TuningChange, refused: &mut Option<String>) {
+    match changed_by(*tuning, change) {
+        Ok(new) => *tuning = new,
+        Err(error) => *refused = Some(error),
+    }
 }
 
 /// `tuning` with the fields in `change` as they say, and the others as they
@@ -761,7 +769,79 @@ pub fn panel_set_held(app: AppHandle, held: bool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PanelView, dock};
+    /// Review of `#224`, round 13: the panel's command, run on a store: a
+    /// change that switches the notifications off is stored, and withdraws
+    /// the area's cards; a change with a name that is not a setting is
+    /// refused and stores nothing.
+    #[test]
+    fn the_panels_command_switches_the_notifications_off_and_withdraws() {
+        use std::sync::Mutex;
+        use uptake_core::area::{AreaStore, AreaType};
+        let store = Mutex::new(AreaStore::default());
+        let id = store
+            .lock()
+            .map(|mut store| store.create(AreaType::Watch, Rect::new(0, 0, 100, 80)))
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| unreachable!("an area with a size"));
+        let on = || {
+            store
+                .lock()
+                .ok()
+                .and_then(|store| store.get(id).map(|area| area.tuning.notifications))
+        };
+        assert_eq!(on(), Some(true));
+        let mut refused = None;
+        let wrong: super::TuningChange =
+            serde_json::from_str(r#"{"not_a_setting": 1}"#).unwrap_or_default();
+        let withdrawn = std::cell::Cell::new(false);
+        crate::overlay::change_tuning(
+            &store,
+            id,
+            |tuning| apply_change(tuning, &wrong, &mut refused),
+            |_| withdrawn.set(true),
+        );
+        assert!(refused.is_some());
+        assert_eq!(on(), Some(true));
+        assert!(!withdrawn.get());
+        let off: super::TuningChange =
+            serde_json::from_str(r#"{"notifications": false}"#).unwrap_or_default();
+        assert!(crate::overlay::change_tuning(
+            &store,
+            id,
+            |tuning| apply_change(tuning, &off, &mut refused),
+            |area| {
+                assert_eq!(area, id.get());
+                withdrawn.set(true);
+            },
+        ));
+        assert_eq!(on(), Some(false));
+        assert!(withdrawn.get());
+    }
+
+    /// The command goes through that update, and a vanished area still gets
+    /// the page its view again.
+    #[test]
+    fn the_command_uses_the_update_and_answers_a_vanished_area() {
+        let source = include_str!("panel.rs");
+        let start = source
+            .find("pub fn panel_set_tuning(")
+            .unwrap_or(usize::MAX);
+        assert!(start < usize::MAX);
+        let rest = &source[start..];
+        let body = &rest[..rest.find("\n}\n").unwrap_or(rest.len())];
+        assert!(body.contains("apply_change(tuning, &change, &mut refused)"));
+        let gone = body
+            .find("let Some(area) = area else")
+            .unwrap_or(usize::MAX);
+        assert!(
+            body[gone..]
+                .find("return changed(&app)")
+                .is_some_and(|at| at < 300)
+        );
+    }
+
+    use super::{PanelView, apply_change, dock};
     use crate::payload_keys::{assert_keys, assert_payload_coverage};
     use uptake_core::geometry::{Point, Rect};
     use uptake_core::watch::{Tuning, Watch};

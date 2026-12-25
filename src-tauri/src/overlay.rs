@@ -1717,7 +1717,7 @@ pub(crate) fn update_area_tuning(
 /// area whose notifications were just switched off. Not at any other change
 /// while they are off: that one could take a card raised after they were on
 /// again (review of `#224`, round 9).
-fn change_tuning(
+pub(crate) fn change_tuning(
     store: &Mutex<AreaStore>,
     id: AreaId,
     change: impl FnOnce(&mut uptake_core::watch::Tuning),
@@ -3667,9 +3667,8 @@ mod tests {
 
     /// The glue the test above leaves out, which needs a running app: the
     /// tuning update the panel's command goes through hands the store's
-    /// change to the one that takes the area's cards back, and the panel's
-    /// switch is read by that update, not written around it (review of
-    /// `#224`, round 12).
+    /// change to the one that takes the area's cards back (review of `#224`,
+    /// round 12); the panel's own half is tested in `panel.rs`.
     #[test]
     fn the_panels_switch_goes_through_the_update_that_withdraws() {
         let overlay = include_str!("overlay.rs");
@@ -3680,11 +3679,6 @@ mod tests {
         let body = &body[..body.find("\n}\n").unwrap_or(body.len())];
         assert!(body.contains("change_tuning("));
         assert!(body.contains("crate::notice::withdraw(app, area)"));
-        let panel = include_str!("panel.rs");
-        let at = panel
-            .find("crate::overlay::update_area_tuning(&app, area")
-            .unwrap_or_else(|| panic!("the panel's command updates the tuning"));
-        assert!(panel[at..].contains("notifications"));
     }
 
     #[test]

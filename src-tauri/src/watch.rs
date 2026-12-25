@@ -1446,6 +1446,12 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
             } == target;
             let was = watcher.target;
             watcher.target = target;
+            // The switch went off: its cards are taken back, a queued one
+            // included, so the burst's one is not spent by what nobody saw
+            // (review of `#224`, round 13).
+            if was.tuning.notifications && !target.tuning.notifications {
+                watcher.gate.refund();
+            }
             if !tuning_only {
                 // A colour watcher renamed keeps what it knew: its label is
                 // its own drawing, left out of a colour reading (review of
@@ -2130,6 +2136,31 @@ mod tests {
             fake.level = 200;
             run(&mut fake, &mut memory, 1);
             assert_eq!(fake.notified, vec![Event::Changed], "the card still due");
+        }
+
+        /// Review of `#224`, round 13: the switch going off takes back a card
+        /// still queued, so what nobody saw has not used up the burst's one
+        /// (*Once*): back on inside the burst, the next event shows it.
+        #[test]
+        fn switching_off_gives_the_bursts_one_card_back() {
+            let mut list = targets_for(&[Rect::new(100, 100, 300, 200)], Watch::Changes);
+            list[0].tuning.notify = uptake_core::watch::Notify::Once;
+            list[0].tuning.calm_ms = u32::MAX;
+            list[0].tuning.gap_ms = 0;
+            let mut fake = Fake::new(list);
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 2);
+            fake.level = 20;
+            run(&mut fake, &mut memory, 1);
+            assert_eq!(fake.notified, vec![Event::Changed], "the burst's card");
+            fake.notified.clear();
+            fake.targets[0].tuning.notifications = false;
+            run(&mut fake, &mut memory, 1);
+            fake.targets[0].tuning.notifications = true;
+            run(&mut fake, &mut memory, 12);
+            fake.level = 200;
+            run(&mut fake, &mut memory, 1);
+            assert_eq!(fake.notified, vec![Event::Changed], "shown again");
         }
 
         fn run(fake: &mut Fake, memory: &mut Memory, passes: usize) {
