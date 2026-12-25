@@ -113,25 +113,30 @@ pub fn show_recordings(app: &AppHandle, on: bool) -> Result<(), String> {
     let mut shown = SHOWN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    change(&mut shown, on, |on| {
-        tray.set_icon(Some(icon_for(icon, on)))
-            .and_then(|()| tray.set_tooltip(Some(tooltip(on))))
-            .map_err(|e| format!("Could not change the tray icon: {e}"))
-    })
+    change(
+        &mut shown,
+        on,
+        |on| tray.set_icon(Some(icon_for(icon, on))),
+        |on| tray.set_tooltip(Some(tooltip(on))),
+    )
+    .map_err(|e| format!("Could not change the tray icon: {e}"))
 }
 
-/// Makes the tray say `on` with `set`, unless `shown` says it does already;
-/// `shown` is `None` while a change is not known to have gone through.
-fn change(
+/// Makes the tray say `on`, its picture with `icon` and its words with
+/// `tooltip`, unless `shown` says it does already; `shown` is `None` while a
+/// change is not known to have gone through, both parts.
+fn change<E>(
     shown: &mut Option<bool>,
     on: bool,
-    set: impl FnOnce(bool) -> Result<(), String>,
-) -> Result<(), String> {
+    icon: impl FnOnce(bool) -> Result<(), E>,
+    tooltip: impl FnOnce(bool) -> Result<(), E>,
+) -> Result<(), E> {
     if *shown == Some(on) {
         return Ok(());
     }
     *shown = None;
-    set(on)?;
+    icon(on)?;
+    tooltip(on)?;
     *shown = Some(on);
     Ok(())
 }
@@ -149,7 +154,8 @@ fn icon_for(icon: &Image<'_>, on: bool) -> Image<'static> {
 const DARK_RED: [u8; 3] = [229, 57, 53];
 const LIGHT_RED: [u8; 3] = [255, 138, 128];
 
-/// How far apart the darkest and the lightest part must be, of 255, for the
+/// How far apart the darkest and the lightest part must be, in thousandths of
+/// a level of 255, for the
 /// icon to count as having two tones. Below it the icon is one colour, which
 /// turns one red (its soft edge is left out, so it does not tell pixels
 /// apart). Any real difference is two tones, even a close one like 100 and 107.
@@ -162,12 +168,20 @@ const TWO_TONES: u32 = 1;
 /// which colour, so that it carries over to the next icon without a second
 /// file.
 fn in_red(icon: &Image<'_>) -> Image<'static> {
+    // In thousandths of a level: two tones a hair apart stay two (review of
+    // `#226`, round 4).
     let lightness = |pixel: &[u8]| {
-        (299 * u32::from(pixel[0]) + 587 * u32::from(pixel[1]) + 114 * u32::from(pixel[2])) / 1000
+        299 * u32::from(pixel[0]) + 587 * u32::from(pixel[1]) + 114 * u32::from(pixel[2])
     };
     let mut rgba = icon.rgba().to_vec();
-    // The soft edge is left out: what little colour it has says nothing.
-    let solid = || rgba.chunks_exact(4).filter(|pixel| pixel[3] >= 128);
+    // The soft edge is left out: what little colour it has says nothing. An
+    // icon with no pixel past half opaque is measured by what it has.
+    let cutoff = if rgba.chunks_exact(4).any(|pixel| pixel[3] >= 128) {
+        128
+    } else {
+        1
+    };
+    let solid = || rgba.chunks_exact(4).filter(|pixel| pixel[3] >= cutoff);
     let darkest = solid().map(lightness).min().unwrap_or(0);
     let lightest = solid().map(lightness).max().unwrap_or(0);
     let span = lightest - darkest;
@@ -349,8 +363,6 @@ mod tests {
         }
     }
 
-    /// An icon of one colour turns one red,
-    /// and its soft edge does not make a second tone of it.
     /// Review of `#226`, round 2: two tones that are close are still two.
     #[test]
     fn two_close_tones_turn_two_reds() {
@@ -380,26 +392,63 @@ mod tests {
     #[test]
     fn the_tray_is_set_once_per_change_and_a_failure_is_retried() {
         let mut shown = None;
-        let mut sets = Vec::new();
+        let mut icons = Vec::new();
+        let mut words = Vec::new();
         for on in [false, false, true, true, false] {
-            change(&mut shown, on, |on| {
-                sets.push(on);
-                Ok(())
-            })
+            change::<String>(
+                &mut shown,
+                on,
+                |on| {
+                    icons.push(on);
+                    Ok(())
+                },
+                |on| {
+                    words.push(on);
+                    Ok(())
+                },
+            )
             .unwrap_or_else(|_| unreachable!());
             assert_eq!(shown, Some(on));
         }
-        assert_eq!(sets, vec![false, true, false]);
-        assert!(change(&mut shown, true, |_| Err("no".to_string())).is_err());
+        // Both the picture and the words follow, through off, on, off.
+        assert_eq!(icons, vec![false, true, false]);
+        assert_eq!(words, vec![false, true, false]);
+        // The words failing leaves it unknown, and the next call sets both.
+        assert!(change(&mut shown, true, |_| Ok(()), |_| Err("no".to_string())).is_err());
         assert_eq!(shown, None);
-        change(&mut shown, true, |on| {
-            sets.push(on);
-            Ok(())
-        })
+        change::<String>(
+            &mut shown,
+            true,
+            |on| {
+                icons.push(on);
+                Ok(())
+            },
+            |on| {
+                words.push(on);
+                Ok(())
+            },
+        )
         .unwrap_or_else(|_| unreachable!());
-        assert_eq!(sets, vec![false, true, false, true]);
+        assert_eq!((icons.len(), words.len()), (4, 4));
     }
 
+    #[test]
+    fn a_hair_apart_is_two_tones_and_a_faint_icon_has_them_too() {
+        assert_eq!(
+            reddened(&[
+                with_alpha([100, 100, 100], 255),
+                with_alpha([100, 100, 101], 255),
+            ]),
+            [with_alpha(DARK_RED, 255), with_alpha(LIGHT_RED, 255)]
+        );
+        assert_eq!(
+            reddened(&[with_alpha([0, 0, 0], 127), with_alpha([255, 255, 255], 127)]),
+            [with_alpha(DARK_RED, 127), with_alpha(LIGHT_RED, 127)]
+        );
+    }
+
+    /// An icon of one colour turns one red, and its soft edge does not make a
+    /// second tone of it.
     #[test]
     fn an_icon_of_one_colour_turns_one_red() {
         let red = reddened(&[[250, 250, 250, 255], [250, 250, 250, 255], [0, 0, 0, 40]]);
