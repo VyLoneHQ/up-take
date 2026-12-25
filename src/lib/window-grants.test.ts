@@ -47,6 +47,17 @@ const CAPABILITIES = read<{
   }),
 );
 
+/** Every file Tauri would read as a capability: it reads the whole folder,
+ * whatever the extension and however deep (`tauri-build` globs
+ * `capabilities/**`), so the test names them all. */
+const CAPABILITY_FILES = Object.keys(
+  import.meta.glob('../../src-tauri/capabilities/**/*', {
+    eager: true,
+    query: '?url',
+    import: 'default',
+  }),
+);
+
 const TAURI_CONFIGS = read<{
   app?: { security?: { csp?: Record<string, string> | string | null } };
 }>(
@@ -365,6 +376,21 @@ describe('the commands each window may call', () => {
         expect(['core', 'event', 'window'], path).toContain(module);
       for (const [, method] of code.matchAll(/getCurrentWindow\(\)\.(\w+)\(/g))
         expect(method, path).toBe('show');
+      // Every use of the window handle is the one the grants know: shown.
+      // (A spaced call, an alias or a stored handle is not read, so it fails.)
+      const unknownUse = code
+        .replace(/import[^;]*@tauri-apps\/api\/window[^;]*;/g, '')
+        .replace(/getCurrentWindow\s*\(\s*\)\s*\.show\s*\(/g, '');
+      expect(unknownUse, path).not.toMatch(/getCurrentWindow/);
+      // And of the event module only `listen`.
+      for (const [, names] of code.matchAll(
+        /import\s*\{([^}]*)\}\s*from\s*'@tauri-apps\/api\/event'/g,
+      ))
+        for (const name of names.split(',').map((n) => n.trim()))
+          expect(
+            ['listen', 'type UnlistenFn', 'UnlistenFn', 'type Event', ''],
+            `${path}: ${name}`,
+          ).toContain(name);
     }
   });
 
@@ -417,6 +443,13 @@ describe('the commands each window may call', () => {
     expect(
       CAPABILITIES['../../src-tauri/capabilities/licence.json'].windows,
     ).toEqual(['licence-*']);
+  });
+
+  it('has no capability file the test does not read', () => {
+    // A TOML file or one in a subfolder is in force too.
+    for (const file of CAPABILITY_FILES)
+      expect(file).toMatch(/\/capabilities\/[\w-]+\.json$/);
+    expect(CAPABILITY_FILES.length).toBe(Object.keys(CAPABILITIES).length);
   });
 
   it('applies every capability to local pages on every platform', () => {
@@ -580,7 +613,7 @@ describe('the content policy', () => {
   it('meets no inline style, which it would refuse', () => {
     // A style with `{` in it is set by script after the element exists, which
     // the policy allows. A fixed one is parsed from markup, which it does not.
-    const fixed = /\sstyle=(?:"[^"{]*"|'[^'{]*')/;
+    const fixed = /\sstyle=(?:"[^"{]*"|'[^'{]*'|[^\s"'{>][^\s>{]*)/;
     expect(appHtml).not.toMatch(/\sstyle=/);
     // And the file the rules above live in is the one the shell loads.
     expect(appHtml).toMatch(
