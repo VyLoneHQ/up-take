@@ -1795,3 +1795,36 @@ describe('a freeze hides the covered monitors before the page confirms', () => {
     );
   });
 });
+
+// Roadmap 1.78: while UP-TAKE is shown in screen recordings, the frame around
+// every monitor is red, from the start and at each change of the setting.
+describe('the monitor frame while UP-TAKE is shown in screen recordings', () => {
+  const settings = (on: boolean) => ({
+    area_opacity_percent: 40,
+    filter_strength_percent: 16,
+    show_in_screen_recordings: on,
+  });
+  const frames = (container: HTMLElement) =>
+    [...container.querySelectorAll('.monitor-frame')].map((frame) =>
+      frame.classList.contains('recording'),
+    );
+
+  test('it follows the stored setting', async () => {
+    invokeReplies.set('settings_read', settings(true));
+    const { container } = await mount();
+    await vi.waitFor(async () => {
+      await emit('overlay://state', state());
+      expect(frames(container)).toEqual([true, true, true]);
+    });
+  });
+
+  test('it follows a change', async () => {
+    const { container } = await mount();
+    await emit('overlay://state', state());
+    expect(frames(container)).toEqual([false, false, false]);
+    await emit('settings://changed', settings(true));
+    expect(frames(container)).toEqual([true, true, true]);
+    await emit('settings://changed', settings(false));
+    expect(frames(container)).toEqual([false, false, false]);
+  });
+});
