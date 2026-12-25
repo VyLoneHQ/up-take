@@ -1509,8 +1509,10 @@ pub struct Tuning {
     /// [`Self::colour`] to count, in thousandths of the largest possible
     /// distance (black to white), [`CLOSENESS_PERMILLE`]'s range.
     pub closeness_permille: u16,
-    /// For [`Watch::Snapshot`]: how much of the area must look as it did in
-    /// the snapshot, in thousandths, [`SIMILARITY_PERMILLE`]'s range.
+    /// For [`Watch::Snapshot`]: how much of the snapshot must look as it did,
+    /// in thousandths, [`SIMILARITY_PERMILLE`]'s range: of the snapshot's own
+    /// pixels (with *Ignore the background* on, of the mark's), which is the
+    /// area's inside as taken, though not the whole area once that has grown.
     pub similarity_permille: u16,
     /// For [`Watch::Snapshot`]: which snapshot this is. The page counts it up
     /// to ask for a new one, which is taken from the next reading; the
@@ -1589,7 +1591,7 @@ impl Default for Tuning {
 /// slider rule, as [`CLOSENESS_PERMILLE`].
 pub const SIMILARITY_PERMILLE: (u16, u16) = (10, 1_000);
 
-/// [`Tuning::similarity_permille`]'s first value: 95 % of the area looks as
+/// [`Tuning::similarity_permille`]'s first value: 95 % of the snapshot looks as
 /// it did, so a caret or a clock in a corner does not keep it from matching.
 pub const SIMILARITY_PERMILLE_DEFAULT: u16 = 950;
 
