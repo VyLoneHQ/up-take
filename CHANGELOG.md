@@ -29,6 +29,8 @@ Until then it is written by hand.
   summoning the overlay. It goes through the same capture call the freeze uses when its fast path is
   off, so expect the same lateness.
 - System tray icon and menu, and a single-instance guard.
+- While *Show UP-TAKE in screen recordings* is on, the settings window and the frame around each
+  monitor are red instead of blue. The areas keep their colours.
 - Areas: drag to create, then move, resize and dismiss them. Areas live until dismissed or until the
   app exits, and do not survive a restart.
 - Six area types, chosen in the area's own settings, which a right-click opens beside it
@@ -55,7 +57,8 @@ Until then it is written by hand.
   When a window of the same program with the same title appears, the area joins it. Content that
   scrolls inside the window is not followed.
 - Freeze the screen while placing an area, with `Ctrl+Space`.
-- The overlay is excluded from screen capture, so other recording tools do not see it.
+- The overlay is excluded from screen capture by default, so other recording tools do not see it
+  unless *Show UP-TAKE in screen recordings* is turned on.
 
 <!-- source: STATUS.md Phase 1 (1A merged, 1B partial, 1D partial); ROADMAP.md tasks 1.1 to 1.9f,
      plus 1.34 and ADR-0044 decisions 1 and 3 (the entry about starting the app),
