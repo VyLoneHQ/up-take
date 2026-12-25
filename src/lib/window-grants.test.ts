@@ -187,6 +187,21 @@ function invokedNames(source: string): string[] {
   ].map((m) => m[2]);
 }
 
+/** Mentions of `invoke` that are not a direct call, an import, a parameter
+ * declaration, or (when `handOn`) an argument handed to a helper. */
+function bareMentions(source: string, handOn: boolean): string[] {
+  const code = withoutComments(source)
+    .replace(/import[^;]*;/g, '')
+    .replace(/\binvoke\s*(?:<[^()]*?>)?\s*\(/g, '')
+    .replace(/\binvoke\s*:\s*Invoke\b/g, '');
+  const rest = handOn
+    ? code.replace(/([(,]\s*)invoke(\s*[,)])/g, '$1$2')
+    : code;
+  return [...rest.matchAll(/(?<![.\w$-])invoke\b[^'"`]{0,20}/g)].map(
+    (m) => m[0],
+  );
+}
+
 /** The core permissions a page's own code asks for: events it listens to,
  * its window shown, its title bar dragged. */
 function corePermissionsNeededBy(source: string): string[] {
@@ -392,6 +407,32 @@ describe('the commands each window may call', () => {
             `${path}: ${name}`,
           ).toContain(name);
     }
+  });
+
+  it('lets invoke be called directly, or handed on by the overlay page, and nothing else', () => {
+    // The grants are read from calls written as `invoke(...)`. A page that
+    // keeps `invoke` under another name (`const call = invoke`) would call
+    // commands the comparison never sees, so no bare mention is followed: it
+    // is refused. The one allowed way to hand it on is as an argument in the
+    // overlay page, to helpers in `overlay-state.ts`, whose own parameter is
+    // declared `invoke: Invoke` and whose calls are read like any other.
+    const handOn = '../routes/+page.svelte';
+    for (const [path, source] of Object.entries(PAGES)) {
+      if (path.includes('.test.')) continue;
+      const rest = bareMentions(source, path === handOn);
+      expect(rest, path).toEqual([]);
+    }
+    // The finder itself, on the shapes it must refuse and accept.
+    expect(bareMentions('const call = invoke;', false)).toHaveLength(1);
+    expect(bareMentions('const { invoke: call } = api;', false)).toHaveLength(
+      1,
+    );
+    expect(bareMentions('run(invoke, 1);', false)).toHaveLength(1);
+    expect(bareMentions('run(invoke, 1);', true)).toEqual([]);
+    expect(bareMentions('await invoke ("a");', false)).toEqual([]);
+    expect(bareMentions('async function f(invoke: Invoke) {}', false)).toEqual(
+      [],
+    );
   });
 
   it('imports invoke by its own name, and from the one module', () => {
@@ -605,7 +646,7 @@ describe('the content policy', () => {
       for (const tag of code.matchAll(/<img\b[^>]*>/g))
         expect(tag[0], path).not.toMatch(/\ssrc=["']/);
       expect(code, path).not.toMatch(/https?:\/\/(?!www\.w3\.org)/);
-      expect(code, path).not.toMatch(/url\(\s*['"]?(?!data:|blob:|#)/);
+      expect(code, path).not.toMatch(/url\(\s*['"]?(?!blob:|#)/);
     }
     expect(PAGES['../routes/picker/+page.svelte']).toContain('createObjectURL');
   });
