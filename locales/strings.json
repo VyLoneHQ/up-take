@@ -745,6 +745,11 @@
       "de": "Platzieren beenden",
       "de_from": "68696854"
     },
+    "tray.recordings": {
+      "en": "UP-TAKE: shown in screen recordings",
+      "de": "UP-TAKE: in Bildschirmaufnahmen sichtbar",
+      "de_from": "4f563d26"
+    },
     "tray.settings": {
       "en": "Settings",
       "de": "Einstellungen",

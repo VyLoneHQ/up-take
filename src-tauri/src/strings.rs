@@ -188,6 +188,8 @@ texts! {
     MenuDismiss => "menu.dismiss",
     /// Tray menu: show the overlay. `{hotkey}` is the summon shortcut.
     TrayShow => "tray.show",
+    /// The tray icon's tooltip while UP-TAKE is shown in screen recordings.
+    TrayRecordings => "tray.recordings",
     /// Tray menu: open the settings window.
     TraySettings => "tray.settings",
     /// Tray menu: quit UP-TAKE.

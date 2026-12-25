@@ -4,7 +4,7 @@
 //! # Why a second window and not a panel on the overlay
 //!
 //! The overlay is transparent, undecorated, click-through where an area is not,
-//! and excluded from capture. A settings pane drawn inside it would inherit all
+//! and excluded from capture by default. A settings pane drawn inside it would inherit all
 //! four, and the last one means a user could not screenshot their own settings
 //! to ask a question about them. It is also the one surface that must survive
 //! `Esc`, which the overlay's state machine uses to hand the screen back.
@@ -327,6 +327,12 @@ pub fn settings_write(app: AppHandle, settings: Settings) -> Result<(), String> 
         {
             fail(error);
         }
+    }
+    // At every save, not only when the setting changed: one that failed is
+    // tried again (review of `#226`, round 1). It does nothing when the icon
+    // already says it.
+    if let Err(error) = crate::tray::show_recordings(&app, settings.show_in_screen_recordings) {
+        fail(error);
     }
 
     // Roadmap 1.72: a card stack on screen moves to a new anchor at once

@@ -25,6 +25,8 @@ Until then it is written by hand.
   an area, give one a type, hand the screen back and take it again, and a sheet of every shortcut.
   Each of the first three moves on when you do the thing it describes. It runs until you finish or
   skip it, and a settings file under `%APPDATA%\VyLone\UP-TAKE` remembers that you did.
+- While *Show UP-TAKE in screen recordings* is on, the tray icon is red and says so when the
+  pointer rests on it.
 - A whole screen grab, `Win+Shift+G`, copying the monitor under the cursor to the clipboard without
   summoning the overlay. It goes through the same capture call the freeze uses when its fast path is
   off, so expect the same lateness.
@@ -55,7 +57,7 @@ Until then it is written by hand.
   When a window of the same program with the same title appears, the area joins it. Content that
   scrolls inside the window is not followed.
 - Freeze the screen while placing an area, with `Ctrl+Space`.
-- The overlay is excluded from screen capture, so other recording tools do not see it.
+- By default the overlay is excluded from screen capture, so other recording tools do not see it.
 
 <!-- source: STATUS.md Phase 1 (1A merged, 1B partial, 1D partial); ROADMAP.md tasks 1.1 to 1.9f,
      plus 1.34 and ADR-0044 decisions 1 and 3 (the entry about starting the app),
