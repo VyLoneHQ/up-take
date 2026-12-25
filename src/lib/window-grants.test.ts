@@ -23,8 +23,10 @@ import appHtml from '../app.html?raw';
  *    push to a pull request, in the merge queue and by hand (`ci.yml`); say 300
  *    runs a month, so 300 s, about 5 minutes of runner time a month.
  * 4. Nothing done twice: it is part of the web job's one `vitest run`, not a
- *    second run. The packaged app's own smoke test checks that a window starts,
- *    not that its grants match its page, so neither makes the other needless.
+ *    second run. No automated test starts the packaged app's windows: that is
+ *    checked by hand before a release, and says nothing about whether grants
+ *    match pages. The web job's `vitest run` is the only automated run of this
+ *    check.
  * 5. Cheapest version: this one, a test in the run that already exists. A
  *    script outside vitest would be a second step to start for the same files.
  * 6. It stops when it fails, and runs once per web job, no retry.
@@ -350,6 +352,21 @@ describe('the commands each window may call', () => {
     }
   });
 
+  it('imports invoke by its own name, and from the one module', () => {
+    // The call finder reads `invoke(` as written, so the import must give it
+    // no other name; a file that imports the module any other way fails here
+    // with its path.
+    for (const [path, source] of Object.entries(PAGES)) {
+      if (path.includes('.test.')) continue;
+      const code = withoutComments(source);
+      for (const [line] of code.matchAll(
+        /import[^;]*@tauri-apps\/api\/core[^;]*;/g,
+      ))
+        expect(line, path).toMatch(/^import \{ invoke \} from /);
+      expect(code, path).not.toMatch(/\bcore\.invoke\b|\binvoke\s+as\b/);
+    }
+  });
+
   it('finds every file that calls a command', () => {
     const owned = new Set<string>(WINDOWS.flatMap((w) => [...w.pages]));
     const callers = Object.entries(PAGES)
@@ -479,6 +496,29 @@ describe('the content policy', () => {
     expect(wanted.length).toBeGreaterThan(5);
     for (const declaration of wanted)
       expect(declared, declaration).toContain(declaration);
+  });
+
+  it('keeps the rules the shell moved out of its markup', () => {
+    // `app.html` once carried these as inline styles, which the policy refuses.
+    const rule = (selector: string) =>
+      shellCss.match(new RegExp(`${selector}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+    expect(rule('body')).toMatch(/background:\s*transparent;/);
+    expect(rule('\\.app-root')).toMatch(/display:\s*contents;/);
+  });
+
+  it('has the pages load only the kinds of resource the policy allows', () => {
+    for (const [path, source] of Object.entries(PAGES)) {
+      if (path.includes('.test.')) continue;
+      const code = withoutComments(source);
+      // Pictures come from addresses the app makes (pins and stills, by
+      // `captures.rs` and `freeze.rs`) or from a blob the page makes: never
+      // from an address written in a page.
+      for (const tag of code.matchAll(/<img\b[^>]*>/g))
+        expect(tag[0], path).not.toMatch(/\ssrc=["']/);
+      expect(code, path).not.toMatch(/https?:\/\/(?!www\.w3\.org)/);
+      expect(code, path).not.toMatch(/url\(\s*['"]?(?!data:|blob:|#)/);
+    }
+    expect(PAGES['../routes/picker/+page.svelte']).toContain('createObjectURL');
   });
 
   it('meets no inline style, which it would refuse', () => {
