@@ -1,0 +1,10 @@
+/* What every window needs before its own page has loaded. It lives in a file
+   because the content policy (src-tauri/tauri.conf.json) refuses inline
+   styles. */
+body {
+  background: transparent;
+}
+
+.app-root {
+  display: contents;
+}
