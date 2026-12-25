@@ -19,7 +19,10 @@
  *    other's half.
  * 5. Cheapest version: `pnpm vitest run src/routes/settings`, the one file.
  *    A lighter test would not render the page.
- * 6. It stops when it fails, or after the runner's timeout; no retry. */
+ * 6. It stops when it fails, or at Vitest's own limit of 5 s per test (its
+ *    default; `vite.config.js` sets none). The web job has no
+ *    `timeout-minutes` (GitHub's own 6 hours), so the 5 s per test is the
+ *    limit that applies. No retry. */
 
 import { cleanup, render } from '@testing-library/svelte';
 import { tick } from 'svelte';

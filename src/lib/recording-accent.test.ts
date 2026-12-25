@@ -2,12 +2,22 @@ import { expect, test } from 'vitest';
 import overlay from '../routes/+page.svelte?raw';
 import settings from '../routes/settings/+page.svelte?raw';
 
-/** What `property` is set to in the rule for `selector`. */
+/** What `property` is set to for `selector`: the last rule for it that sets
+ * the property, which is the one the cascade applies. */
 function value(source: string, selector: string, property: string): string {
-  const start = source.indexOf(`\n${selector} {`);
-  if (start < 0) throw new Error(`no rule for ${selector}`);
-  const rule = source.slice(start, source.indexOf('\n}', start));
-  const found = rule.match(new RegExp(`\\n\\s*${property}: ([^;]+);`))?.[1];
+  let found: string | undefined;
+  let known = false;
+  for (
+    let start = source.indexOf(`\n${selector} {`);
+    start >= 0;
+    start = source.indexOf(`\n${selector} {`, start + 1)
+  ) {
+    known = true;
+    const rule = source.slice(start, source.indexOf('\n}', start));
+    found =
+      rule.match(new RegExp(`\\n\\s*${property}: ([^;]+);`))?.[1] ?? found;
+  }
+  if (!known) throw new Error(`no rule for ${selector}`);
   if (!found) throw new Error(`${selector} does not set ${property}`);
   return found;
 }
