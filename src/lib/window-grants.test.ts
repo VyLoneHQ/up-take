@@ -32,6 +32,7 @@ import appHtml from '../app.html?raw';
 const read = <T>(files: Record<string, unknown>) => files as Record<string, T>;
 
 const CAPABILITIES = read<{
+  identifier: string;
   windows: string[];
   permissions: (string | { identifier: string })[];
   remote?: unknown;
@@ -148,7 +149,7 @@ function withoutComments(source: string): string {
 function invokedNames(source: string): string[] {
   return [
     ...withoutComments(source).matchAll(
-      /(?<![.\w])(?:invoke|set)(?:<[^()]*?>)?\(\s*(['"`])(\w+)\1/g,
+      /(?<![.\w])(?:invoke|set)(?:<[^()]*?>)?\(\s*(['"`])((?:(?!\1).)+?)\1/g,
     ),
   ].map((m) => m[2]);
 }
@@ -207,6 +208,19 @@ describe('the commands each window may call', () => {
     );
   });
 
+  it('has every capability file in force, each under its own name', () => {
+    // With no `capabilities` list in a configuration, Tauri enables every file
+    // in `capabilities/`; a list would leave out whatever it does not name.
+    for (const [path, config] of Object.entries(TAURI_CONFIGS))
+      expect(
+        (config.app?.security as { capabilities?: unknown } | undefined)
+          ?.capabilities,
+        path,
+      ).toBeUndefined();
+    for (const [path, file] of Object.entries(CAPABILITIES))
+      expect(file.identifier, path).toBe(path.match(/\/(\w+)\.json$/)?.[1]);
+  });
+
   it('has one capability per window, and no other', () => {
     expect(sorted(Object.keys(CAPABILITIES))).toEqual(
       sorted(
@@ -252,6 +266,10 @@ describe('the commands each window may call', () => {
       invokedNames("set('panel_export', a);\nset('panel_exprot', b)"),
     ).toEqual(['panel_export', 'panel_exprot']);
     expect(invokedNames("cache.set('key', 1)")).toEqual([]);
+    // A name with a hyphen is a misspelling to report, not a call to skip.
+    expect(
+      invokedNames("invoke('settings-facts');\ninvoke('settings_facts')"),
+    ).toEqual(['settings-facts', 'settings_facts']);
   });
 
   it.each(WINDOWS)(
@@ -412,7 +430,7 @@ describe('the content policy', () => {
   it('meets no inline style, which it would refuse', () => {
     // A style with `{` in it is set by script after the element exists, which
     // the policy allows. A fixed one is parsed from markup, which it does not.
-    const fixed = /\sstyle="[^"{]*"/;
+    const fixed = /\sstyle=(?:"[^"{]*"|'[^'{]*')/;
     expect(appHtml).not.toMatch(/\sstyle=/);
     // And the file the rules above live in is the one the shell loads.
     expect(appHtml).toMatch(
