@@ -928,7 +928,9 @@ trait Host {
     /// A reading failed; logged once until one succeeds.
     fn trouble(&mut self, error: &str);
     /// Raises the notification for `event`, for the area `id` at `bounds`.
-    fn notify(&mut self, event: Event, id: AreaId, bounds: Rect);
+    /// Says whether a card was queued: not if the area's notifications went
+    /// off after the pass began.
+    fn notify(&mut self, event: Event, id: AreaId, bounds: Rect) -> bool;
     /// The snapshot the user asked area `id` for was taken: the area's
     /// flash says so, and a card while the area's notifications are on
     /// ([`snapshot_taken`]).
@@ -1080,8 +1082,8 @@ impl Host for AppHost<'_> {
             &error,
         );
     }
-    fn notify(&mut self, event: Event, id: AreaId, bounds: Rect) {
-        notify(self.app, event, id, bounds);
+    fn notify(&mut self, event: Event, id: AreaId, bounds: Rect) -> bool {
+        notify(self.app, event, id, bounds)
     }
     fn snapshot_taken(&mut self, id: AreaId, bounds: Rect) {
         snapshot_taken(self.app, id, bounds);
@@ -1598,7 +1600,11 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
             && target.watch.notifies(event)
             && watcher.gate.admit(target.tuning, at).notifies
         {
-            host.notify(event, target.id, target.bounds);
+            // A card the switch refused was not shown, so it does not use up
+            // the burst's one (review of `#224`, round 12).
+            if !host.notify(event, target.id, target.bounds) {
+                watcher.gate.refund();
+            }
         }
         if watcher.detector.is_settling() {
             soon = Some(soon.map_or(SETTLE_POLL, |wait| wait.min(SETTLE_POLL)));
@@ -1653,11 +1659,11 @@ fn gate<Id: PartialEq + Copy>(
 ///
 /// Not a Windows toast any more: at the first real-screen test Windows
 /// accepted every toast and showed none.
-fn notify(app: &AppHandle, event: Event, id: AreaId, bounds: Rect) {
+fn notify(app: &AppHandle, event: Event, id: AreaId, bounds: Rect) -> bool {
     let (moment, label) = card_moment(event);
     with_card(app.state::<Mutex<AreaStore>>().inner(), id, |name| {
         crate::notice::show(app, raised(id, bounds, name, moment, label));
-    });
+    })
 }
 
 /// Runs `card` with area `id`'s name if the area shows notification cards at
@@ -1666,10 +1672,13 @@ fn notify(app: &AppHandle, event: Event, id: AreaId, bounds: Rect) {
 /// store's lock, so a card is queued either before the switch goes off, and
 /// then taken back with the area's others (`notice::withdraw`), or not at all
 /// (review of `#224`, round 1).
-fn with_card(store: &Mutex<AreaStore>, id: AreaId, card: impl FnOnce(Option<String>)) {
+fn with_card(store: &Mutex<AreaStore>, id: AreaId, card: impl FnOnce(Option<String>)) -> bool {
     let store = store.lock().unwrap_or_else(PoisonError::into_inner);
     if store.get(id).is_some_and(|area| area.tuning.notifications) {
         card(store.name(id).map(str::to_string));
+        true
+    } else {
+        false
     }
 }
 
@@ -1783,6 +1792,11 @@ mod tests {
             level: u8,
             captured: Vec<Rect>,
             notified: Vec<Event>,
+            /// How many cards the host refuses next, as if the area's
+            /// notifications went off after the pass began, and the events
+            /// it refused.
+            refuse: u32,
+            refused: Vec<Event>,
             /// The areas whose asked-for snapshot was shown as taken.
             taken: Vec<AreaId>,
             /// What the loop last asked to hold sessions for.
@@ -1834,6 +1848,8 @@ mod tests {
                     level: 200,
                     captured: Vec::new(),
                     notified: Vec::new(),
+                    refuse: 0,
+                    refused: Vec::new(),
                     taken: Vec::new(),
                     held: Vec::new(),
                     released: 0,
@@ -2018,8 +2034,14 @@ mod tests {
                 self.card.map(|(card, _)| card).into_iter().collect()
             }
             fn trouble(&mut self, _error: &str) {}
-            fn notify(&mut self, event: Event, _id: AreaId, _bounds: Rect) {
+            fn notify(&mut self, event: Event, _id: AreaId, _bounds: Rect) -> bool {
+                if self.refuse > 0 {
+                    self.refuse -= 1;
+                    self.refused.push(event);
+                    return false;
+                }
                 self.notified.push(event);
+                true
             }
             fn snapshot_taken(&mut self, id: AreaId, _bounds: Rect) {
                 self.taken.push(id);
@@ -2082,6 +2104,32 @@ mod tests {
             fake.level = 200;
             run(&mut fake, &mut memory, 1);
             assert_eq!(fake.notified, vec![Event::Changed], "still watching");
+        }
+
+        /// Review of `#224`, round 12: the pass is told a card is wanted by the
+        /// area's tuning, and the switch can go off after that and before the
+        /// card is queued. The host then queues none, and the burst's one card
+        /// (*Once*) must not be spent on it: switched back on inside the
+        /// burst, the next event shows it.
+        #[test]
+        fn a_card_the_switch_refused_does_not_use_up_the_bursts_one() {
+            let mut list = targets_for(&[Rect::new(100, 100, 300, 200)], Watch::Changes);
+            list[0].tuning.notify = uptake_core::watch::Notify::Once;
+            list[0].tuning.calm_ms = u32::MAX;
+            list[0].tuning.gap_ms = 0;
+            let mut fake = Fake::new(list);
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 2);
+            fake.refuse = 1;
+            fake.level = 20;
+            run(&mut fake, &mut memory, 1);
+            assert_eq!(fake.refused, vec![Event::Changed], "asked for, refused");
+            assert!(fake.notified.is_empty());
+            // Still, then changing again inside the same burst.
+            run(&mut fake, &mut memory, 12);
+            fake.level = 200;
+            run(&mut fake, &mut memory, 1);
+            assert_eq!(fake.notified, vec![Event::Changed], "the card still due");
         }
 
         fn run(fake: &mut Fake, memory: &mut Memory, passes: usize) {

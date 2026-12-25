@@ -3665,6 +3665,28 @@ mod tests {
         assert_eq!(withdrawn.borrow().len(), 1);
     }
 
+    /// The glue the test above leaves out, which needs a running app: the
+    /// tuning update the panel's command goes through hands the store's
+    /// change to the one that takes the area's cards back, and the panel's
+    /// switch is read by that update, not written around it (review of
+    /// `#224`, round 12).
+    #[test]
+    fn the_panels_switch_goes_through_the_update_that_withdraws() {
+        let overlay = include_str!("overlay.rs");
+        let start = overlay
+            .find("pub(crate) fn update_area_tuning(")
+            .unwrap_or_else(|| panic!("update_area_tuning is in overlay.rs"));
+        let body = &overlay[start..];
+        let body = &body[..body.find("\n}\n").unwrap_or(body.len())];
+        assert!(body.contains("change_tuning("));
+        assert!(body.contains("crate::notice::withdraw(app, area)"));
+        let panel = include_str!("panel.rs");
+        let at = panel
+            .find("crate::overlay::update_area_tuning(&app, area")
+            .unwrap_or_else(|| panic!("the panel's command updates the tuning"));
+        assert!(panel[at..].contains("notifications"));
+    }
+
     #[test]
     fn no_payload_in_this_module_escapes_the_key_table() {
         // The completeness half, and the half a hand-maintained table cannot

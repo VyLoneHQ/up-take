@@ -1566,6 +1566,14 @@ impl EventGate {
             notifies,
         }
     }
+
+    /// Gives back the card the last [`EventGate::admit`] spent, for a card
+    /// that was admitted and then not shown (the area's notifications went off
+    /// in between): the burst's one card is still to come, if they come back
+    /// on before it ends.
+    pub const fn refund(&mut self) {
+        self.noticed = false;
+    }
 }
 
 /// One of the moments a watch area can report.
@@ -5014,6 +5022,22 @@ mod tuning_tests {
             assert_eq!(fired, BURST);
             assert!(noticed.is_empty(), "{notify:?}");
         }
+    }
+
+    /// A card that was admitted and then not shown (review of `#224`, round
+    /// 12) does not use up the burst's one card either.
+    #[test]
+    fn a_card_admitted_and_not_shown_is_given_back() {
+        let once = Tuning {
+            notify: Notify::Once,
+            calm_ms: 150,
+            ..Tuning::default()
+        };
+        let mut gate = EventGate::default();
+        assert!(gate.admit(once, Duration::ZERO).notifies);
+        gate.refund();
+        assert!(gate.admit(once, Duration::from_millis(100)).notifies);
+        assert!(!gate.admit(once, Duration::from_millis(200)).notifies);
     }
 
     /// Roadmap `1.81`: events while the notifications are off do not use up
