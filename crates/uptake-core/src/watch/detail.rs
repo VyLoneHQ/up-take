@@ -188,8 +188,9 @@ pub(super) struct Detail {
     /// Colour of every pixel, row-major.
     pub(super) colour: Vec<[u8; 3]>,
     /// Pixels that stand out from the snapshot's background: the level most
-    /// of its pixels have, and that level's average colour. They must match
-    /// on their own, so a blank page is never taken for a mark on one.
+    /// pixels of its largest group of near colours have, and their average
+    /// colour. They must match on their own, so a blank page is never taken
+    /// for a mark on one.
     pub(super) mark: Vec<bool>,
     /// Pixels the search may compare: every pixel no window of UP-TAKE's hid
     /// when the snapshot was taken. With *Ignore the background* on, only
@@ -1800,13 +1801,58 @@ fn differs(picture: &impl Picture, x: u32, y: u32, luma: u8, colour: [u8; 3]) ->
             .any(|(&a, b)| a.abs_diff(b) > COLOUR_DELTA)
 }
 
-/// Which pixels stand out from the background: the brightness most pixels
-/// have, and the average colour of the pixels at it that are near the colour
-/// most of them have. The same rule the
-/// squares used ([`super::Reference`]), at the pixel.
+/// The known pixels of the group of near colours that holds most of them:
+/// the page, whatever else shares its brightness, and also when noise or a
+/// gradient gives each of its pixels a colour of its own. Colours are counted
+/// in steps of [`GROUP`] a channel, a step together with its neighbours.
+fn largest_group(colour: &[[u8; 3]], known: &[bool]) -> Vec<bool> {
+    const GROUP: usize = 16;
+    const STEPS: usize = 256 / GROUP;
+    let step = |c: &[u8; 3]| c.map(|channel| usize::from(channel) / GROUP);
+    let index = |[r, g, b]: [usize; 3]| (r * STEPS + g) * STEPS + b;
+    let mut own = vec![0_u64; STEPS * STEPS * STEPS];
+    for (c, _) in colour.iter().zip(known).filter(|(_, k)| **k) {
+        own[index(step(c))] += 1;
+    }
+    let near = |at: usize| at.saturating_sub(1)..(at + 2).min(STEPS);
+    let mut largest = ((0, 0), [0; 3]);
+    for r in 0..STEPS {
+        for g in 0..STEPS {
+            for b in 0..STEPS {
+                let mut around = 0;
+                for r in near(r) {
+                    for g in near(g) {
+                        around += near(b).map(|b| own[index([r, g, b])]).sum::<u64>();
+                    }
+                }
+                // Of steps with the same pixels around them, the fullest.
+                let held = (around, own[index([r, g, b])]);
+                if held > largest.0 {
+                    largest = (held, [r, g, b]);
+                }
+            }
+        }
+    }
+    colour
+        .iter()
+        .zip(known)
+        .map(|(c, &k)| {
+            k && step(c)
+                .iter()
+                .zip(largest.1)
+                .all(|(a, b)| a.abs_diff(b) <= 1)
+        })
+        .collect()
+}
+
+/// Which pixels stand out from the background: of the largest group of near
+/// colours ([`largest_group`]), the brightness most of its pixels have, and
+/// the average colour of the pixels at it that are near the colour most of
+/// them have. The squares ([`super::Reference`]) judge by brightness alone.
 fn marks(luma: &[u8], colour: &[[u8; 3]], known: &[bool]) -> Vec<bool> {
+    let page = largest_group(colour, known);
     let mut levels = [0_u64; 256];
-    for (&level, _) in luma.iter().zip(known).filter(|(_, k)| **k) {
+    for (&level, _) in luma.iter().zip(&page).filter(|(_, p)| **p) {
         levels[usize::from(level)] += 1;
     }
     let background = levels
@@ -1820,8 +1866,8 @@ fn marks(luma: &[u8], colour: &[[u8; 3]], known: &[bool]) -> Vec<bool> {
     let at_background = || {
         luma.iter()
             .zip(colour)
-            .zip(known)
-            .filter(move |&((&level, _), &k)| k && level == background)
+            .zip(&page)
+            .filter(move |&((&level, _), &p)| p && level == background)
             .map(|((_, c), _)| c)
     };
     let mut shares = std::collections::HashMap::<[u8; 3], u64>::new();
@@ -2231,6 +2277,49 @@ mod tests {
         for count in 1..=9_u16 {
             for sum in 0..=255 * count {
                 assert_eq!(u16::from(share(sum, count.into())), sum / count);
+            }
+        }
+    }
+
+    /// The background is the colour most of the picture has, not a colour of
+    /// the commonest brightness: a badge of two colours of one brightness,
+    /// together more than the page, is the mark and is found on another page.
+    #[test]
+    fn two_colours_of_one_brightness_do_not_outvote_the_page() {
+        let badge = |page: [u8; 3], side: u32, at: u32| {
+            let mut picture = Plain::filled(side, side, page);
+            for y in 0..16 {
+                for x in 0..16 {
+                    let colour = if x < 8 { [255, 0, 0] } else { [0, 130, 0] };
+                    picture.set(at + x, at + y, colour);
+                }
+            }
+            picture
+        };
+        let detail = Detail::of(&badge([30, 60, 200], 20, 2), (0, 0), (20, 20));
+        assert_eq!(detail.mark.iter().filter(|&&m| m).count(), 256);
+        assert!(detail.found_in(&badge([255; 3], 60, 31), (0, 0), 950, true));
+        assert!(!detail.found_in(&Plain::filled(60, 60, [255; 3]), (0, 0), 950, true));
+    }
+
+    /// A page whose every pixel is a little off, as under noise or
+    /// compression, is still the background beside a mark of one flat colour
+    /// that is commoner than any single colour or brightness of the page.
+    #[test]
+    fn a_noisy_page_is_the_background_and_a_flat_mark_is_not() {
+        let mut picture = noisy(Plain::filled(40, 40, PAGE), 5);
+        for y in 10..30 {
+            for x in 10..30 {
+                picture.set(x, y, GREEN);
+            }
+        }
+        let detail = Detail::of(&picture, (0, 0), (40, 40));
+        let on_mark = |x: u32, y: u32| (10..30).contains(&x) && (10..30).contains(&y);
+        for y in 0..40 {
+            for x in 0..40 {
+                if on_mark(x, y) {
+                    assert!(detail.mark[(y * 40 + x) as usize], "{x}, {y} is the mark");
+                }
             }
         }
     }
