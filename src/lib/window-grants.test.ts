@@ -19,8 +19,9 @@ import appHtml from '../app.html?raw';
  *    No money, none of anyone's time.
  * 2. Whether it can finish: it reads files and compares lists, with no
  *    process, network or window, so it ends in about a second.
- * 3. The total: about 1 s a run, and the web job runs on every push and pull
- *    request, say 300 runs a month, so about 5 minutes of runner time a month.
+ * 3. The total: about 1 s a run. The web job runs on pushes to main, on each
+ *    push to a pull request, in the merge queue and by hand (`ci.yml`); say 300
+ *    runs a month, so 300 s, about 5 minutes of runner time a month.
  * 4. Nothing done twice: it is part of the web job's one `vitest run`, not a
  *    second run. The packaged app's own smoke test checks that a window starts,
  *    not that its grants match its page, so neither makes the other needless.
@@ -140,13 +141,14 @@ function withoutComments(source: string): string {
     .replace(/^\s*\/\/.*$/gm, '');
 }
 
-/** The names a file hands to `invoke` as a plain string. A call whose name is
- * a variable is not seen here, and the names that reach it are still found
- * by [`commandsNamedIn`]. */
+/** The names a file hands to `invoke`, or to the panel's `set` helper that
+ * passes them on, as a plain string. A call whose name is a variable is not
+ * seen here, and the names that reach it are still found by
+ * [`commandsNamedIn`]. */
 function invokedNames(source: string): string[] {
   return [
     ...withoutComments(source).matchAll(
-      /\binvoke(?:<[^()]*?>)?\(\s*(['"`])(\w+)\1/g,
+      /(?<![.\w])(?:invoke|set)(?:<[^()]*?>)?\(\s*(['"`])(\w+)\1/g,
     ),
   ].map((m) => m[2]);
 }
@@ -245,6 +247,11 @@ describe('the commands each window may call', () => {
       'panel_view',
     ]);
     expect(invokedNames("// invoke('settings_read')")).toEqual([]);
+    // The panel's helper, one button of two misspelt.
+    expect(
+      invokedNames("set('panel_export', a);\nset('panel_exprot', b)"),
+    ).toEqual(['panel_export', 'panel_exprot']);
+    expect(invokedNames("cache.set('key', 1)")).toEqual([]);
   });
 
   it.each(WINDOWS)(
@@ -407,6 +414,10 @@ describe('the content policy', () => {
     // the policy allows. A fixed one is parsed from markup, which it does not.
     const fixed = /\sstyle="[^"{]*"/;
     expect(appHtml).not.toMatch(/\sstyle=/);
+    // And the file the rules above live in is the one the shell loads.
+    expect(appHtml).toMatch(
+      /<link\s[^>]*rel="stylesheet"[^>]*href="%sveltekit\.assets%\/shell\.css"/,
+    );
     for (const [path, source] of Object.entries(PAGES))
       if (path.endsWith('.svelte')) expect(source, path).not.toMatch(fixed);
   });
