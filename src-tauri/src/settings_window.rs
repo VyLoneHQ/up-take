@@ -346,7 +346,8 @@ fn check_and_store(
 ///
 /// # A save folder nobody picked is refused
 ///
-/// Before anything else, and with the whole write ([`check_save_folder`]).
+/// Before anything else, and with the whole write ([`check_and_store`], which
+/// checks through [`trusted_folder`]).
 ///
 /// # The order is the contract
 ///
@@ -482,11 +483,19 @@ pub fn settings_write(app: AppHandle, settings: Settings) -> Result<(), String> 
 pub fn settings_choose_folder(app: AppHandle) -> Option<String> {
     use tauri_plugin_dialog::DialogExt;
 
-    app.dialog()
-        .file()
-        .set_title(crate::strings::text(crate::strings::Text::SettingsTitle))
-        .blocking_pick_folder()
-        .map(|folder| picked(&folder.to_string()))
+    answer(
+        app.dialog()
+            .file()
+            .set_title(crate::strings::text(crate::strings::Text::SettingsTitle))
+            .blocking_pick_folder()
+            .map(|folder| folder.to_string()),
+    )
+}
+
+/// What the command tells the page: the dialog's folder, remembered and given
+/// back; nothing when the dialog was cancelled.
+fn answer(folder: Option<String>) -> Option<String> {
+    folder.map(|folder| picked(&folder))
 }
 
 /// What the dialog answered: remembered, and handed back unchanged for the
@@ -569,8 +578,8 @@ fn card_look(
 #[cfg(test)]
 mod tests {
     use super::{
-        Facts, MINIMUM_SIZE, SIZE, WINDOW_LABEL, check_and_store, check_save_folder, picked,
-        remember_picked,
+        Facts, MINIMUM_SIZE, SIZE, WINDOW_LABEL, answer, check_and_store, check_save_folder,
+        picked, remember_picked,
     };
     use crate::payload_keys::{assert_keys, assert_payload_coverage};
     use crate::settings::Settings;
@@ -677,7 +686,18 @@ mod tests {
         assert!(write.contains("check_and_store("));
         assert!(write.contains("crate::settings::save"));
         assert!(body("fn check_and_store(").contains("trusted_folder("));
-        assert!(body("pub fn settings_choose_folder(").contains("picked("));
+        assert!(body("pub fn settings_choose_folder(").contains("answer("));
+    }
+
+    /// Review of `#228`, round 6: what the dialog answered reaches the page,
+    /// and a cancelled dialog reaches it as nothing.
+    #[test]
+    fn the_page_gets_the_folder_the_dialog_answered() {
+        let chosen = r"G:\Answered by the dialog";
+        assert_eq!(answer(Some(chosen.to_string())).as_deref(), Some(chosen));
+        assert!(answer(None).is_none());
+        let stored = saving_to(None);
+        assert!(check_save_folder(&saving_to(Some(chosen)), &stored).is_ok());
     }
 
     /// A refused folder stops the write before anything is stored, and the
