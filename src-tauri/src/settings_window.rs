@@ -288,6 +288,7 @@ fn remember_picked(folder: &Path) {
 /// The page is handed the folder as text so that it can show it, and sends it
 /// back with the rest of the settings. This is what makes the dialog, and not
 /// the page, the thing that decides where pictures are written.
+#[cfg(test)]
 fn check_save_folder(wanted: &Settings, stored: &Settings) -> Result<(), String> {
     trusted_folder(wanted, stored).map(|_| ())
 }
