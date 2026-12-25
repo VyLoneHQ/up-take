@@ -581,7 +581,7 @@ test('a snapshot area shows its own stored snapshot', async () => {
     expect(shown()).toBe('blob:14');
     // A snapshot whose largest part could go unnoticed says so under its
     // picture, for as long as that is so.
-    const small = 'Without its largest part, this snapshot';
+    const small = 'This snapshot would still match without its main part.';
     expect(document.body.textContent).not.toContain(small);
     await show({ ...area(3, 14), snapshot_small: true });
     expect(

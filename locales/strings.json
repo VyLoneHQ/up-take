@@ -286,9 +286,9 @@
       "de_from": "683b5319"
     },
     "panel.watch.snapshot.small": {
-      "en": "Without its largest part, this snapshot would still count as there. Draw the area closer.",
-      "de": "Auch ohne seinen größten Teil gälte dieser Schnappschuss noch als vorhanden. Bereich enger ziehen.",
-      "de_from": "e2c46c64"
+      "en": "This snapshot would still match without its main part. Draw the area closer around it.",
+      "de": "Dieser Schnappschuss würde auch ohne seinen wichtigsten Teil noch passen. Zieh den Bereich enger darum.",
+      "de_from": "6f946f21"
     },
     "panel.watch.share.percent": {
       "en": "{n}% of the area",
