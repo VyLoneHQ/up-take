@@ -282,7 +282,9 @@ onMount(() => {
           aria-current={each.id === pane ? 'page' : undefined}
           onclick={() => {
             pane = each.id;
-            resetAsks = false;
+            // Not while the defaults are on their way: that reset is under
+            // way and the question closes itself when it is done.
+            if (!resetting) resetAsks = false;
           }}>{each.name}</button
         >
       {/each}
@@ -448,6 +450,7 @@ onMount(() => {
                       type="button"
                       class="quiet"
                       bind:this={cancelButton}
+                      disabled={resetting}
                       onclick={cancelReset}
                       >{text(language, 'settings.reset.cancel')}</button
                     >

@@ -6,7 +6,7 @@
  * # Workflow check
  *
  * 1. Cost of one run: about 2.7 s (2.56 to 2.96 s, three runs of this file
- *    alone, with the recording-accent cases and the three Reset cases), most
+ *    alone, with the recording-accent cases and the two Reset tests), most
  *    of it starting the DOM, not the tests. No money.
  * 2. Whether it can finish: it renders one page against mocked Tauri calls,
  *    with no process, network or window, so it ends in seconds. Three of three
@@ -181,6 +181,11 @@ test('a second press on Reset everything while the first is pending resets once'
   await settle();
   // Under way: the question is still up and its button is off.
   expect(button('Reset everything')?.disabled).toBe(true);
+  // Cancel is off too: the reset can no longer be taken back (round 2).
+  expect(button('Cancel')?.disabled).toBe(true);
+  button('Cancel')?.click();
+  await settle();
+  expect(button('Reset everything')).toBeDefined();
   button('Reset everything')?.click();
   await settle();
   release({ language: 'en', show_in_screen_recordings: false });
