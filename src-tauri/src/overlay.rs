@@ -1350,14 +1350,6 @@ struct AreaPayload {
     /// `null` is a real state and not an error: an area whose bar fits neither
     /// above nor below behaves exactly as it did before this task.
     bar: Option<(i32, i32, u32, u32)>,
-    /// The outside resize handles, physical px. Four of them below
-    /// [`interaction::CHROME_INSIDE_SPAN`], and **empty above it**, where the
-    /// resize bands are drawn as part of the area's own border instead
-    /// (ADR-0028 D4).
-    ///
-    /// Empty is therefore the common case and means *this area resizes from its
-    /// edges*, not *this area cannot be resized*.
-    handles: Vec<(i32, i32, u32, u32)>,
 }
 
 /// The area set sent to the frontend.
@@ -1406,10 +1398,6 @@ fn payload_of(area: &Area, monitors: &[Rect], name: Option<&str>) -> AreaPayload
         name: name.map(str::to_string),
         zoom: area.zoom.factor(),
         bar: interaction::grab_bar(area.bounds, monitors).map(as_tuple),
-        handles: interaction::outside_resize_handles(area.bounds)
-            .into_iter()
-            .map(as_tuple)
-            .collect(),
     }
 }
 
@@ -1425,8 +1413,7 @@ pub(crate) fn emit_areas(app: &AppHandle) -> Result<(), String> {
     // Fetched once, before the store lock: the close control's position depends
     // on the monitors, because on a small area it sits *outside* the area and
     // has to pick a corner that is actually on a screen. The grab bar has the
-    // same dependence for the same reason (it picks above or below), while the
-    // outside handles deliberately do not (see `outside_resize_handles`).
+    // same dependence for the same reason (it picks above or below).
     let monitors = monitor_rects();
     let areas = {
         let store = app.state::<Mutex<AreaStore>>();
@@ -3450,7 +3437,6 @@ mod tests {
                 name: None,
                 zoom: 1.0,
                 bar: None,
-                handles: Vec::new(),
             };
             let Ok(json) = serde_json::to_value(&payload) else {
                 panic!("the payload serialises")
@@ -3498,7 +3484,6 @@ mod tests {
             name: None,
             zoom: 1.0,
             bar: Some((0, -18, 10, 18)),
-            handles: vec![(0, 0, 18, 18)],
         };
         assert_keys(
             "AreaPayload",
@@ -3517,7 +3502,6 @@ mod tests {
                 "name",
                 "zoom",
                 "bar",
-                "handles",
             ],
         );
         assert_keys(
