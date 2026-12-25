@@ -9896,13 +9896,17 @@ mod snapshot_target {
     ///    large flat mark found far from where it was taken with *Ignore the
     ///    background* off, 330 to 430 ms for one go that stops at its cap.
     ///    Until that day every search ranked all positions through the
-    ///    Fourier transform first: 120 to 340 ms.
+    ///    Fourier transform first: 120 to 340 ms. **With the sampled
+    ///    search** (`#230`), measured on MAIN, 2026-12-25, other builds
+    ///    running, release, the whole test took 2.92 s (it draws a full-HD
+    ///    picture for each case), the slowest search 547 ms (the fine pattern
+    ///    that reaches the cap) and the ordinary ones 10 to 18 ms.
     /// 2. **What the limit rests on:** 1 s a search is over twice the
     ///    slowest measured (430 ms), room for a slower CI runner and no more,
     ///    so a search that got several times slower fails here.
     /// 3. **Total:** CI's release job on every push to a pull request, about
     ///    ten pushes a pull request, and one run in the merge queue and one on
-    ///    `main` after it: twelve runs, some 58 s a pull request.
+    ///    `main` after it: twelve runs of 2.92 s, some 35 s a pull request.
     /// 4. **Debug and release:** not both. Debug ran the same cases with a
     ///    20 s limit, half of it already spent by the 10 s search: it cost
     ///    27 s of every CI run and would fail on a runner half as fast,
