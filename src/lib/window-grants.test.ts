@@ -38,6 +38,8 @@ const CAPABILITIES = read<{
   windows: string[];
   permissions: (string | { identifier: string })[];
   remote?: unknown;
+  local?: boolean;
+  platforms?: unknown;
 }>(
   import.meta.glob('../../src-tauri/capabilities/*.json', {
     eager: true,
@@ -150,10 +152,17 @@ function commandsNamedIn(source: string, known: Set<string>): string[] {
 
 /** What a file strips of comments. */
 function withoutComments(source: string): string {
-  return source
-    .replace(/<!--[\s\S]*?-->|\/\*[\s\S]*?\*\//g, '')
-    .replace(/^\s*\/\/.*$/gm, '');
+  // Until nothing changes: one pass can join the halves of a new comment.
+  let text = source;
+  for (let before = ''; before !== text; ) {
+    before = text;
+    text = text.replace(/<!--[\s\S]*?-->|\/\*[\s\S]*?\*\//g, '');
+  }
+  return text.replace(/^\s*\/\/.*$/gm, '');
 }
+
+/** The shell's stylesheet as the browser reads it: its comments left out. */
+const shell = withoutComments(shellCss);
 
 /** The names a file hands to `invoke`, or to the panel's `set` helper that
  * passes them on, as a plain string. A call whose name is a variable is not
@@ -403,6 +412,13 @@ describe('the commands each window may call', () => {
     ).toEqual(['licence-*']);
   });
 
+  it('applies every capability to local pages on every platform', () => {
+    for (const [path, file] of Object.entries(CAPABILITIES)) {
+      expect(file.local, path).not.toBe(false);
+      expect(file.platforms, path).toBeUndefined();
+    }
+  });
+
   it('grants no default set, and nothing to a remote page', () => {
     for (const [path, file] of Object.entries(CAPABILITIES)) {
       expect(file.remote, path).toBeUndefined();
@@ -429,6 +445,24 @@ describe('the content policy', () => {
         !path.endsWith('/tauri.conf.json') && config.app?.security,
     );
     expect(others).toEqual([]);
+  });
+
+  it('names exactly the directives it was checked for', () => {
+    // A directive nobody asserted (`style-src-elem` for one) can override one
+    // that was, so the set is closed.
+    expect(Object.keys(policy as object).sort()).toEqual(
+      [
+        'base-uri',
+        'connect-src',
+        'default-src',
+        'form-action',
+        'frame-src',
+        'img-src',
+        'object-src',
+        'script-src',
+        'style-src',
+      ].sort(),
+    );
   });
 
   it("runs only the app's own scripts and styles", () => {
@@ -494,7 +528,7 @@ describe('the content policy', () => {
       /id="svelte-announcer"[\s\S]*?style="([^"]+)"/,
     )?.[1];
     expect(attribute).toBeTruthy();
-    const rule = shellCss.match(/#svelte-announcer\s*\{([^}]*)\}/)?.[1] ?? '';
+    const rule = shell.match(/#svelte-announcer\s*\{([^}]*)\}/)?.[1] ?? '';
     const normal = (text: string) => text.replace(/\s+/g, ' ').trim();
     const declared = normal(rule)
       .split(';')
@@ -512,7 +546,7 @@ describe('the content policy', () => {
   it('keeps the rules the shell moved out of its markup', () => {
     // `app.html` once carried these as inline styles, which the policy refuses.
     const rule = (selector: string) =>
-      shellCss.match(new RegExp(`${selector}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+      shell.match(new RegExp(`${selector}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
     expect(rule('body')).toMatch(/background:\s*transparent;/);
     expect(rule('\\.app-root')).toMatch(/display:\s*contents;/);
     // And the element that wraps the page carries the class (review round 6).
