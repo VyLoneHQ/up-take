@@ -629,25 +629,6 @@ onMount(() => {
         />
       </label>
       {/if}
-      <div
-        class="toggle"
-        class:on={tuning.notifications}
-        role="switch"
-        tabindex="0"
-        aria-checked={tuning.notifications}
-        onclick={() => {
-          setTuning({ notifications: !tuning.notifications });
-          done();
-        }}
-        onkeydown={(event) =>
-          onSwitchKey(event, () => {
-            setTuning({ notifications: !tuning.notifications });
-            done();
-          })}
-      >
-        <span>{text(language, 'panel.notifications')}</span>
-        <span class="switch" aria-hidden="true"></span>
-      </div>
       <div class="field">
         <span class="label">{text(language, 'panel.watch.notify')}</span>
         <div class="choice" role="radiogroup">
@@ -827,6 +808,28 @@ onMount(() => {
       <span>{text(language, 'menu.click_through')}</span>
       <span class="switch" aria-hidden="true"></span>
     </div>
+
+    {#if view.tuning}
+    <div
+      class="toggle"
+      class:on={view.tuning.notifications}
+      role="switch"
+      tabindex="0"
+      aria-checked={view.tuning.notifications}
+      onclick={() => {
+        setTuning({ notifications: !view?.tuning?.notifications });
+        done();
+      }}
+      onkeydown={(event) =>
+        onSwitchKey(event, () => {
+          setTuning({ notifications: !view?.tuning?.notifications });
+          done();
+        })}
+    >
+      <span>{text(language, 'panel.notifications')}</span>
+      <span class="switch" aria-hidden="true"></span>
+    </div>
+    {/if}
 
     {#if view.capture}
       <div class="rule" aria-hidden="true"></div>

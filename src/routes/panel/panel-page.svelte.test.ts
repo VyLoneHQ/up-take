@@ -193,6 +193,26 @@ test('a read from before a change does not put the switch back', async () => {
 
 // Roadmap 1.81, his decisions of 2026-12-23: a switch for all of the area's
 // cards, and the event behaviour beside it offers no "none" of its own.
+// The founder, 2026-12-25: the Notifications switch sits at the bottom of the
+// panel, with the other switches, and not above Event behaviour. The order in
+// the page is the keyboard's order.
+test('the notifications switch is the last of the switches, below the event behaviour', async () => {
+  render(Page);
+  await settle();
+  const all = [...document.querySelectorAll('[role="switch"]')];
+  const notifications = switchNamed('Notifications');
+  expect(all.at(-1)).toBe(notifications);
+  expect(all.length).toBeGreaterThan(1);
+  const behaviour = [...document.querySelectorAll('.label')].find(
+    (candidate) => candidate.textContent?.trim() === 'Event behaviour',
+  );
+  expect(behaviour).toBeTruthy();
+  expect(
+    (behaviour as Element).compareDocumentPosition(notifications) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
 test("a watch area's notifications are one switch, and the event behaviour has no none", async () => {
   render(Page);
   await settle();
