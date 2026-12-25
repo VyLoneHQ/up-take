@@ -193,7 +193,7 @@ Six of eight area types are built.
   light and dark mode it may only tell you when the bar is full, a few seconds late." Source:
   Bar::joins_the_fill and the Known limits note in crates/uptake-core/src/watch.rs.
   (5) "Nothing else" is also untrue of an area that looks for a snapshot (roadmap 1.61, #211): it
-  keeps its snapshot, the area's inside at full detail (every pixel's brightness and colour, his
+  keeps its snapshot, the area's inside or a chosen image file at full detail (every pixel's brightness and colour, his
   decision of 2026-12-17, roadmap 1.77) besides one brightness and one average colour for every
   4 by 4 pixels, until a new one is taken, and between two searches the last reading it searched
   (and, with Ignore the background on, sometimes a second one whose search is unfinished), with its

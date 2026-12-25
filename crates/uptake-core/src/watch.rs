@@ -28,7 +28,8 @@
 //! **An area set to [`Watch::Snapshot`] keeps more, and in colour**
 //! (roadmap `1.61`; colour since the founder's choice of 2026-12-16, after
 //! his rig pass, which replaces the greyscale of his decision of
-//! 2026-12-01): its snapshot, the area's inside at full detail, every
+//! 2026-12-01): its snapshot, the area's inside at full detail, or all of an
+//! image file the user chose ([`Reference::from_picture`]), every
 //! pixel's brightness and colour (roadmap `1.77`, the founder's decision of
 //! 2026-12-17, which replaces the quarter-size picture of 2026-12-01), with
 //! one brightness and one average colour for every [`CELL`] by [`CELL`]
@@ -861,6 +862,31 @@ pub struct Reference {
 }
 
 impl Reference {
+    /// A picture from a file as a snapshot (roadmap `1.77`), pixel for pixel
+    /// (the founder's choice of 2026-12-17: one pixel of it is one pixel of
+    /// the screen, never resized), all of it, no margin left out. With any
+    /// pixel not wholly opaque, only the opaque ones are looked for, on any
+    /// background ([`detail::Detail::cut_out`]). `None` when nothing in it
+    /// stands out: it would be found on any blank page of its colour, as for
+    /// a snapshot taken from the screen.
+    #[must_use]
+    pub fn from_picture(picture: &RgbaBitmap) -> Option<Self> {
+        let size = (picture.width(), picture.height());
+        let mut reference = Pixels::of(picture, &[]).reference_inside((0, 0), size);
+        let alpha: Vec<u8> = picture
+            .pixels()
+            .iter()
+            .skip(3)
+            .step_by(4)
+            .copied()
+            .collect();
+        if alpha.iter().any(|&alpha| alpha < u8::MAX) {
+            let detail = std::sync::Arc::unwrap_or_clone(reference.detail.take()?);
+            reference.detail = Some(std::sync::Arc::new(detail.cut_out(alpha)));
+        }
+        reference.stands_out().then_some(reference)
+    }
+
     /// The snapshot as it is stored, for the panel to show (roadmap `1.77`,
     /// the founder's choice of 2026-12-17, *"Stored picture"*): every pixel's
     /// colour at full detail, a pixel one of UP-TAKE's windows hid when it
@@ -1121,6 +1147,12 @@ impl Pixels {
         // of its snapshot had to be put back to the pixel).
         let (left, top) = (snapshot_margin(self.width), snapshot_margin(self.height));
         let size = (self.width - 2 * left, self.height - 2 * top);
+        self.reference_inside((left, top), size)
+    }
+
+    /// The part of this picture `size` pixels large at `left, top` as a
+    /// reference.
+    fn reference_inside(&self, (left, top): (u32, u32), size: (u32, u32)) -> Reference {
         // Where a side is not a multiple of CELL, the last square sits flush
         // with the edge and shares a few pixels with the one before it, so
         // every pixel of the snapshot is compared (review of `#211`, round
@@ -9056,6 +9088,152 @@ mod snapshot_target {
             detector.observe(painted((300, 200), green, &bar(201, 133))),
             Some(Event::Matched)
         );
+    }
+
+    /// Roadmap `1.77`: a picture from a file is looked for whole, no margin
+    /// left out, and shown as it is; one with nothing to be told by is not
+    /// taken.
+    #[test]
+    fn a_picture_from_a_file_is_a_snapshot() {
+        let (light, red) = ([235, 235, 235], [220, 30, 30]);
+        let picture = |opaque: bool| {
+            let mut pixels = Vec::new();
+            for y in 0..8 {
+                for x in 0..12 {
+                    let on_bar = (1..11).contains(&x) && (2..6).contains(&y);
+                    let [r, g, b] = if on_bar { red } else { light };
+                    let alpha = if on_bar || opaque { 255 } else { 0 };
+                    pixels.extend_from_slice(&[r, g, b, alpha]);
+                }
+            }
+            RgbaBitmap::from_pixels(Size::new(12, 8), pixels)
+                .unwrap_or_else(|| unreachable!("a well-formed bitmap"))
+        };
+        let screen = |page: [u8; 3]| {
+            let bar: Vec<_> = (0..10)
+                .flat_map(|x| (0..4).map(move |y| (50 + x, 33 + y, red)))
+                .collect();
+            painted((100, 80), page, &bar)
+        };
+        let reference = |opaque| {
+            super::Reference::from_picture(&picture(opaque))
+                .unwrap_or_else(|| unreachable!("the bar stands out"))
+        };
+        let whole = reference(true);
+        assert_eq!(whole.picture().as_ref(), Some(&picture(true)));
+        assert!(screen(light).holds(&whole, 950));
+        assert!(!screen([30, 40, 70]).holds(&whole, 950), "not its page");
+        let cut_out = reference(false);
+        assert!(screen(light).holds(&cut_out, 950));
+        assert!(screen([30, 40, 70]).holds(&cut_out, 950), "on any page");
+        assert!(!painted((100, 80), light, &[]).holds(&cut_out, 950));
+        for alpha in [0, 255] {
+            let blank = [200, 200, 200, alpha].repeat(12 * 8);
+            let blank = RgbaBitmap::from_pixels(Size::new(12, 8), blank)
+                .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
+            assert!(super::Reference::from_picture(&blank).is_none());
+        }
+    }
+
+    /// Review of `#225`, round 2, finding 2: icons are drawn with smooth
+    /// edges, part mark and part page. A disc and a checkmark drawn so, as a
+    /// program saves them and as a screen shows them, are found at the
+    /// default similarity on every page they stand out from, and not on the
+    /// page alone or one of their own colour.
+    #[test]
+    fn a_smooth_icon_from_a_file_is_found() {
+        const SIDE: u32 = 32;
+        let near = |(x, y): (f64, f64), (ax, ay): (f64, f64), (bx, by): (f64, f64)| {
+            let (dx, dy) = (bx - ax, by - ay);
+            let along = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy);
+            let along = along.clamp(0.0, 1.0);
+            (x - ax - along * dx).hypot(y - ay - along * dy) < 2.6
+        };
+        let disc = |x: f64, y: f64| (x - 16.0).hypot(y - 16.0) < 12.0;
+        let check = |x: f64, y: f64| {
+            near((x, y), (6.0, 17.0), (13.0, 24.0)) || near((x, y), (13.0, 24.0), (26.0, 8.0))
+        };
+        let shapes: [&dyn Fn(f64, f64) -> bool; 2] = [&disc, &check];
+        for shape in shapes {
+            // How much of each pixel the shape covers, by 8 by 8 samples.
+            let cover: Vec<f64> = (0..SIDE * SIDE)
+                .map(|at| {
+                    let inside = (0..64).filter(|sample| {
+                        let (i, j) = (f64::from(sample % 8), f64::from(sample / 8));
+                        shape(
+                            f64::from(at % SIDE) + (i + 0.5) / 8.0,
+                            f64::from(at / SIDE) + (j + 0.5) / 8.0,
+                        )
+                    });
+                    f64::from(u32::try_from(inside.count()).unwrap_or(0)) / 64.0
+                })
+                .collect();
+            for mark in [[30_u8, 160, 60], [230, 230, 230], [120, 120, 120]] {
+                let pixels = cover
+                    .iter()
+                    .flat_map(|part| [mark[0], mark[1], mark[2], (part * 255.0).round() as u8])
+                    .collect();
+                let picture = RgbaBitmap::from_pixels(Size::new(SIDE, SIDE), pixels)
+                    .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
+                let reference = super::Reference::from_picture(&picture)
+                    .unwrap_or_else(|| unreachable!("it stands out"));
+                for page in [
+                    [255_u8, 255, 255],
+                    [30, 30, 30],
+                    [200, 210, 220],
+                    [90, 90, 160],
+                ] {
+                    let blend = |part: f64| {
+                        [0, 1, 2].map(|i| {
+                            let mixed =
+                                f64::from(mark[i]) * part + f64::from(page[i]) * (1.0 - part);
+                            mixed.round() as u8
+                        })
+                    };
+                    let paint: Vec<_> = (0..SIDE * SIDE)
+                        .zip(&cover)
+                        .map(|(at, &part)| (60 + at % SIDE, 40 + at / SIDE, blend(part)))
+                        .collect();
+                    let shown = painted((160, 120), page, &paint);
+                    let needed = SIMILARITY_PERMILLE_DEFAULT;
+                    assert!(shown.holds(&reference, needed), "{mark:?} on {page:?}");
+                    let page_alone = painted((160, 120), page, &[]);
+                    assert!(!page_alone.holds(&reference, needed));
+                }
+                let own = painted((160, 120), mark, &[]);
+                assert!(!own.holds(&reference, SIMILARITY_PERMILLE_DEFAULT));
+            }
+        }
+    }
+
+    /// Review of `#225`, round 3, finding 3: an edge that fades so slowly
+    /// that no two neighbours differ is still an edge three pixels out, also
+    /// where the picture is not at its own place.
+    #[test]
+    fn a_slowly_fading_edge_is_found_anywhere() {
+        // A block of 16 by 12 of grey 120, six pixels of fading round it.
+        let faded = |x: u32, y: u32| {
+            let out =
+                |at: u32, size: u32| (6_u32.saturating_sub(at)).max(at.saturating_sub(5 + size));
+            out(x, 16).max(out(y, 12)).min(6)
+        };
+        let alpha = [255_u8, 212, 170, 128, 85, 42, 0];
+        let grey = [120_u8, 115, 110, 105, 100, 95, 90];
+        let places = || (0..24_u32).flat_map(|y| (0..28_u32).map(move |x| (x, y)));
+        let pixels = places()
+            .flat_map(|(x, y)| [120, 120, 120, alpha[faded(x, y) as usize]])
+            .collect();
+        let picture = RgbaBitmap::from_pixels(Size::new(28, 24), pixels)
+            .unwrap_or_else(|| unreachable!("a well-formed bitmap"));
+        let reference = super::Reference::from_picture(&picture)
+            .unwrap_or_else(|| unreachable!("it stands out"));
+        let paint: Vec<_> = places()
+            .map(|(x, y)| (60 + x, 40 + y, [grey[faded(x, y) as usize]; 3]))
+            .collect();
+        let shown = painted((160, 120), [90; 3], &paint);
+        assert!(shown.holds(&reference, SIMILARITY_PERMILLE_DEFAULT));
+        let page = painted((160, 120), [90; 3], &[]);
+        assert!(!page.holds(&reference, SIMILARITY_PERMILLE_DEFAULT));
     }
 
     #[test]

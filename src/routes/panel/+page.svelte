@@ -642,6 +642,18 @@ onMount(() => {
               done();
             }}>{text(language, 'panel.watch.snapshot.take')}</button
           >
+          <button
+            type="button"
+            class="hold"
+            onclick={() => {
+              void invoke('panel_choose_snapshot')
+                .catch(() => {})
+                .finally(done);
+            }}>{text(language, 'panel.watch.snapshot.choose')}</button
+          >
+          <span class="label"
+            >{text(language, 'panel.watch.snapshot.choose.note')}</span
+          >
         </div>
         {#if snapshotUrl}
           <img

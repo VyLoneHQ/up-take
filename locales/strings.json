@@ -265,6 +265,16 @@
       "de": "Neuen Schnappschuss nehmen",
       "de_from": "478593d1"
     },
+    "panel.watch.snapshot.choose": {
+      "en": "Choose an image…",
+      "de": "Bild auswählen…",
+      "de_from": "4b006b9a"
+    },
+    "panel.watch.snapshot.choose.note": {
+      "en": "PNG or JPEG. It is found only at exactly this size, so take it at the display scaling you watch at.",
+      "de": "PNG oder JPEG. Es wird nur in genau dieser Größe gefunden, also bei derselben Anzeigeskalierung aufnehmen.",
+      "de_from": "a11c24de"
+    },
     "panel.watch.snapshot.ignore_background": {
       "en": "Ignore the background",
       "de": "Hintergrund ignorieren",
@@ -439,6 +449,31 @@
       "en": "UP-TAKE has no tray icon, so it has no menu and no Quit command.\n\n{hotkey} still summons and dismisses the overlay, so the app is usable. To close it, end `up-take.exe` from Task Manager.\n\nRestarting UP-TAKE usually clears this. If it persists, please report it with the details below.\n\n{error}",
       "de": "UP-TAKE hat kein Symbol im Infobereich und damit kein Menü und keinen Befehl zum Beenden.\n\n{hotkey} blendet das Overlay weiterhin ein und aus, UP-TAKE ist also nutzbar. Zum Schließen beenden Sie `up-take.exe` im Task-Manager.\n\nEin Neustart von UP-TAKE behebt das meistens. Wenn es bestehen bleibt, melden Sie es bitte mit den Details unten.\n\n{error}",
       "de_from": "b6d856dc"
+    },
+    "image.filter": {
+      "en": "Images (PNG, JPEG)",
+      "de": "Bilder (PNG, JPEG)",
+      "de_from": "0e2d906b"
+    },
+    "image.title": {
+      "en": "UP-TAKE: image not used",
+      "de": "UP-TAKE: Bild nicht verwendet",
+      "de_from": "f4fb45fb"
+    },
+    "image.unreadable": {
+      "en": "This file could not be read as a PNG or JPEG image. The area keeps the snapshot it has.",
+      "de": "Diese Datei konnte nicht als PNG- oder JPEG-Bild gelesen werden. Der Bereich behält seinen Schnappschuss.",
+      "de_from": "5cd08212"
+    },
+    "image.too_large": {
+      "en": "This image is larger than any area can be. The area keeps the snapshot it has.",
+      "de": "Dieses Bild ist größer, als ein Bereich sein kann. Der Bereich behält seinen Schnappschuss.",
+      "de_from": "71eddd44"
+    },
+    "image.blank": {
+      "en": "Nothing in this image stands out, so there is nothing to look for. The area keeps the snapshot it has.",
+      "de": "In diesem Bild hebt sich nichts ab, es gibt also nichts zu suchen. Der Bereich behält seinen Schnappschuss.",
+      "de_from": "9186509d"
     },
     "hotkey.unavailable.title": {
       "en": "UP-TAKE: hotkey unavailable",

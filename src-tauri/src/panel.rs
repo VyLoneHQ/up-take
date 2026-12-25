@@ -529,7 +529,7 @@ pub fn raise(app: &AppHandle) {
 pub fn close_on_press(app: &AppHandle, point: Point) -> bool {
     // Picking a colour from the screen is a press anywhere, and the panel
     // is waiting behind it.
-    if crate::picker::is_active() {
+    if crate::picker::is_active() || is_choosing() {
         return false;
     }
     match open_now() {
@@ -579,6 +579,69 @@ pub fn panel_snapshot(app: AppHandle, snapshot: u32) -> Result<tauri::ipc::Respo
     let current = panel_view(app).and_then(|view| view.snapshot);
     let png = png_shown(current, snapshot)?;
     Ok(tauri::ipc::Response::new(png))
+}
+
+/// Whether the file dialog of [`panel_choose_snapshot`] is open.
+static CHOOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether an image file is being chosen: the dialog has the keyboard, and
+/// presses outside the panel are the dialog's.
+#[must_use]
+pub fn is_choosing() -> bool {
+    CHOOSING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// IPC surface: asks for a PNG or JPEG file and makes it the snapshot the open
+/// area looks for, pixel for pixel (roadmap `1.77`). A file that cannot be
+/// used is said in a dialog, and the area keeps the snapshot it has.
+#[tauri::command(async)]
+pub fn panel_choose_snapshot(app: AppHandle) -> Result<(), String> {
+    use crate::picture_file::Refused;
+    use crate::strings::{Text, text};
+    use std::sync::atomic::Ordering;
+    use tauri_plugin_dialog::DialogExt;
+
+    let Some(area) = open_area() else {
+        return Ok(());
+    };
+    // One dialog at a time, whatever the page sends.
+    if CHOOSING.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let mut dialog = app
+        .dialog()
+        .file()
+        .add_filter(text(Text::ImageFilter), &["png", "jpg", "jpeg"]);
+    // Owned by the panel, so it opens above it and the overlay.
+    if let Some(window) = app.get_webview_window(LABEL) {
+        dialog = dialog.set_parent(&window);
+    }
+    let picked = dialog.blocking_pick_file();
+    CHOOSING.store(false, Ordering::SeqCst);
+    let Some(path) = picked.and_then(|file| file.into_path().ok()) else {
+        return Ok(());
+    };
+    let why = match crate::picture_file::read(&path) {
+        Ok(picture) => match uptake_core::watch::Reference::from_picture(&picture) {
+            Some(reference) => {
+                return if crate::watch::choose_snapshot(&app, area, reference) {
+                    changed(&app)
+                } else {
+                    Ok(())
+                };
+            }
+            None => Text::ImageBlank,
+        },
+        Err(Refused::TooLarge) => Text::ImageTooLarge,
+        Err(Refused::Unreadable(_)) => Text::ImageUnreadable,
+    };
+    crate::diagnostics::report_failure(
+        &app,
+        "panel: the chosen image was not used",
+        text(Text::ImageTitle),
+        text(why),
+    );
+    Ok(())
 }
 
 /// The stored picture `asked` names, as PNG, only while it is the open
