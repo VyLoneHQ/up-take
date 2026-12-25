@@ -73,14 +73,18 @@ export interface PanelTuning {
   /** For "colour": how close a cell must be, in thousandths of the largest
    * distance, 10 to 1000 (Rust's `CLOSENESS_PERMILLE`). */
   closeness_permille: number;
-  /** For "snapshot": how much of the area must look as it did, in
-   * thousandths, 10 to 1000 (Rust's `SIMILARITY_PERMILLE`). */
+  /** For "snapshot": how much of the snapshot must look as it did, or with
+   * {@link PanelTuning.ignore_background} of its mark, in thousandths,
+   * 10 to 1000 (Rust's `SIMILARITY_PERMILLE`). */
   similarity_permille: number;
   /** For "snapshot": which snapshot; counting it up asks for a new one. */
   snapshot: number;
   /** For "colour": the colour was taken with *Area's main colour*, so the
    * first reading is a baseline (Rust's `Tuning::colour_from_area`). */
   colour_from_area: boolean;
+  /** For "snapshot": *Ignore the background*, only the mark must look as it
+   * did (Rust's `Tuning::ignore_background`, roadmap 1.77). */
+  ignore_background: boolean;
 }
 
 /** The minimum gaps the panel offers, in ms: none, 0.1 s, 1 s, 10 s, 1 min. */
@@ -156,7 +160,8 @@ export const MARK_RANGE: SliderRange = { min: 0, max: 99, step: 1 };
 export const CLOSENESS_RANGE: SliderRange = { min: 10, max: 1_000, step: 10 };
 
 /** The similarity slider, for "snapshot" (roadmap 1.61), in thousandths of
- * the area: 1 % on the left to all of it on the right, 1 % a step (Rust's
+ * the snapshot, or of its mark alone with *Ignore the background* on: 1 % on
+ * the left to all of it on the right, 1 % a step (Rust's
  * `SIMILARITY_PERMILLE`). */
 export const SIMILARITY_RANGE: SliderRange = {
   min: 10,
@@ -279,7 +284,8 @@ export function isPanelTuning(value: unknown): value is PanelTuning {
     inRange(tuning.similarity_permille, SIMILARITY_RANGE) &&
     isCount(tuning.snapshot) &&
     tuning.snapshot <= U32_MAX &&
-    typeof tuning.colour_from_area === 'boolean'
+    typeof tuning.colour_from_area === 'boolean' &&
+    typeof tuning.ignore_background === 'boolean'
   );
 }
 

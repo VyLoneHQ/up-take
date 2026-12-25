@@ -24,10 +24,12 @@
 //!   `1.61`), which is the region's greyscale picture at a quarter of its
 //!   size: about 130,000 values for an area the size of a 1080p monitor. The
 //!   detector keeps up to two such readings, the last still one and the last
-//!   one. **An area that looks for a snapshot** keeps that snapshot, a
+//!   one. **An area that looks for a snapshot** keeps that snapshot at full
+//!   detail, every pixel's brightness and colour (roadmap `1.77`), with a
 //!   picture of the same size with each square's average colour, and
-//!   between two searches the last reading it searched with its brightness
-//!   and colour at every pixel, in memory only (`uptake_core::watch`'s
+//!   between two searches the last reading it searched, and a second one
+//!   while a search of it is unfinished, each with its brightness and
+//!   colour at every pixel, in memory only (`uptake_core::watch`'s
 //!   introduction says how). **An area that looks for a colour** reads each square's average
 //!   colour too, red, green and blue; it compares that reading with its
 //!   colour and drops it, keeping only whether the colour was there (and the
@@ -148,7 +150,9 @@
 //! [`BUDGET`] of one core however busy the screen ([`rest_after`]).
 //!
 //! - **A still screen sends no frames and costs nothing**; the thread looks
-//!   again every [`IDLE`] in case a change was missed.
+//!   again every [`IDLE`] in case a change was missed. The exception is a
+//!   snapshot search that stopped at its cap (`uptake_core`'s
+//!   `watch::detail`): it goes on until it is answered, within [`BUDGET`].
 //! - **Measured, 2026-11-10, with 4-pixel cells** (roadmap `1.61`; the
 //!   maintainer's private planning workspace, `Projects/UP-TAKE/evidence/
 //!   1.61-watch-dot-cost/`, which holds the runs, the stand-in dot and the
@@ -214,7 +218,8 @@ use crate::strings::{Text, text};
 /// responsive as possible without impacting UP-TAKE and PC performance*). It
 /// sleeps until a frame whose dirty regions touch a watch area arrives
 /// (`uptake_capture::warm::on_watch_frame`), so a change is seen within about a
-/// frame, and a still screen costs nothing. Until then it read every half
+/// frame, and a still screen costs nothing (but for a snapshot search under
+/// way, the module docs). Until then it read every half
 /// second, and before 2026-11-03 every two seconds.
 ///
 /// With nothing to wake it, it still looks again after this long: a frame the
@@ -1187,7 +1192,7 @@ fn take_notes() -> Notes {
 struct KeptSnapshot {
     number: u32,
     reference: uptake_core::watch::Reference,
-    showing: Option<(u16, bool)>,
+    showing: Option<uptake_core::watch::Judgement>,
     /// Whether the user has moved or resized the area since it was last
     /// read ([`note_moved_or_resized`]).
     moved_or_resized: bool,
@@ -1204,9 +1209,13 @@ impl KeptSnapshot {
     /// judgement). An area following its window keeps it, which is no
     /// gesture of the user's, and so does a press that never changes the
     /// area.
-    fn arrive(&mut self, similarity_permille: u16) {
+    fn arrive(&mut self, tuning: Tuning) {
         if std::mem::take(&mut self.moved_or_resized) {
-            self.showing = Some((similarity_permille, false));
+            self.showing = Some(uptake_core::watch::Judgement {
+                similarity_permille: tuning.similarity_permille,
+                ignore_background: tuning.ignore_background,
+                showing: false,
+            });
         }
     }
 }
@@ -1561,7 +1570,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
             && let Some(kept) = snapshots.get_mut(&target.id)
             && kept.number == target.tuning.snapshot
         {
-            kept.arrive(target.tuning.similarity_permille);
+            kept.arrive(target.tuning);
             watcher
                 .detector
                 .restore_snapshot(kept.number, kept.reference.clone(), kept.showing);

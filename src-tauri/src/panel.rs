@@ -834,6 +834,7 @@ mod tests {
                 "similarity_permille",
                 "snapshot",
                 "colour_from_area",
+                "ignore_background",
             ],
         );
         assert_payload_coverage("panel.rs", include_str!("panel.rs"), &["PanelView"], &[]);
