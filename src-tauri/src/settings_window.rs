@@ -289,16 +289,32 @@ fn remember_picked(folder: &Path) {
 /// back with the rest of the settings. This is what makes the dialog, and not
 /// the page, the thing that decides where pictures are written.
 fn check_save_folder(wanted: &Settings, stored: &Settings) -> Result<(), String> {
+    trusted_folder(wanted, stored).map(|_| ())
+}
+
+/// [`check_save_folder`], answering with the folder that is trusted: the
+/// stored one or the picked one that matched, exactly as it was stored or
+/// returned by the dialog, never the caller's spelling of it (`Path` equality
+/// compares components, so two different strings can be equal). `None` for no
+/// folder at all.
+fn trusted_folder(wanted: &Settings, stored: &Settings) -> Result<Option<PathBuf>, String> {
     let Some(folder) = &wanted.save_directory else {
-        return Ok(());
+        return Ok(None);
     };
-    if stored.save_directory.as_ref() == Some(folder)
-        || PICKED_FOLDERS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(folder)
+    if let Some(known) = stored
+        .save_directory
+        .as_ref()
+        .filter(|known| *known == folder)
     {
-        return Ok(());
+        return Ok(Some(known.clone()));
+    }
+    if let Some(known) = PICKED_FOLDERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find(|known| *known == folder)
+    {
+        return Ok(Some(known.clone()));
     }
     Err(format!(
         "nothing was changed: {} was not picked with Choose a folder",
@@ -317,8 +333,10 @@ fn check_and_store(
 ) -> Result<(Settings, Result<(), String>), String> {
     let _one_at_a_time = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let previous = current();
-    check_save_folder(settings, &previous)?;
-    let stored = store(settings.clone());
+    let mut checked = settings.clone();
+    // The trusted value is what is stored, not the caller's spelling of it.
+    checked.save_directory = trusted_folder(settings, &previous)?;
+    let stored = store(checked);
     Ok((previous, stored))
 }
 
@@ -345,9 +363,10 @@ fn check_and_store(
 ///
 /// # Errors
 ///
-/// When the save folder is not one the user chose: only the one already
-/// stored (also from an earlier run), one picked in the dialog during this run,
-/// and none (the default) are accepted. Nothing changes then.
+/// When the save folder is not one the user chose, the whole write is
+/// rejected before any setting changes. Only three are accepted: the one
+/// already stored (also from an earlier run), one picked in the dialog during
+/// this run, and none (the default).
 ///
 /// When the settings file could not be written, the Run key could not be
 /// changed, or the capture affinity could not be applied. The message names
@@ -586,6 +605,33 @@ mod tests {
         }
     }
 
+    /// Review of `#228`, round 5: path equality compares components, so a
+    /// spelling of the picked folder that is equal but not the same text passed
+    /// the check and was stored as the caller wrote it.
+    #[test]
+    fn what_is_stored_is_the_trusted_folder_not_the_callers_spelling() {
+        let picked_as = "pick5//dialog/folder";
+        remember_picked(Path::new(picked_as));
+        let spelled = "pick5/dialog//folder";
+        assert_eq!(Path::new(picked_as), Path::new(spelled));
+        assert_ne!(picked_as, spelled);
+        let mut seen = None;
+        let done = check_and_store(
+            &saving_to(Some(spelled)),
+            || saving_to(None),
+            |settings| {
+                seen = Some(settings.save_directory.clone());
+                Ok(())
+            },
+        );
+        assert!(done.is_ok());
+        let stored = seen.flatten().map(|folder| folder.into_os_string());
+        assert_eq!(
+            stored.as_deref().and_then(|folder| folder.to_str()),
+            Some(picked_as)
+        );
+    }
+
     #[test]
     fn the_stored_folder_and_the_default_are_accepted() {
         let stored = saving_to(Some(r"\\nas\pictures"));
@@ -629,7 +675,7 @@ mod tests {
         let write = body("pub fn settings_write(");
         assert!(write.contains("check_and_store("));
         assert!(write.contains("crate::settings::save"));
-        assert!(body("fn check_and_store(").contains("check_save_folder("));
+        assert!(body("fn check_and_store(").contains("trusted_folder("));
         assert!(body("pub fn settings_choose_folder(").contains("picked("));
     }
 
