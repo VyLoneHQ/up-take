@@ -104,6 +104,17 @@ const WINDOWS = [
   },
 ] as const;
 
+/** The Rust file that makes each window, and the route its page is served at
+ * (the overlay's is the configuration's own: the root). */
+const ROUTES = [
+  ['default', null, ''],
+  ['settings', 'settings_window.rs', 'settings'],
+  ['panel', 'panel.rs', 'panel'],
+  ['notice', 'notice.rs', 'notice'],
+  ['picker', 'picker.rs', 'picker'],
+  ['licence', 'licence_window.rs', 'licence'],
+] as const;
+
 const rust = (file: string) => {
   const source = RUST[`../../src-tauri/${file}`];
   if (!source) throw new Error(`${file} was not read`);
@@ -208,6 +219,35 @@ describe('the commands each window may call', () => {
     );
   });
 
+  it.each(ROUTES)(
+    'serves the page that $0 is granted for, to the window that has it',
+    (capability, file, route) => {
+      const window = WINDOWS.find((w) => w.capability === capability);
+      const page = route
+        ? `../routes/${route}/+page.svelte`
+        : '../routes/+page.svelte';
+      expect(window?.pages[0]).toBe(page);
+      if (file) {
+        const served = [
+          ...withoutComments(rust(`src/${file}`)).matchAll(
+            /WebviewUrl::App\(\s*(?:format!\()?"(\w+)\//g,
+          ),
+        ].map((m) => m[1]);
+        expect(served).toEqual([route]);
+      } else {
+        // The overlay is the window the configuration lists, at its default
+        // address, which is the root route.
+        const config = TAURI_CONFIGS['../../src-tauri/tauri.conf.json'] as {
+          app?: { windows?: { label?: string; url?: string }[] };
+        };
+        const [first, ...others] = config.app?.windows ?? [];
+        expect(first?.label ?? 'main').toBe('overlay');
+        expect(first?.url).toBeUndefined();
+        expect(others).toEqual([]);
+      }
+    },
+  );
+
   it('has every capability file in force, each under its own name', () => {
     // With no `capabilities` list in a configuration, Tauri enables every file
     // in `capabilities/`; a list would leave out whatever it does not name.
@@ -232,9 +272,10 @@ describe('the commands each window may call', () => {
   it.each(WINDOWS)(
     'grants $capability exactly the commands its page calls',
     ({ capability, pages }) => {
-      const called = pages.flatMap((page) =>
-        commandsNamedIn(PAGES[page] ?? '', known),
-      );
+      // From the calls themselves: a name left in a page as data justifies no
+      // grant. The one call that takes its name from a variable is the
+      // panel's helper, whose callers are among the calls found.
+      const called = pages.flatMap((page) => invokedNames(PAGES[page] ?? ''));
       expect(called.length).toBeGreaterThan(0);
       const granted = permissionsOf(capability).filter((p) => !p.includes(':'));
       expect(sorted(granted)).toEqual(
@@ -251,6 +292,19 @@ describe('the commands each window may call', () => {
       );
     expect(calls.length).toBeGreaterThan(20);
     expect(calls.filter(({ name }) => !known.has(name))).toEqual([]);
+  });
+
+  it('leaves no call to invoke whose name is not written out, but one', () => {
+    const unresolved = Object.entries(PAGES)
+      .filter(([path]) => !path.includes('.test.'))
+      .flatMap(([path, source]) =>
+        [
+          ...withoutComments(source).matchAll(
+            /(?<![.\w])invoke(?:<[^()]*?>)?\(\s*([^'"`\s)][^,)]*)/g,
+          ),
+        ].map((m) => `${path}: ${m[1]}`),
+      );
+    expect(unresolved).toEqual(['../routes/panel/+page.svelte: command']);
   });
 
   it('sees a misspelt name in a call to invoke', () => {
