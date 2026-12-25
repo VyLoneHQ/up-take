@@ -106,9 +106,8 @@ fn tooltip(recordings: bool) -> &'static str {
 static SHOWN: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
 
 /// Shows on the tray icon whether *Show UP-TAKE in screen recordings* is on
-/// (roadmap `1.78`, the founder, 2026-12-16: a dedicated indicator on the
-/// icon, as OBS has). Nothing to do when it says so already, or without a
-/// tray, which was reported at the start.
+/// (roadmap `1.78`): while it is, the icon is red. Nothing to do when it says so
+/// already, or without a tray, which was reported at the start.
 pub fn show_recordings(app: &AppHandle, on: bool) -> Result<(), String> {
     let (Some(tray), Some(icon)) = (app.tray_by_id(ICON_ID), app.default_window_icon()) else {
         return Ok(());
@@ -121,7 +120,7 @@ pub fn show_recordings(app: &AppHandle, on: bool) -> Result<(), String> {
     }
     *shown = None;
     let icon = if on {
-        with_recording_dot(icon)
+        in_red(icon)
     } else {
         icon.clone().to_owned()
     };
@@ -132,39 +131,43 @@ pub fn show_recordings(app: &AppHandle, on: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The dot's colour: a recording light's red.
-const DOT: [u8; 3] = [229, 57, 53];
+/// The reds the icon turns: its darkest part and its lightest one.
+const DARK_RED: [u8; 3] = [229, 57, 53];
+const LIGHT_RED: [u8; 3] = [255, 138, 128];
 
-/// `icon` with a red dot in its lower right corner, cut out of the icon by a
-/// clear ring so that it shows on any colour below it. Drawn, not a second
-/// file, so it follows the icon. Its size is a share of the icon's, large
-/// enough to be seen at 16 pixels, where it is about 7 wide.
-fn with_recording_dot(icon: &Image<'_>) -> Image<'static> {
-    let (width, height) = (icon.width(), icon.height());
-    let side = f64::from(width.min(height));
-    let radius = side * 0.22;
-    let ring = side * 0.07;
-    let (cx, cy) = (f64::from(width) - radius, f64::from(height) - radius);
+/// How far apart the darkest and the lightest part must be, of 255, for the
+/// icon to count as having two tones. Below it the icon is one colour, and
+/// turns one red.
+const TWO_TONES: u32 = 24;
+
+/// `icon` in red: its darker parts dark red, its lighter ones light red, its
+/// shape as it was (the founder, 2026-12-25).
+///
+/// Made from whatever icon the app has, by how light each part is and not by
+/// which colour, so that it carries over to the next icon without a second
+/// file.
+fn in_red(icon: &Image<'_>) -> Image<'static> {
+    let lightness = |pixel: &[u8]| {
+        (299 * u32::from(pixel[0]) + 587 * u32::from(pixel[1]) + 114 * u32::from(pixel[2])) / 1000
+    };
     let mut rgba = icon.rgba().to_vec();
-    for (at, pixel) in (0_u32..).zip(rgba.chunks_exact_mut(4)) {
-        let (x, y) = (f64::from(at % width) + 0.5, f64::from(at / width) + 0.5);
-        let away = (x - cx).hypot(y - cy);
-        // How much of the pixel each disc covers, for smooth edges.
-        let cover = |radius: f64| (radius - away + 0.5).clamp(0.0, 1.0);
-        let dot = cover(radius);
-        let kept = f64::from(pixel[3]) / 255.0 * (1.0 - cover(radius + ring));
-        let alpha = dot + kept * (1.0 - dot);
-        if alpha <= 0.0 {
-            pixel.fill(0);
-            continue;
+    // The soft edge is left out: what little colour it has says nothing.
+    let solid = || rgba.chunks_exact(4).filter(|pixel| pixel[3] >= 128);
+    let darkest = solid().map(lightness).min().unwrap_or(0);
+    let lightest = solid().map(lightness).max().unwrap_or(0);
+    let span = lightest - darkest;
+    for pixel in rgba.chunks_exact_mut(4) {
+        let above = if span < TWO_TONES {
+            0
+        } else {
+            lightness(pixel).clamp(darkest, lightest) - darkest
+        };
+        for (channel, (dark, light)) in pixel.iter_mut().zip(DARK_RED.into_iter().zip(LIGHT_RED)) {
+            let step = u32::from(light - dark) * above / span.max(1);
+            *channel = dark + step as u8;
         }
-        for (channel, red) in pixel.iter_mut().zip(DOT) {
-            let mixed = f64::from(red) * dot + f64::from(*channel) * kept * (1.0 - dot);
-            *channel = (mixed / alpha).round() as u8;
-        }
-        pixel[3] = (alpha * 255.0).round() as u8;
     }
-    Image::new_owned(rgba, width, height)
+    Image::new_owned(rgba, icon.width(), icon.height())
 }
 
 /// Builds the tray icon and its menu.
@@ -274,29 +277,77 @@ fn build(app: &AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DOT, Image, with_recording_dot};
+    use super::{DARK_RED, Image, LIGHT_RED, in_red};
 
-    /// Roadmap `1.78`: the dot is red and whole in the lower right corner,
-    /// a clear ring parts it from the icon, and the rest of the icon is
-    /// untouched, at the smallest size the tray shows and at the file's.
+    /// An icon of these pixels in one row, turned red.
+    fn reddened(pixels: &[[u8; 4]]) -> Vec<[u8; 4]> {
+        let icon = Image::new_owned(pixels.concat(), pixels.len() as u32, 1);
+        let red = in_red(&icon);
+        assert_eq!((red.width(), red.height()), (icon.width(), icon.height()));
+        red.rgba()
+            .chunks_exact(4)
+            .map(|pixel| [pixel[0], pixel[1], pixel[2], pixel[3]])
+            .collect()
+    }
+
+    fn with_alpha(red: [u8; 3], alpha: u8) -> [u8; 4] {
+        [red[0], red[1], red[2], alpha]
+    }
+
+    /// Roadmap `1.78`: the darkest part turns dark red and the lightest light
+    /// red, whatever colours they had, and the shape is untouched.
     #[test]
-    fn the_recording_dot_sits_in_the_corner() {
-        for side in [16_u32, 32, 256] {
-            let blue = [20_u8, 90, 200, 255].repeat((side * side) as usize);
-            let dotted = with_recording_dot(&Image::new_owned(blue, side, side));
-            assert_eq!((dotted.width(), dotted.height()), (side, side));
-            let at = |x: u32, y: u32| {
-                let from = ((y * side + x) * 4) as usize;
-                dotted.rgba()[from..from + 4].to_vec()
-            };
-            let centre = side * 3 / 4;
-            assert_eq!(at(centre, centre), [DOT[0], DOT[1], DOT[2], 255]);
-            assert_eq!(at(0, 0), [20, 90, 200, 255]);
-            assert_eq!(at(side / 4, side / 2), [20, 90, 200, 255]);
-            // Left of the dot, in the ring: less than half the icon shows.
-            let clearest = (side / 4..centre).map(|x| at(x, centre)[3]).min();
-            assert!(clearest < Some(64), "{side}: {clearest:?}");
+    fn an_icon_of_two_tones_turns_two_reds() {
+        for (dark, light) in [
+            // Today's icon: teal and yellow.
+            ([36_u8, 200, 219], [255_u8, 193, 49]),
+            ([0, 0, 0], [255, 255, 255]),
+            ([20, 40, 160], [150, 190, 255]),
+        ] {
+            assert_eq!(
+                reddened(&[
+                    with_alpha(dark, 255),
+                    with_alpha(light, 255),
+                    with_alpha(dark, 60),
+                    with_alpha(light, 0),
+                ]),
+                [
+                    with_alpha(DARK_RED, 255),
+                    with_alpha(LIGHT_RED, 255),
+                    with_alpha(DARK_RED, 60),
+                    with_alpha(LIGHT_RED, 0),
+                ]
+            );
         }
+    }
+
+    #[test]
+    fn a_tone_between_the_two_turns_a_red_between_them() {
+        let grey = |tone: u8| [tone, tone, tone, 255];
+        let red = reddened(&[grey(0), grey(128), grey(255)]);
+        for (channel, (dark, light)) in DARK_RED.into_iter().zip(LIGHT_RED).enumerate() {
+            assert!(dark < red[1][channel] && red[1][channel] < light);
+        }
+    }
+
+    /// An icon of one colour turns one red, though its pixels differ a little,
+    /// and its soft edge does not make a second tone of it.
+    #[test]
+    fn an_icon_of_one_colour_turns_one_red() {
+        let red = reddened(&[[250, 250, 250, 255], [245, 246, 244, 255], [0, 0, 0, 40]]);
+        assert_eq!(
+            red,
+            [
+                with_alpha(DARK_RED, 255),
+                with_alpha(DARK_RED, 255),
+                with_alpha(DARK_RED, 40)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_empty_icon_stays_empty() {
+        assert_eq!(reddened(&[[0, 0, 0, 0]])[0][3], 0);
     }
 
     /// The icon follows the setting at the start and at every save, which
