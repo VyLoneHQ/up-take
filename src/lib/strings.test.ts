@@ -138,6 +138,17 @@ describe('the catalogue', () => {
     }
   });
 
+  // The founder, 2026-12-25: German says du everywhere, never the formal Sie.
+  it('addresses the reader as du in German', () => {
+    const formal = /\b(?:Sie|Ihr(?:e[mnrs]?)?|Ihnen)\b/;
+    // Here "Sie" is the tour ("die Einführung"), not the reader.
+    const notTheReader = ['settings.help.replay.armed'];
+    const found = entries
+      .filter(([, entry]) => formal.test(entry.de))
+      .map(([key]) => key);
+    expect(found).toEqual(notTheReader);
+  });
+
   it('holds no key that nothing uses', () => {
     const rust = new Set(rustKeys());
     const page = Object.values(SOURCES).join('\n');

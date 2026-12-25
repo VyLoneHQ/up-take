@@ -422,7 +422,7 @@
     },
     "tray.unavailable.detail": {
       "en": "UP-TAKE has no tray icon, so it has no menu and no Quit command.\n\n{hotkey} still summons and dismisses the overlay, so the app is usable. To close it, end `up-take.exe` from Task Manager.\n\nRestarting UP-TAKE usually clears this. If it persists, please report it with the details below.\n\n{error}",
-      "de": "UP-TAKE hat kein Symbol im Infobereich und damit kein Menü und keinen Befehl zum Beenden.\n\n{hotkey} blendet das Overlay weiterhin ein und aus, UP-TAKE ist also nutzbar. Zum Schließen beenden Sie `up-take.exe` im Task-Manager.\n\nEin Neustart von UP-TAKE behebt das meistens. Wenn es bestehen bleibt, melden Sie es bitte mit den Details unten.\n\n{error}",
+      "de": "UP-TAKE hat kein Symbol im Infobereich und damit kein Menü und keinen Befehl zum Beenden.\n\n{hotkey} blendet das Overlay weiterhin ein und aus, UP-TAKE ist also nutzbar. Zum Schließen beende `up-take.exe` im Task-Manager.\n\nEin Neustart von UP-TAKE behebt das meistens. Wenn es bestehen bleibt, melde es bitte mit den Details unten.\n\n{error}",
       "de_from": "b6d856dc"
     },
     "hotkey.unavailable.title": {
@@ -432,12 +432,12 @@
     },
     "hotkey.taken": {
       "en": "Another application is already using {label}.\n\nClose that application, or change its shortcut, then restart UP-TAKE.",
-      "de": "Eine andere Anwendung verwendet bereits {label}.\n\nSchließen Sie diese Anwendung oder ändern Sie deren Tastenkombination, und starten Sie UP-TAKE dann neu.",
+      "de": "Eine andere Anwendung verwendet bereits {label}.\n\nSchließe diese Anwendung oder ändere deren Tastenkombination, und starte UP-TAKE dann neu.",
       "de_from": "3e702b71"
     },
     "hotkey.refused": {
       "en": "Windows refused to register {label}.\n\nRestarting UP-TAKE usually clears this. If it persists, please report it with the details below.\n\n{error}",
-      "de": "Windows hat die Registrierung von {label} abgelehnt.\n\nEin Neustart von UP-TAKE behebt das meistens. Wenn es bestehen bleibt, melden Sie es bitte mit den Details unten.\n\n{error}",
+      "de": "Windows hat die Registrierung von {label} abgelehnt.\n\nEin Neustart von UP-TAKE behebt das meistens. Wenn es bestehen bleibt, melde es bitte mit den Details unten.\n\n{error}",
       "de_from": "338c4ec9"
     },
     "output.copy.title": {
@@ -457,7 +457,7 @@
     },
     "output.clipboard_unchanged": {
       "en": "Your clipboard is unchanged, so whatever was on it is still there.",
-      "de": "Ihre Zwischenablage ist unverändert, der bisherige Inhalt ist also noch da.",
+      "de": "Deine Zwischenablage ist unverändert, der bisherige Inhalt ist also noch da.",
       "de_from": "ccdafdaa"
     },
     "output.nothing_written": {
@@ -472,7 +472,7 @@
     },
     "output.failed": {
       "en": "UP-TAKE could not finish what you asked for.\n\n{reassurance}\n\nTrying again usually works. If it keeps happening, please report it with the detail below.\n\n{reason}",
-      "de": "UP-TAKE konnte die gewünschte Aktion nicht abschließen.\n\n{reassurance}\n\nEin erneuter Versuch funktioniert meistens. Wenn es immer wieder passiert, melden Sie es bitte mit den Details unten.\n\n{reason}",
+      "de": "UP-TAKE konnte die gewünschte Aktion nicht abschließen.\n\n{reassurance}\n\nEin erneuter Versuch funktioniert meistens. Wenn es immer wieder passiert, melde es bitte mit den Details unten.\n\n{reason}",
       "de_from": "ce750713"
     },
     "output.ocr_copy.title": {
@@ -482,7 +482,7 @@
     },
     "output.ocr_copy.detail": {
       "en": "UP-TAKE read the area but could not put the text on your clipboard, so your clipboard is unchanged.\n\nTrying again usually works. If it keeps happening, please report it with the detail below.\n\n{reason}",
-      "de": "UP-TAKE hat den Bereich gelesen, konnte den Text aber nicht in Ihre Zwischenablage legen. Ihre Zwischenablage ist daher unverändert.\n\nEin erneuter Versuch funktioniert meistens. Wenn es immer wieder passiert, melden Sie es bitte mit den Details unten.\n\n{reason}",
+      "de": "UP-TAKE hat den Bereich gelesen, konnte den Text aber nicht in deine Zwischenablage legen. Deine Zwischenablage ist daher unverändert.\n\nEin erneuter Versuch funktioniert meistens. Wenn es immer wieder passiert, melde es bitte mit den Details unten.\n\n{reason}",
       "de_from": "c0ca8b92"
     },
     "kind.default": {
@@ -572,17 +572,17 @@
     },
     "coach.draw.title": {
       "en": "Drag anywhere to draw an area",
-      "de": "Ziehen Sie irgendwo, um einen Bereich zu zeichnen",
+      "de": "Zieh irgendwo, um einen Bereich zu zeichnen",
       "de_from": "3f022b7d"
     },
     "coach.draw.body": {
       "en": "An area is a rectangle that stays on your screen and does something with whatever is underneath it. Everything UP-TAKE does is an area, a property of an area, or an action on one.",
-      "de": "Ein Bereich ist ein Rechteck, das auf Ihrem Bildschirm bleibt und etwas mit dem macht, was darunter liegt. Alles, was UP-TAKE tut, ist ein Bereich, eine Eigenschaft eines Bereichs oder eine Aktion auf einem Bereich.",
+      "de": "Ein Bereich ist ein Rechteck, das auf deinem Bildschirm bleibt und etwas mit dem macht, was darunter liegt. Alles, was UP-TAKE tut, ist ein Bereich, eine Eigenschaft eines Bereichs oder eine Aktion auf einem Bereich.",
       "de_from": "4fb002b0"
     },
     "coach.draw.prompt": {
       "en": "Go ahead and draw one now. This guide waits for you and moves on by itself.",
-      "de": "Zeichnen Sie jetzt einen. Diese Anleitung wartet auf Sie und geht von selbst weiter.",
+      "de": "Zeichne jetzt einen. Diese Anleitung wartet auf dich und geht von selbst weiter.",
       "de_from": "51a99de9"
     },
     "coach.draw.esc_hint": {
@@ -597,7 +597,7 @@
     },
     "coach.types.body": {
       "en": "The key decides what kind of area you get. The colour tells you which kind it is without you having to remember.",
-      "de": "Die Taste bestimmt, welche Art von Bereich Sie bekommen. Die Farbe zeigt Ihnen, welche Art es ist, ohne dass Sie es sich merken müssen.",
+      "de": "Die Taste bestimmt, welche Art von Bereich du bekommst. Die Farbe zeigt dir, welche Art es ist, ohne dass du es dir merken musst.",
       "de_from": "b38d92c1"
     },
     "coach.types.screenshot": {
@@ -607,7 +607,7 @@
     },
     "coach.types.filter": {
       "en": "A warm tint you go on working underneath",
-      "de": "Eine warme Tönung, unter der Sie weiterarbeiten",
+      "de": "Eine warme Tönung, unter der du weiterarbeitest",
       "de_from": "f442de71"
     },
     "coach.types.upscale": {
@@ -617,7 +617,7 @@
     },
     "coach.types.ocr": {
       "en": "Reads the text in the region so you can copy it",
-      "de": "Liest den Text in der Region, damit Sie ihn kopieren können",
+      "de": "Liest den Text in der Region, damit du ihn kopieren kannst",
       "de_from": "7fb331a9"
     },
     "coach.types.watch": {
@@ -637,12 +637,12 @@
     },
     "coach.modes.body": {
       "en": "Your areas do not need UP-TAKE to be in the way. One chord gives your clicks back to whatever is underneath, and the areas stay exactly where you put them.",
-      "de": "Ihre Bereiche brauchen UP-TAKE nicht im Weg. Eine Tastenkombination gibt Ihre Klicks an das zurück, was darunter liegt, und die Bereiche bleiben genau dort, wo Sie sie platziert haben.",
+      "de": "Deine Bereiche brauchen UP-TAKE nicht im Weg. Eine Tastenkombination gibt deine Klicks an das zurück, was darunter liegt, und die Bereiche bleiben genau dort, wo du sie platziert hast.",
       "de_from": "9c08c442"
     },
     "coach.modes.chord_note": {
       "en": "Switches between the two. Press it again whenever you want to place, move or remove an area.",
-      "de": "Wechselt zwischen beiden. Drücken Sie sie erneut, wann immer Sie einen Bereich platzieren, verschieben oder entfernen möchten.",
+      "de": "Wechselt zwischen beiden. Drück sie erneut, wann immer du einen Bereich platzieren, verschieben oder entfernen möchtest.",
       "de_from": "861ca923"
     },
     "coach.modes.placing.name": {
@@ -652,7 +652,7 @@
     },
     "coach.modes.placing.does": {
       "en": "A blue frame round the screen. Your clicks go to UP-TAKE, so you can draw and arrange.",
-      "de": "Ein blauer Rahmen um den Bildschirm. Ihre Klicks gehen an UP-TAKE, damit Sie zeichnen und anordnen können.",
+      "de": "Ein blauer Rahmen um den Bildschirm. Deine Klicks gehen an UP-TAKE, damit du zeichnen und anordnen kannst.",
       "de_from": "d40db330"
     },
     "coach.modes.living.name": {
@@ -662,17 +662,17 @@
     },
     "coach.modes.living.does": {
       "en": "No frame. Your clicks go to your own apps. The areas keep doing their job.",
-      "de": "Kein Rahmen. Ihre Klicks gehen an Ihre eigenen Apps. Die Bereiche erledigen weiter ihre Aufgabe.",
+      "de": "Kein Rahmen. Deine Klicks gehen an deine eigenen Apps. Die Bereiche erledigen weiter ihre Aufgabe.",
       "de_from": "e9745bc9"
     },
     "coach.modes.footer_placing": {
       "en": "Press the chord now to try it.",
-      "de": "Drücken Sie die Tastenkombination jetzt, um es auszuprobieren.",
+      "de": "Drück die Tastenkombination jetzt, um es auszuprobieren.",
       "de_from": "0463cc46"
     },
     "coach.modes.footer_living": {
       "en": "You are in Living right now. Try clicking one of your apps, then press the chord again.",
-      "de": "Sie sind gerade im Modus Arbeiten. Klicken Sie eine Ihrer Apps an und drücken Sie dann die Tastenkombination erneut.",
+      "de": "Du bist gerade im Modus Arbeiten. Klick eine deiner Apps an und drück dann die Tastenkombination erneut.",
       "de_from": "21d3b328"
     },
     "coach.reference.title": {
@@ -682,7 +682,7 @@
     },
     "coach.reference.body": {
       "en": "Everything else is in an area's settings. Right-click any area to change its type, pin it above or below, and more. Ctrl+right-click opens its menu, where you can also throw it away.",
-      "de": "Alles Weitere steht in den Einstellungen eines Bereichs. Klicken Sie mit der rechten Maustaste auf einen Bereich, um seinen Typ zu ändern, ihn nach vorne oder hinten zu legen und mehr. Mit Strg und rechter Maustaste öffnet sich sein Menü, in dem Sie ihn auch entfernen können.",
+      "de": "Alles Weitere steht in den Einstellungen eines Bereichs. Klick mit der rechten Maustaste auf einen Bereich, um seinen Typ zu ändern, ihn nach vorne oder hinten zu legen und mehr. Mit Strg und rechter Maustaste öffnet sich sein Menü, in dem du ihn auch entfernen kannst.",
       "de_from": "db4011f2"
     },
     "coach.reference.anywhere": {
@@ -962,7 +962,7 @@
     },
     "notice.sample.body": {
       "en": "This is how your cards will look.",
-      "de": "So sehen Ihre Karten aus.",
+      "de": "So sehen deine Karten aus.",
       "de_from": "1c9435d2"
     },
     "menu.settings": {
