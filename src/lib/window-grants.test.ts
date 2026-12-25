@@ -2,6 +2,15 @@ import { describe, expect, it } from 'vitest';
 import announcerSource from '../../node_modules/@sveltejs/kit/src/runtime/components/root.svelte?raw';
 import shellCss from '../../static/shell.css?raw';
 import appHtml from '../app.html?raw';
+import {
+  DRAG_PERMISSION,
+  type FileScan,
+  makeResolver,
+  type Problem,
+  type ScanOptions,
+  type Sources,
+  scanFrom,
+} from './page-scan';
 
 /**
  * Two promises about what a page can do, read from the files that make them:
@@ -75,49 +84,113 @@ const RUST = read<string>(
   }),
 );
 
-const PAGES = read<string>(
-  import.meta.glob(
-    ['../routes/**/*.svelte', '../routes/**/*.ts', './*.svelte', './*.ts'],
-    { eager: true, query: '?raw', import: 'default' },
-  ),
+/** Every source file a page can come from: the whole of `src`, whatever the
+ * folder or extension. Tests are not pages; `page-scan.ts` is this test's own
+ * parser and no page imports it (if one did, the import would not resolve). */
+const norm = (key: string) =>
+  new URL(key, 'file:///src/lib/window-grants.test.ts').pathname;
+
+const SOURCES: Sources = Object.fromEntries(
+  Object.entries(
+    import.meta.glob(
+      [
+        '../**/*.{svelte,ts,js}',
+        '!../**/*.test.*',
+        '!../**/page-scan.ts',
+      ],
+      { eager: true, query: '?raw', import: 'default' },
+    ),
+  ).map(([key, source]) => [norm(key), source as string]),
 );
 
+/** Data and style files a page may import; read as leaves, never followed. */
+const DATA_FILES = Object.keys(
+  import.meta.glob(['../**/*.{json,css}', '../../locales/**/*.json'], {
+    eager: true,
+    query: '?url',
+    import: 'default',
+  }),
+).map(norm);
+
+/** The two ways `invoke` may travel that are not a call with a literal name,
+ * both written out here so nothing else is allowed:
+ * - the overlay page hands it to helpers it imports from `overlay-state.ts`,
+ *   whose own parameter is declared `invoke: Invoke`;
+ * - the panel page's `set` helper passes its `command` parameter on, and every
+ *   call to `set` names its command as a literal. */
+const OPTIONS: ScanOptions = {
+  resolve: makeResolver([...Object.keys(SOURCES), ...DATA_FILES]),
+  handOn: { '/src/routes/+page.svelte': ['/src/lib/overlay-state.ts'] },
+  dynamic: {
+    '/src/routes/panel/+page.svelte': { helper: 'set', param: 'command' },
+  },
+};
+
+/** Every source file, read with the parser. */
+const SCANS = scanFrom(Object.keys(SOURCES), SOURCES, OPTIONS);
+
+/** The commands a window can call: those of the files that import `invoke`
+ * themselves, and those of the helper files they hand it to. A file that only
+ * receives `invoke` as a parameter (`overlay-state.ts`, reached by the settings
+ * page for its labels) calls nothing for a window that does not hand it one. */
+function commandsOf(scans: FileScan[]): string[] {
+  const own = scans.filter((s) => s.importsInvoke).flatMap((s) => s.commands);
+  const handed = scans
+    .flatMap((s) => s.handsOn)
+    .flatMap((path) => SCANS.get(path)?.commands ?? []);
+  return [...own, ...handed].map((c) => c.name);
+}
+
+/** A window's files: its route's own files and the layout, and everything their
+ * value imports reach, by following the imports. */
+function reach(roots: string[]): FileScan[] {
+  const seen = new Map<string, FileScan>();
+  const queue = roots.filter((r) => SCANS.has(r));
+  while (queue.length > 0) {
+    const path = queue.pop() as string;
+    const scan = SCANS.get(path);
+    if (!scan || seen.has(path)) continue;
+    seen.set(path, scan);
+    queue.push(...scan.follows.filter((f) => SCANS.has(f)));
+  }
+  return [...seen.values()];
+}
+
 /** The capability of each window, the label its Rust module gives it, and the
- * files that make up its page. */
+ * route its page is served at. */
 const WINDOWS = [
   {
     capability: 'default',
     label: ['overlay.rs', 'WINDOW_LABEL'],
-    pages: ['../routes/+page.svelte', './overlay-state.ts'],
+    route: '',
   },
   {
     capability: 'settings',
     label: ['settings_window.rs', 'WINDOW_LABEL'],
-    pages: ['../routes/settings/+page.svelte'],
+    route: 'settings',
   },
-  {
-    capability: 'panel',
-    label: ['panel.rs', 'LABEL'],
-    pages: ['../routes/panel/+page.svelte'],
-  },
-  {
-    capability: 'notice',
-    label: ['notice.rs', 'LABEL_PREFIX'],
-    pages: ['../routes/notice/+page.svelte'],
-  },
-  {
-    capability: 'picker',
-    label: ['picker.rs', 'LABEL_PREFIX'],
-    pages: ['../routes/picker/+page.svelte'],
-  },
+  { capability: 'panel', label: ['panel.rs', 'LABEL'], route: 'panel' },
+  { capability: 'notice', label: ['notice.rs', 'LABEL_PREFIX'], route: 'notice' },
+  { capability: 'picker', label: ['picker.rs', 'LABEL_PREFIX'], route: 'picker' },
   // Its label is built from the file's name; `licence_window.rs` has its own
   // test that the capability covers it.
-  {
-    capability: 'licence',
-    label: null,
-    pages: ['../routes/licence/+page.svelte'],
-  },
+  { capability: 'licence', label: null, route: 'licence' },
 ] as const;
+
+const rootsOf = (route: string) =>
+  [
+    `/src/routes/${route ? `${route}/` : ''}+page.svelte`,
+    `/src/routes/${route ? `${route}/` : ''}+page.ts`,
+    '/src/routes/+layout.ts',
+    '/src/routes/+layout.svelte',
+  ].filter((path) => path in SOURCES);
+
+const problemsOf = (scans: Iterable<FileScan>, kind: Problem['kind']) =>
+  [...scans].flatMap((s) =>
+    s.problems
+      .filter((p) => p.kind === kind)
+      .map((p) => `${p.file}:${p.line}: ${p.message}`),
+  );
 
 /** The Rust file that makes each window, and the route its page is served at
  * (the overlay's is the configuration's own: the root). */
@@ -153,14 +226,6 @@ function handlerLists(): string[][] {
 
 const sorted = (names: Iterable<string>) => [...new Set(names)].sort();
 
-/** The UP-TAKE commands a file names in a string, its comments left out. */
-function commandsNamedIn(source: string, known: Set<string>): string[] {
-  const code = withoutComments(source);
-  return [...code.matchAll(/['"`](\w+)['"`]/g)]
-    .map((m) => m[1])
-    .filter((name) => known.has(name));
-}
-
 /** What a file strips of comments. */
 function withoutComments(source: string): string {
   // Until nothing changes: one pass can join the halves of a new comment.
@@ -174,47 +239,6 @@ function withoutComments(source: string): string {
 
 /** The shell's stylesheet as the browser reads it: its comments left out. */
 const shell = withoutComments(shellCss);
-
-/** The names a file hands to `invoke`, or to the panel's `set` helper that
- * passes them on, as a plain string. A call whose name is a variable is not
- * seen here, and the names that reach it are still found by
- * [`commandsNamedIn`]. */
-function invokedNames(source: string): string[] {
-  return [
-    ...withoutComments(source).matchAll(
-      /(?<![.\w])(?:invoke|set)\s*(?:<[^()]*?>)?\s*\(\s*(['"`])((?:(?!\1).)+?)\1/g,
-    ),
-  ].map((m) => m[2]);
-}
-
-/** Mentions of `invoke` that are not a direct call, an import, a parameter
- * declaration, or (when `handOn`) an argument handed to a helper. */
-function bareMentions(source: string, handOn: boolean): string[] {
-  const code = withoutComments(source)
-    .replace(/import[^;]*;/g, '')
-    .replace(/\binvoke\s*(?:<[^()]*?>)?\s*\(/g, '')
-    .replace(/\binvoke\s*:\s*Invoke\b/g, '');
-  const rest = handOn
-    ? code.replace(/([(,]\s*)invoke(\s*[,)])/g, '$1$2')
-    : code;
-  return [...rest.matchAll(/(?<![.\w$-])invoke\b[^'"`]{0,20}/g)].map(
-    (m) => m[0],
-  );
-}
-
-/** The core permissions a page's own code asks for: events it listens to,
- * its window shown, its title bar dragged. */
-function corePermissionsNeededBy(source: string): string[] {
-  const code = withoutComments(source);
-  const needs: string[] = [];
-  if (/\blisten\s*(?:<[^()]*?>)?\s*\(/.test(code))
-    needs.push('core:event:allow-listen', 'core:event:allow-unlisten');
-  if (/getCurrentWindow\s*\(\s*\)\s*\.show\s*\(/.test(code))
-    needs.push('core:window:allow-show');
-  if (/data-tauri-drag-region/.test(code))
-    needs.push('core:window:allow-start-dragging');
-  return needs;
-}
 
 /** The two commands only a debug build registers (`lib.rs` says why). */
 const DEBUG_ONLY = ['overlay_report_freeze_latency', 'overlay_report_scale'];
@@ -260,10 +284,7 @@ describe('the commands each window may call', () => {
     'serves the page that $0 is granted for, to the window that has it',
     (capability, file, route) => {
       const window = WINDOWS.find((w) => w.capability === capability);
-      const page = route
-        ? `../routes/${route}/+page.svelte`
-        : '../routes/+page.svelte';
-      expect(window?.pages[0]).toBe(page);
+      expect(window?.route).toBe(route);
       if (file) {
         const served = [
           ...withoutComments(rust(`src/${file}`)).matchAll(
@@ -308,11 +329,12 @@ describe('the commands each window may call', () => {
 
   it.each(WINDOWS)(
     'grants $capability exactly the commands its page calls',
-    ({ capability, pages }) => {
-      // From the calls themselves: a name left in a page as data justifies no
-      // grant. The one call that takes its name from a variable is the
-      // panel's helper, whose callers are among the calls found.
-      const called = pages.flatMap((page) => invokedNames(PAGES[page] ?? ''));
+    ({ capability, route }) => {
+      // From the calls in the syntax tree: a name in a comment or a string, or
+      // a name in a file the page does not reach, justifies no grant. The one
+      // call that takes its name from a variable is the panel's `set` helper,
+      // whose callers are among the calls found.
+      const called = commandsOf(reach(rootsOf(route)));
       expect(called.length).toBeGreaterThan(0);
       const granted = permissionsOf(capability).filter((p) => !p.includes(':'));
       expect(sorted(granted)).toEqual(
@@ -322,60 +344,32 @@ describe('the commands each window may call', () => {
   );
 
   it('has every call to invoke name a registered command', () => {
-    const calls = Object.entries(PAGES)
-      .filter(([path]) => !path.includes('.test.'))
-      .flatMap(([path, source]) =>
-        invokedNames(source).map((name) => ({ path, name })),
-      );
+    const calls = [...SCANS.values()].flatMap((s) =>
+      s.commands.map((c) => ({ ...c, path: s.path })),
+    );
     expect(calls.length).toBeGreaterThan(20);
     expect(calls.filter(({ name }) => !known.has(name))).toEqual([]);
   });
 
-  it('leaves no call to invoke whose name is not written out, but one', () => {
-    const unresolved = Object.entries(PAGES)
-      .filter(([path]) => !path.includes('.test.'))
-      .flatMap(([path, source]) =>
-        [
-          ...withoutComments(source).matchAll(
-            /(?<![.\w])invoke\s*(?:<[^()]*?>)?\s*\(\s*([^'"`\s)][^,)]*)/g,
-          ),
-        ].map((m) => `${path}: ${m[1]}`),
-      );
-    expect(unresolved).toEqual(['../routes/panel/+page.svelte: command']);
-  });
-
-  it('sees a misspelt name in a call to invoke', () => {
-    expect(invokedNames("invoke<Facts>('settings_facst')")).toEqual([
-      'settings_facst',
-    ]);
-    expect(invokedNames('await invoke(\n  `panel_view`,\n)')).toEqual([
-      'panel_view',
-    ]);
-    expect(invokedNames("// invoke('settings_read')")).toEqual([]);
-    // Review round 8: space before the bracket is still a call.
-    expect(invokedNames("await invoke ('notice_take')")).toEqual([
-      'notice_take',
-    ]);
-    expect(invokedNames("invoke <Facts> ( 'settings_facts' )")).toEqual([
-      'settings_facts',
-    ]);
-    // The panel's helper, one button of two misspelt.
+  it('reads every file a page reaches, and understands every use of the Tauri interface', () => {
+    // Fail closed: a use of `invoke` that is not a direct call with a literal
+    // name (or one of the two hand-ons in `OPTIONS`), an import from
+    // `@tauri-apps/*` that is not in the table of `page-scan.ts`, a window
+    // handle used any other way than `getCurrentWindow().show()`, an import the
+    // resolver cannot follow, or `window.__TAURI__`: each is listed here with
+    // its file and line.
     expect(
-      invokedNames("set('panel_export', a);\nset('panel_exprot', b)"),
-    ).toEqual(['panel_export', 'panel_exprot']);
-    expect(invokedNames("cache.set('key', 1)")).toEqual([]);
-    // A name with a hyphen is a misspelling to report, not a call to skip.
-    expect(
-      invokedNames("invoke('settings-facts');\ninvoke('settings_facts')"),
-    ).toEqual(['settings-facts', 'settings_facts']);
+      problemsOf(SCANS.values(), 'tauri').concat(
+        problemsOf(SCANS.values(), 'import'),
+      ),
+    ).toEqual([]);
+    for (const w of WINDOWS) expect(reach(rootsOf(w.route)).length).toBeGreaterThan(1);
   });
 
   it.each(WINDOWS)(
     'grants $capability the core permissions its page asks for, and no more',
-    ({ capability, pages }) => {
-      const needed = pages.flatMap((page) =>
-        corePermissionsNeededBy(PAGES[page] ?? ''),
-      );
+    ({ capability, route }) => {
+      const needed = reach(rootsOf(route)).flatMap((s) => [...s.core]);
       const granted = permissionsOf(capability).filter((p) =>
         p.startsWith('core:'),
       );
@@ -383,80 +377,25 @@ describe('the commands each window may call', () => {
     },
   );
 
-  it('uses no part of the window or event interface that it does not know', () => {
-    for (const [path, source] of Object.entries(PAGES)) {
-      if (path.includes('.test.')) continue;
-      const code = withoutComments(source);
-      for (const [, module] of code.matchAll(/from '@tauri-apps\/api\/(\w+)'/g))
-        expect(['core', 'event', 'window'], path).toContain(module);
-      for (const [, method] of code.matchAll(/getCurrentWindow\(\)\.(\w+)\(/g))
-        expect(method, path).toBe('show');
-      // Every use of the window handle is the one the grants know: shown.
-      // (A spaced call, an alias or a stored handle is not read, so it fails.)
-      const unknownUse = code
-        .replace(/import[^;]*@tauri-apps\/api\/window[^;]*;/g, '')
-        .replace(/getCurrentWindow\s*\(\s*\)\s*\.show\s*\(/g, '');
-      expect(unknownUse, path).not.toMatch(/getCurrentWindow/);
-      // And of the event module only `listen`.
-      for (const [, names] of code.matchAll(
-        /import\s*\{([^}]*)\}\s*from\s*'@tauri-apps\/api\/event'/g,
-      ))
-        for (const name of names.split(',').map((n) => n.trim()))
-          expect(
-            ['listen', 'type UnlistenFn', 'UnlistenFn', 'type Event', ''],
-            `${path}: ${name}`,
-          ).toContain(name);
-    }
-  });
-
-  it('lets invoke be called directly, or handed on by the overlay page, and nothing else', () => {
-    // The grants are read from calls written as `invoke(...)`. A page that
-    // keeps `invoke` under another name (`const call = invoke`) would call
-    // commands the comparison never sees, so no bare mention is followed: it
-    // is refused. The one allowed way to hand it on is as an argument in the
-    // overlay page, to helpers in `overlay-state.ts`, whose own parameter is
-    // declared `invoke: Invoke` and whose calls are read like any other.
-    const handOn = '../routes/+page.svelte';
-    for (const [path, source] of Object.entries(PAGES)) {
-      if (path.includes('.test.')) continue;
-      const rest = bareMentions(source, path === handOn);
-      expect(rest, path).toEqual([]);
-    }
-    // The finder itself, on the shapes it must refuse and accept.
-    expect(bareMentions('const call = invoke;', false)).toHaveLength(1);
-    expect(bareMentions('const { invoke: call } = api;', false)).toHaveLength(
-      1,
+  it('finds every file that uses the Tauri interface in a window that reaches it', () => {
+    const reached = new Set(
+      WINDOWS.flatMap((w) => reach(rootsOf(w.route)).map((s) => s.path)),
     );
-    expect(bareMentions('run(invoke, 1);', false)).toHaveLength(1);
-    expect(bareMentions('run(invoke, 1);', true)).toEqual([]);
-    expect(bareMentions('await invoke ("a");', false)).toEqual([]);
-    expect(bareMentions('async function f(invoke: Invoke) {}', false)).toEqual(
-      [],
-    );
-  });
-
-  it('imports invoke by its own name, and from the one module', () => {
-    // The call finder reads `invoke(` as written, so the import must give it
-    // no other name; a file that imports the module any other way fails here
-    // with its path.
-    for (const [path, source] of Object.entries(PAGES)) {
-      if (path.includes('.test.')) continue;
-      const code = withoutComments(source);
-      for (const [line] of code.matchAll(
-        /import[^;]*@tauri-apps\/api\/core[^;]*;/g,
-      ))
-        expect(line, path).toMatch(/^import \{ invoke \} from /);
-      expect(code, path).not.toMatch(/\bcore\.invoke\b|\binvoke\s+as\b/);
-    }
-  });
-
-  it('finds every file that calls a command', () => {
-    const owned = new Set<string>(WINDOWS.flatMap((w) => [...w.pages]));
-    const callers = Object.entries(PAGES)
-      .filter(([path]) => !path.includes('.test.'))
-      .filter(([, source]) => commandsNamedIn(source, known).length > 0)
-      .map(([path]) => path);
-    expect(callers.filter((path) => !owned.has(path))).toEqual([]);
+    const users = [...SCANS.values()]
+      .filter((s) => s.usesTauri)
+      .map((s) => s.path);
+    expect(users.filter((path) => !reached.has(path))).toEqual([]);
+    // And no file calls a command that no window's own `invoke` runs for it.
+    const handed = new Set([...SCANS.values()].flatMap((s) => s.handsOn));
+    expect(
+      [...SCANS.values()]
+        .filter(
+          (s) =>
+            s.commands.length > 0 && !s.importsInvoke && !handed.has(s.path),
+        )
+        .map((s) => s.path),
+    ).toEqual([]);
+    expect(DRAG_PERMISSION).toContain('start-dragging');
   });
 
   it.each(WINDOWS.filter((w) => w.label !== null))(
@@ -637,30 +576,25 @@ describe('the content policy', () => {
   });
 
   it('has the pages load only the kinds of resource the policy allows', () => {
-    for (const [path, source] of Object.entries(PAGES)) {
-      if (path.includes('.test.')) continue;
-      const code = withoutComments(source);
-      // Pictures come from addresses the app makes (pins and stills, by
-      // `captures.rs` and `freeze.rs`) or from a blob the page makes: never
-      // from an address written in a page.
-      for (const tag of code.matchAll(/<img\b[^>]*>/g))
-        expect(tag[0], path).not.toMatch(/\ssrc=["']/);
-      expect(code, path).not.toMatch(/https?:\/\/(?!www\.w3\.org)/);
-      expect(code, path).not.toMatch(/url\(\s*['"]?(?!blob:|#)/);
-    }
-    expect(PAGES['../routes/picker/+page.svelte']).toContain('createObjectURL');
+    // Pictures come from addresses the app makes (pins and stills, by
+    // `captures.rs` and `freeze.rs`) or from a blob the page makes: never from
+    // an address written in a page, a fixed `<img src>`, a `url()` that is not
+    // a blob or a fragment, or a style set from script as an attribute. Read
+    // from the syntax tree, so a comment cannot hide one.
+    expect(problemsOf(SCANS.values(), 'resource')).toEqual([]);
+    expect(SOURCES['/src/routes/picker/+page.svelte']).toContain(
+      'createObjectURL',
+    );
   });
 
   it('meets no inline style, which it would refuse', () => {
     // A style with `{` in it is set by script after the element exists, which
-    // the policy allows. A fixed one is parsed from markup, which it does not.
-    const fixed = /\sstyle=(?:"[^"{]*"|'[^'{]*'|[^\s"'{>][^\s>{]*)/;
+    // the policy allows. A fixed one is parsed from markup, which it does not;
+    // the pages are checked above, from their syntax tree, in every quoting.
     expect(appHtml).not.toMatch(/\sstyle=/);
     // And the file the rules above live in is the one the shell loads.
     expect(appHtml).toMatch(
       /<link\s[^>]*rel="stylesheet"[^>]*href="%sveltekit\.assets%\/shell\.css"/,
     );
-    for (const [path, source] of Object.entries(PAGES))
-      if (path.endsWith('.svelte')) expect(source, path).not.toMatch(fixed);
   });
 });
