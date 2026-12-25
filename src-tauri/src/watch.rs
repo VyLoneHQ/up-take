@@ -24,7 +24,8 @@
 //!   `1.61`), which is the region's greyscale picture at a quarter of its
 //!   size: about 130,000 values for an area the size of a 1080p monitor. The
 //!   detector keeps up to two such readings, the last still one and the last
-//!   one. **An area that looks for a snapshot** keeps that snapshot, a
+//!   one. **An area that looks for a snapshot** keeps that snapshot at full
+//!   detail, every pixel's brightness and colour (roadmap `1.77`), with a
 //!   picture of the same size with each square's average colour, and
 //!   between two searches the last reading it searched with its brightness
 //!   and colour at every pixel, in memory only (`uptake_core::watch`'s
