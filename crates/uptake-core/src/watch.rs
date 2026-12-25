@@ -671,8 +671,8 @@ impl Fingerprint {
     ///
     /// A reading with its pixels and a reference taken from pixels are
     /// compared at full detail (roadmap `1.77`; `detail`'s module docs say
-    /// how, and `snapshot_search_cost` what it costs: some 120 to 305 ms a
-    /// repeat search for a full-HD area). Otherwise, as before `1.77`, cell by cell:
+    /// how, and `snapshot_search_cost` what it costs: some 10 to 15 ms for
+    /// a full-HD area, up to some 0.45 s on a page of look-alikes). Otherwise, as before `1.77`, cell by cell:
     /// the share of the reference's cells whose brightness is within
     /// [`CELL_DELTA`] of the reading's must reach `needed_permille`, cells
     /// unknown in the reading are left out of the share, as in
@@ -9889,19 +9889,16 @@ mod snapshot_target {
     /// 1. **Cost per run:** 0.52 s for the whole test in release, the slowest
     ///    search 142 ms (a busy half-HD snapshot nowhere in a full-HD area),
     ///    the others 133 ms, 81 ms and 32 ms. The same test took 27 s in
-    ///    debug, the slowest search 10 s. **Since `1.77` (2026-12-17) the
-    ///    search is at full detail and in colour** ([`detail`]): measured on
-    ///    MAIN, each search 160 to 341 ms the first time (the snapshot's own
-    ///    transforms are made then) and 120 to 305 ms again. With *Ignore
-    ///    the background* on (2026-12-23, every search run until it
-    ///    answers), 250 to 316 ms the first time and 175 to 240 ms again;
-    ///    one go that stops at its cap, on a fine pattern all over the area,
-    ///    428 ms. While such a screen also changes, a reading costs two such
-    ///    goes. About the same for every snapshot size otherwise, since the
-    ///    cost follows the area's; the test 4.8 s in all. The old search at full detail would
-    ///    have taken 2.2 s.
+    ///    debug, the slowest search 10 s. **Since `1.77` the search
+    ///    is at full detail and in colour** ([`detail`]). Measured on MAIN,
+    ///    2026-12-25, other builds running: 10 to 15 ms on ordinary pages,
+    ///    40 to 100 ms on a page all of the mark's colour, 225 ms for a
+    ///    large flat mark found far from where it was taken with *Ignore the
+    ///    background* off, 330 to 430 ms for one go that stops at its cap.
+    ///    Until that day every search ranked all positions through the
+    ///    Fourier transform first: 120 to 340 ms.
     /// 2. **What the limit rests on:** 1 s a search is over twice the
-    ///    slowest measured (428 ms), room for a slower CI runner and no more,
+    ///    slowest measured (430 ms), room for a slower CI runner and no more,
     ///    so a search that got several times slower fails here.
     /// 3. **Total:** CI's release job on every push to a pull request, about
     ///    ten pushes a pull request, and one run in the merge queue and one on
