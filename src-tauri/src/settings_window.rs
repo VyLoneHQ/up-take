@@ -666,17 +666,27 @@ mod tests {
     /// from inside the store step, on the production lock itself.
     #[test]
     fn a_write_holds_the_lock_from_the_check_to_the_store() {
-        let held = std::cell::Cell::new(false);
+        // Both steps, the read of the settings the check compares with and the
+        // store, are seen from inside, on the production lock itself.
+        let held_at_read = std::cell::Cell::new(false);
+        let held_at_store = std::cell::Cell::new(false);
         let done = check_and_store(
             &saving_to(None),
-            || saving_to(None),
+            || {
+                held_at_read.set(super::WRITING.try_lock().is_err());
+                saving_to(None)
+            },
             |_| {
-                held.set(super::WRITING.try_lock().is_err());
+                held_at_store.set(super::WRITING.try_lock().is_err());
                 Ok(())
             },
         );
         assert!(done.is_ok());
-        assert!(held.get(), "the store ran without the lock");
+        assert!(
+            held_at_read.get(),
+            "the settings were read without the lock"
+        );
+        assert!(held_at_store.get(), "the store ran without the lock");
     }
 
     /// The log gets a fixed line for a refusal, not the folder text.
