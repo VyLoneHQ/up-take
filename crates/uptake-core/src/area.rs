@@ -1639,7 +1639,7 @@ impl AreaStore {
     #[must_use]
     pub fn hover_test(&self, point: Point, monitors: &[Rect]) -> Option<&Area> {
         self.iter_in_sight().find(|area| {
-            area.bounds.contains(point)
+            interaction::reach(area.bounds).contains(point)
                 || interaction::close_control(area.bounds, monitors).contains(point)
         })
     }
@@ -3215,18 +3215,15 @@ mod tests {
     }
 
     #[test]
-    fn a_small_pass_through_area_offers_close_bar_and_four_outside_handles() {
-        // ⚠️ **This test asserted the OPPOSITE until task 1.17(b2)**, under the
-        // name `a_small_pass_through_area_offers_its_close_control_and_nothing_else`,
-        // and its own comment named this change as what would overturn it:
-        // *"that is the gap task 1.17(b2)'s outside handles close, recorded here
-        // so shrinking it is a deliberate change."* This is that change, so the
-        // assertion is inverted deliberately rather than relaxed to fit.
+    fn a_small_pass_through_area_offers_close_bar_and_a_straddling_border() {
+        // ⚠️ **Inverted twice.** Until task 1.17(b2) a small area offered its
+        // close control and nothing else; 1.17(b2) gave it four outside handles
+        // on its edge midpoints (ADR-0028 D4). ADR-0056 (roadmap 1.79, the
+        // founder's decision of 2026-12-16) replaced the handles with a resize
+        // band straddling the border, 4 px out and 4 px in, as on a window.
         //
-        // Below `CHROME_INSIDE_SPAN` an area still has no resize band *inside*
-        // it. It now has four handles outside it (ADR-0028 D4) and a grab bar
-        // beyond them (D1), so a small Filter area resizes and MOVES in Living
-        // where before it could only be dismissed.
+        // So a small Filter area still resizes and MOVES in Living, now from
+        // its border and its grab bar (D1).
         let mut store = AreaStore::new();
         let small = rect(0, 0, 20, 20);
         store.create(AreaType::Filter, small).unwrap();
@@ -3235,30 +3232,52 @@ mod tests {
         assert_eq!(
             regions.len(),
             6,
-            "close control, grab bar, four outside handles: {regions:?}"
+            "close control, grab bar, four border bands: {regions:?}"
         );
         assert!(regions.contains(&interaction::close_control(small, &screens())));
         assert_eq!(
             interaction::grab_bar(small, &screens()),
-            Some(Rect::new(0, -36, 20, 18)),
-            "the bar clears the north handle rather than overlapping it"
+            Some(Rect::new(0, -22, 20, 18)),
+            "the bar clears the band's outside half rather than overlapping it"
         );
         assert!(
             store.hit_test(Point::new(10, 10), &screens()).is_none(),
-            "its interior is still body, so it still passes through"
+            "its middle is still body, so it still passes through"
         );
-        // The two gestures the row exists to add, asserted as gestures rather
-        // than as rectangles.
+        assert!(
+            store.hit_test(Point::new(1, 10), &screens()).is_some(),
+            "its border is chrome, so it takes the press"
+        );
         assert_eq!(
-            interaction::handle_at(small, Point::new(10, -30), &screens()),
+            interaction::handle_at(small, Point::new(10, -15), &screens()),
             Some(interaction::Handle::Bar),
             "a press on the bar moves it"
         );
+        for x in [-4, -1, 0, 3] {
+            assert_eq!(
+                interaction::handle_at(small, Point::new(x, 10), &screens()),
+                Some(interaction::Handle::Resize(interaction::Resize::West)),
+                "a press on either side of the west border resizes it ({x})"
+            );
+        }
         assert_eq!(
             interaction::handle_at(small, Point::new(-10, 10), &screens()),
-            Some(interaction::Handle::Resize(interaction::Resize::West)),
-            "a press on the west handle resizes it"
+            None,
+            "where the old west handle was, nothing is any more"
         );
+    }
+
+    #[test]
+    fn a_small_area_is_hovered_on_the_outside_half_of_its_border() {
+        // ADR-0056: the pointer on the 4 px outside a small area's border is
+        // on its resize band, so the area counts as hovered there and its
+        // chrome shows, rather than vanishing as the pointer reaches the edge.
+        let mut store = AreaStore::new();
+        let small = rect(0, 0, 20, 20);
+        store.create(AreaType::Filter, small).unwrap();
+        assert!(store.hover_test(Point::new(-4, 10), &screens()).is_some());
+        assert!(store.hover_test(Point::new(23, 10), &screens()).is_some());
+        assert!(store.hover_test(Point::new(-5, 10), &screens()).is_none());
     }
 
     #[test]

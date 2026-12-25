@@ -29,7 +29,6 @@ export const COVERS: readonly string[] = [
   'area',
   'close',
   'grab-bar',
-  'outside-handle',
   'layer-badge',
   'sticky-badge',
   'held-badge',
