@@ -147,6 +147,9 @@ pub fn kind_of(area: u64, moment: &str) -> String {
     format!("{area}:{moment}")
 }
 
+/// The moment of the card that says a new snapshot was taken.
+pub const SNAPSHOT_TAKEN_MOMENT: &str = "snapshot-taken";
+
 /// How much wider (and larger) a card is than the normal one, for a size in
 /// percent: kept inside the slider's range, so a stale or hostile value from a
 /// page cannot make a window of no width or of the whole desktop.
@@ -415,9 +418,12 @@ pub fn show(app: &AppHandle, raised: Raised) {
 /// was still waiting, which no page had drawn.
 fn withdraw_from(queue: &mut Vec<NoticePayload>, area: u64, on_page: bool) -> bool {
     let kinds = kind_of(area, "");
+    // The confirmation of a new snapshot spent no burst's card (review of
+    // `#224`, round 16), so it is not one that was taken back.
+    let confirmation = kind_of(area, SNAPSHOT_TAKEN_MOMENT);
     let waiting = queue
         .iter()
-        .any(|card| !card.withdraws && card.kind.starts_with(&kinds));
+        .any(|card| !card.withdraws && card.kind.starts_with(&kinds) && card.kind != confirmation);
     queue.retain(|card| !card.kind.starts_with(&kinds));
     if on_page {
         queue.push(NoticePayload {
@@ -1059,6 +1065,14 @@ mod tests {
         // None waiting: only the word to the page, which drew what it showed
         // and so has had its card seen.
         assert!(!super::withdraw_from(&mut queue, 7, true));
+        // A card that only says a snapshot was taken is not one an event spent
+        // the burst's card on.
+        let mut confirmation = sample_raised(Rect::new(0, 0, 1, 1));
+        confirmation.area = 9;
+        confirmation.moment = super::SNAPSHOT_TAKEN_MOMENT.to_string();
+        let mut lone = vec![payload_of(confirmation)];
+        assert!(!super::withdraw_from(&mut lone, 9, false));
+        assert!(lone.is_empty());
         // The word for the page is queued already: it is no card that waited.
         assert!(!super::withdraw_from(&mut queue, 7, true));
         assert_eq!(

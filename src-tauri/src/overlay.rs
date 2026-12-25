@@ -3685,10 +3685,18 @@ mod tests {
         assert!(body.contains("change_tuning("));
         assert!(body.contains("crate::notice::withdraw(app, area)"));
         assert!(body.contains("crate::watch::note_cards_withdrawn(id)"));
+        // The note sits inside the condition: the condition exists, and the
+        // note comes after it, before the closure's end.
+        let condition = body
+            .find("if crate::notice::withdraw(app, area) {")
+            .unwrap_or_else(|| panic!("the refund is conditional"));
+        let note = body
+            .find("crate::watch::note_cards_withdrawn(id)")
+            .unwrap_or_else(|| panic!("the watcher is told"));
+        assert!(condition < note, "noted only when a card was waiting");
         assert!(
-            body.find("crate::watch::note_cards_withdrawn(id)")
-                > body.find("if crate::notice::withdraw(app, area)"),
-            "noted only when a card was waiting"
+            body[condition..note].matches('}').count() == 0,
+            "the note is inside the condition"
         );
     }
 

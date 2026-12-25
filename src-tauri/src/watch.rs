@@ -1745,7 +1745,13 @@ fn snapshot_taken(app: &AppHandle, id: AreaId, bounds: Rect) {
             let event = text(Text::NoticeSnapshotTaken).into();
             crate::notice::show(
                 app,
-                raised(id, bounds, name, "snapshot-taken".into(), event),
+                raised(
+                    id,
+                    bounds,
+                    name,
+                    crate::notice::SNAPSHOT_TAKEN_MOMENT.into(),
+                    event,
+                ),
             );
         },
     );
