@@ -49,8 +49,24 @@ test('the red is not the blue', () => {
 // legend in Help shows those colours, so it does not follow either.
 test('no area and no legend swatch follows the setting', () => {
   expect(overlay.match(/\.recording\b/g)).toEqual(['.recording']);
-  for (const rule of settings.matchAll(/\.swatch[^{]*\{[^}]*\}/g))
-    expect(rule[0]).not.toContain('var(--accent');
+  const swatches = [...settings.matchAll(/\.swatch[^{]*\{[^}]*\}/g)].map(
+    (rule) => rule[0],
+  );
+  // The five tones exist and keep their own colours, which no variable moves
+  // (review of `#229`, round 2: with no rule found the loop below passed).
+  const tones = [
+    ['accent', 'rgba(120, 180, 255, 0.9)'],
+    ['filter', 'rgba(255, 186, 110, 0.85)'],
+    ['upscale', 'rgba(160, 210, 255, 0.55)'],
+    ['text', 'rgba(243, 201, 105, 0.75)'],
+    ['watch', 'rgba(120, 225, 170, 0.85)'],
+  ];
+  for (const [tone, colour] of tones) {
+    const rule = swatches.find((text) => text.includes(`data-tone='${tone}'`));
+    expect(rule, tone).toContain(`background: ${colour};`);
+  }
+  for (const rule of swatches) expect(rule).not.toContain('var(--accent');
+  expect(settings).not.toMatch(/\.recording\s+\.swatch/);
 });
 
 test('the settings window writes its blue once', () => {
