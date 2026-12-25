@@ -1,7 +1,7 @@
 <script lang="ts">
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { onMount } from 'svelte';
+import { onMount, tick } from 'svelte';
 import { createSaveQueue } from '#lib/save-queue';
 import {
   coarseValue,
@@ -28,6 +28,11 @@ let pane = $state<PaneId>('general');
 let problem = $state('');
 let tourArmed = $state(false);
 let wasReset = $state(false);
+// Reset was pressed and waits for its second press: one press must never
+// undo every setting (the founder, 2026-12-25).
+let resetAsks = $state(false);
+let resetButton = $state<HTMLButtonElement | null>(null);
+let cancelButton = $state<HTMLButtonElement | null>(null);
 // The licence files a development build does not have (I-443), and the ones
 // whose licence window could not be opened: each button says which in words. Not `problem`, which
 // is rendered as a settings save that failed, and opening a file saves nothing
@@ -192,9 +197,24 @@ async function openSaveFolder() {
  * that was never shipped.
  */
 async function resetDefaults() {
+  resetAsks = false;
   const defaults = await invoke<Settings>('settings_defaults');
   commit(defaults);
   wasReset = true;
+}
+
+/** Asks before resetting. The keyboard goes to Cancel, so a second Enter by
+ * reflex changes nothing. */
+async function askReset() {
+  resetAsks = true;
+  await tick();
+  cancelButton?.focus();
+}
+
+async function cancelReset() {
+  resetAsks = false;
+  await tick();
+  resetButton?.focus();
 }
 
 onMount(() => {
@@ -251,6 +271,7 @@ onMount(() => {
           aria-current={each.id === pane ? 'page' : undefined}
           onclick={() => {
             pane = each.id;
+            resetAsks = false;
           }}>{each.name}</button
         >
       {/each}
@@ -404,12 +425,24 @@ onMount(() => {
                           ? text(language, 'settings.licence.failed')
                           : row.label}</button
                     >
+                  {:else if row.shape === 'action' && resetAsks}
+                    <button type="button" class="quiet" onclick={resetDefaults}
+                      >{text(language, 'settings.reset.confirm')}</button
+                    >
+                    <button
+                      type="button"
+                      class="quiet"
+                      bind:this={cancelButton}
+                      onclick={cancelReset}
+                      >{text(language, 'settings.reset.cancel')}</button
+                    >
                   {:else if row.shape === 'action'}
                     <button
                       type="button"
                       class="quiet"
+                      bind:this={resetButton}
                       disabled={wasReset}
-                      onclick={resetDefaults}
+                      onclick={askReset}
                       >{wasReset
                         ? text(language, 'settings.reset.done')
                         : row.label}</button
@@ -648,6 +681,7 @@ onMount(() => {
 
 .control {
   display: flex;
+  gap: 8px;
   align-items: center;
   flex: none;
 }

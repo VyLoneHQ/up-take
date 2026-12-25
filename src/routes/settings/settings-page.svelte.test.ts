@@ -36,6 +36,7 @@ vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({ show: () => Promise.resolve() }),
 }));
 
+const { invoke } = await import('@tauri-apps/api/core');
 const Page = (await import('./+page.svelte')).default;
 
 const FACTS = {
@@ -97,4 +98,52 @@ test('the window follows the switch at once', async () => {
   labelled()?.click();
   await tick();
   expect(window.classList.contains('recording')).toBe(false);
+});
+
+// The founder, 2026-12-25: Reset asks first.
+test('reset changes nothing until it is confirmed', async () => {
+  vi.mocked(invoke).mockClear();
+  const defaults = { language: 'en', show_in_screen_recordings: false };
+  replies.set('settings_defaults', defaults);
+  const { container } = await open(true);
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) {
+      await Promise.resolve();
+      await tick();
+    }
+  };
+  const button = (label: string) =>
+    [...container.querySelectorAll<HTMLElement>('button')].find(
+      (each) => each.textContent?.trim() === label,
+    );
+  const press = async (label: string) => {
+    const found = button(label);
+    if (!found) throw new Error(`no button "${label}"`);
+    found.click();
+    await settle();
+  };
+  const sent = (command: string) =>
+    vi.mocked(invoke).mock.calls.filter(([name]) => name === command);
+
+  await press('Help');
+  await press('Reset');
+  // Asked, with the keyboard on Cancel, and nothing read or written yet.
+  expect(button('Reset everything')).toBeDefined();
+  expect(document.activeElement).toBe(button('Cancel'));
+  await press('Cancel');
+  expect(button('Reset everything')).toBeUndefined();
+  expect(document.activeElement).toBe(button('Reset'));
+  // Leaving the pane takes the question back too.
+  await press('Reset');
+  await press('General');
+  await press('Help');
+  expect(button('Reset everything')).toBeUndefined();
+  expect(sent('settings_defaults')).toHaveLength(0);
+  expect(sent('settings_write')).toHaveLength(0);
+
+  await press('Reset');
+  await press('Reset everything');
+  await vi.waitFor(() => expect(sent('settings_write')).toHaveLength(1));
+  expect(sent('settings_write')[0]?.[1]).toEqual({ settings: defaults });
+  expect(button('Done. Everything is back to the defaults.')).toBeDefined();
 });

@@ -1245,6 +1245,16 @@
       "de": "Zurücksetzen",
       "de_from": "0ac8a560"
     },
+    "settings.reset.confirm": {
+      "en": "Reset everything",
+      "de": "Alles zurücksetzen",
+      "de_from": "d0d2f7b1"
+    },
+    "settings.reset.cancel": {
+      "en": "Cancel",
+      "de": "Abbrechen",
+      "de_from": "35afca3b"
+    },
     "settings.reset.done": {
       "en": "Done. Everything is back to the defaults.",
       "de": "Erledigt. Alles steht wieder auf den Standardwerten.",
