@@ -439,7 +439,7 @@ onMount(() => {
       {#if view.watch === 'fills'}
         <div class="field">
           <span class="label">{text(language, 'panel.watch.direction')}</span>
-          <div class="choice" role="radiogroup">
+          <div class="choice row" role="radiogroup">
             {#each DIRECTIONS as direction}
               <button
                 type="button"
