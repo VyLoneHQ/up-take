@@ -21,23 +21,60 @@ import {
  * a button that does nothing, and a picture missing from the policy is an area
  * that stays blank. A grant too many shows nowhere at all.
  *
+ * # How it reads the pages (PRD-0002)
+ *
+ * With a parser, not with text patterns: the TypeScript compiler reads `.ts`
+ * and `.js` files and the script and every template expression of a `.svelte`
+ * file, and Svelte's own parser reads the markup (`page-scan.ts`; its own
+ * drills are in `page-scan.test.ts`). A comment is not a node and a string is
+ * only a string, so neither counts as a call. Each window's files are found by
+ * following the imports from its route, whatever the folder or extension.
+ * The test fails, naming the file and line, on anything it cannot account for:
+ * a use of `invoke` that is not a direct call with a plain string (but for the
+ * two hand-ons written in `OPTIONS`), an import from `@tauri-apps/*` that is
+ * not in the table in `page-scan.ts`, `window.__TAURI__`, or an import the
+ * resolver cannot follow.
+ *
+ * # What it cannot see
+ *
+ * - Code built at run time: `eval`, `new Function`, a script written into the
+ *   page, a command name put together from pieces (that one is refused, but
+ *   only where it is written as a call to `invoke`).
+ * - Any package other than `svelte`, `$app` and `@sveltejs/kit` that a page
+ *   imports and that itself reaches the Tauri interface: bare imports other than
+ *   those are refused, but what is inside the three is not read.
+ * - A drag region added by a spread (`{...props}`) or by script other than the
+ *   attribute and the string `data-tauri-drag-region`.
+ * - A command only a Rust file sends a window (events a page emits are refused
+ *   in pages; the Rust side is not read here).
+ * - Whether the windows really work: no window is started. That is checked by
+ *   hand before a release.
+ *
+ * Tauri itself refuses a call a window has not been granted, so a miss here is
+ * a broken feature, not an open door. The test keeps the grants exact so that a
+ * button never silently does nothing and no window keeps a grant it does not
+ * use.
+ *
  * # Workflow check
  *
- * 1. Cost of one run: about 1.0 s (median 0.99 s of five warm runs of this
- *    file alone, 0.93 to 1.22 s), almost all of it loading the sources it reads.
- *    No money, none of anyone's time.
+ * 1. Cost of one run: about 4 s of wall time (median 4.1 s of five warm runs of
+ *    this file alone, 2.9 to 4.4 s), almost all of it loading the sources and
+ *    the two parsers. The checks themselves take 25 ms. No money, none of
+ *    anyone's time.
  * 2. Whether it can finish: it reads files and compares lists, with no
- *    process, network or window, so it ends in about a second.
- * 3. The total: about 1 s a run. The web job runs on pushes to main, on each
+ *    process, network or window, so it ends in a few seconds.
+ * 3. The total: about 4 s a run. The web job runs on pushes to main, on each
  *    push to a pull request, in the merge queue and by hand (`ci.yml`); say 300
- *    runs a month, so 300 s, about 5 minutes of runner time a month.
+ *    runs a month, so 1200 s, about 20 minutes of runner time a month.
  * 4. Nothing done twice: it is part of the web job's one `vitest run`, not a
  *    second run. No automated test starts the packaged app's windows: that is
  *    checked by hand before a release, and says nothing about whether grants
  *    match pages. The web job's `vitest run` is the only automated run of this
  *    check.
- * 5. Cheapest version: this one, a test in the run that already exists. A
- *    script outside vitest would be a second step to start for the same files.
+ * 5. Cheapest version: this one, a test in the run that already exists, with
+ *    the two parsers the project already has. Text patterns were cheaper and
+ *    three review rounds each found a shape that fooled them. A script outside
+ *    vitest would be a second step to start for the same files.
  * 6. It stops when it fails, and runs once per web job, no retry.
  */
 const read = <T>(files: Record<string, unknown>) => files as Record<string, T>;
@@ -93,11 +130,7 @@ const norm = (key: string) =>
 const SOURCES: Sources = Object.fromEntries(
   Object.entries(
     import.meta.glob(
-      [
-        '../**/*.{svelte,ts,js}',
-        '!../**/*.test.*',
-        '!../**/page-scan.ts',
-      ],
+      ['../**/*.{svelte,ts,js}', '!../**/*.test.*', '!../**/page-scan.ts'],
       { eager: true, query: '?raw', import: 'default' },
     ),
   ).map(([key, source]) => [norm(key), source as string]),
@@ -170,8 +203,16 @@ const WINDOWS = [
     route: 'settings',
   },
   { capability: 'panel', label: ['panel.rs', 'LABEL'], route: 'panel' },
-  { capability: 'notice', label: ['notice.rs', 'LABEL_PREFIX'], route: 'notice' },
-  { capability: 'picker', label: ['picker.rs', 'LABEL_PREFIX'], route: 'picker' },
+  {
+    capability: 'notice',
+    label: ['notice.rs', 'LABEL_PREFIX'],
+    route: 'notice',
+  },
+  {
+    capability: 'picker',
+    label: ['picker.rs', 'LABEL_PREFIX'],
+    route: 'picker',
+  },
   // Its label is built from the file's name; `licence_window.rs` has its own
   // test that the capability covers it.
   { capability: 'licence', label: null, route: 'licence' },
@@ -363,7 +404,8 @@ describe('the commands each window may call', () => {
         problemsOf(SCANS.values(), 'import'),
       ),
     ).toEqual([]);
-    for (const w of WINDOWS) expect(reach(rootsOf(w.route)).length).toBeGreaterThan(1);
+    for (const w of WINDOWS)
+      expect(reach(rootsOf(w.route)).length).toBeGreaterThan(1);
   });
 
   it.each(WINDOWS)(

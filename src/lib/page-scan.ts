@@ -19,14 +19,14 @@ import { parse } from 'svelte/compiler';
 import ts from 'typescript';
 
 /** A thing the scan could not account for, with where it is. */
-export interface Problem {
+export type Problem = {
   file: string;
   line: number;
   kind: 'tauri' | 'resource' | 'import';
   message: string;
-}
+};
 
-export interface FileScan {
+export type FileScan = {
   path: string;
   commands: { name: string; line: number }[];
   core: Set<string>;
@@ -39,7 +39,7 @@ export interface FileScan {
   /** True when the file touches `@tauri-apps`, `invoke` or the like at all. */
   usesTauri: boolean;
   problems: Problem[];
-}
+};
 
 /** The files read, keyed by path (`/src/routes/+page.svelte`). */
 export type Sources = Record<string, string>;
@@ -73,7 +73,7 @@ export const LISTEN_PERMISSIONS = [
 export const SHOW_PERMISSION = 'core:window:allow-show';
 export const DRAG_PERMISSION = 'core:window:allow-start-dragging';
 
-export interface ScanOptions {
+export type ScanOptions = {
   /** Turn an import specifier written in `from` into a path in `Sources`. */
   resolve: (from: string, specifier: string) => string | null;
   /** Files that may hand `invoke` on, as an argument, to a function imported
@@ -82,7 +82,7 @@ export interface ScanOptions {
   /** Files that call `invoke(<parameter>)` inside one helper, whose own calls
    * with a literal first argument are the commands. */
   dynamic: Record<string, { helper: string; param: string }>;
-}
+};
 
 const LOCAL = /^(\.{1,2}\/|#lib\/|\$lib\/)/;
 const BARE_OK = /^(svelte|svelte\/.+|\$app\/.+|@sveltejs\/kit)$/;
@@ -102,11 +102,7 @@ function literalText(node: ts.Node | undefined): string | null {
 }
 
 /** What the resource policy refuses in text a page ships. */
-function resourceProblems(
-  text: string,
-  file: string,
-  line: number,
-): Problem[] {
+function resourceProblems(text: string, file: string, line: number): Problem[] {
   const found: Problem[] = [];
   const add = (message: string) =>
     found.push({ file, line, kind: 'resource', message });
@@ -198,10 +194,22 @@ function scanTree(
         if (!typeOnly) {
           if (!clause) tauriModule(spec, node, 'a bare import');
           else if (clause.name) tauriModule(spec, node, 'a default import');
-          else if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings))
+          else if (
+            clause.namedBindings &&
+            ts.isNamespaceImport(clause.namedBindings)
+          )
             tauriModule(spec, node, 'a namespace import');
-          else if (clause.namedBindings && ts.isNamedImports(clause.namedBindings))
-            namedImports(spec, node, clause.namedBindings.elements, false, false);
+          else if (
+            clause.namedBindings &&
+            ts.isNamedImports(clause.namedBindings)
+          )
+            namedImports(
+              spec,
+              node,
+              clause.namedBindings.elements,
+              false,
+              false,
+            );
         }
       } else {
         const named =
@@ -219,7 +227,8 @@ function scanTree(
         if (!erased && handOnFiles.length > 0 && named && LOCAL.test(spec)) {
           const target = options.resolve(path, spec);
           if (target && handOnFiles.includes(target))
-            for (const e of named) if (!e.isTypeOnly) fromHandOn.set(e.name.text, target);
+            for (const e of named)
+              if (!e.isTypeOnly) fromHandOn.set(e.name.text, target);
         }
       }
     } else if (ts.isExportDeclaration(node) && node.moduleSpecifier) {
@@ -257,7 +266,11 @@ function scanTree(
     }
     if (ts.isParameter(parent) && parent.name === id) {
       const type = parent.type;
-      if (type && ts.isTypeReferenceNode(type) && type.typeName.getText(sf) === 'Invoke')
+      if (
+        type &&
+        ts.isTypeReferenceNode(type) &&
+        type.typeName.getText(sf) === 'Invoke'
+      )
         return;
       tauriProblem(id, "a parameter named invoke must be typed 'Invoke'");
       return;
@@ -276,7 +289,10 @@ function scanTree(
         out.handsOn.push(fromHandOn.get(callee.text) as string);
         return;
       }
-      tauriProblem(id, 'invoke is handed on to a function the test does not know');
+      tauriProblem(
+        id,
+        'invoke is handed on to a function the test does not know',
+      );
       return;
     }
     tauriProblem(
@@ -319,7 +335,10 @@ function scanTree(
       out.core.add(SHOW_PERMISSION);
       return;
     }
-    tauriProblem(id, 'getCurrentWindow is used other than as getCurrentWindow().show()');
+    tauriProblem(
+      id,
+      'getCurrentWindow is used other than as getCurrentWindow().show()',
+    );
   };
 
   const visit = (node: ts.Node): void => {
@@ -329,25 +348,49 @@ function scanTree(
       if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
         const spec = literalText(node.arguments[0]);
         if (spec === null)
-          problem(node, 'import', 'a dynamic import whose module is not a plain string');
-        else if (spec.startsWith('@tauri-apps/')) tauriModule(spec, node, 'a dynamic import');
+          problem(
+            node,
+            'import',
+            'a dynamic import whose module is not a plain string',
+          );
+        else if (spec.startsWith('@tauri-apps/'))
+          tauriModule(spec, node, 'a dynamic import');
         else followable(spec, node, false);
-      } else if (ts.isIdentifier(node.expression) && node.expression.text === 'require')
+      } else if (
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === 'require'
+      )
         problem(node, 'import', 'require() cannot be followed');
       const callee = node.expression;
-      const method = ts.isPropertyAccessExpression(callee) ? callee.name.text : '';
+      const method = ts.isPropertyAccessExpression(callee)
+        ? callee.name.text
+        : '';
       if (/^setAttribute(NS)?$/.test(method)) {
         const nameArg = node.arguments[method === 'setAttribute' ? 0 : 1];
         const name = literalText(nameArg);
         if (name === null || /^style$/i.test(name))
-          problem(node, 'resource', 'setAttribute may set a style the policy refuses');
+          problem(
+            node,
+            'resource',
+            'setAttribute may set a style the policy refuses',
+          );
       }
-      if (method === 'createElement' && /^style$/i.test(literalText(node.arguments[0]) ?? ''))
+      if (
+        method === 'createElement' &&
+        /^style$/i.test(literalText(node.arguments[0]) ?? '')
+      )
         problem(node, 'resource', 'a <style> element made by script');
-      if (dynamic && ts.isIdentifier(callee) && callee.text === dynamic.helper) {
+      if (
+        dynamic &&
+        ts.isIdentifier(callee) &&
+        callee.text === dynamic.helper
+      ) {
         const name = literalText(node.arguments[0]);
         if (name === null)
-          tauriProblem(node, `${dynamic.helper} is called with a command name that is not a plain string`);
+          tauriProblem(
+            node,
+            `${dynamic.helper} is called with a command name that is not a plain string`,
+          );
         else out.commands.push({ name, line: lineOf(sf, node) });
       }
     }
@@ -355,7 +398,11 @@ function scanTree(
       const arg = node.argument;
       const spec = ts.isLiteralTypeNode(arg) ? literalText(arg.literal) : null;
       if (spec === null)
-        problem(node, 'import', 'an import type whose module is not a plain string');
+        problem(
+          node,
+          'import',
+          'an import type whose module is not a plain string',
+        );
       else if (!spec.startsWith('@tauri-apps/')) followable(spec, node, false);
     }
 
@@ -364,7 +411,8 @@ function scanTree(
       out.problems.push(...resourceProblems(text, path, lineOf(sf, node)));
       if (text.includes('__TAURI'))
         tauriProblem(node, 'a string naming the window.__TAURI__ interface');
-      if (text.includes('data-tauri-drag-region')) out.core.add(DRAG_PERMISSION);
+      if (text.includes('data-tauri-drag-region'))
+        out.core.add(DRAG_PERMISSION);
     }
     if (ts.isIdentifier(node)) {
       const parent = node.parent;
@@ -376,9 +424,23 @@ function scanTree(
       if (node.text === 'invoke') {
         if (ts.isPropertyAccessExpression(parent) && parent.name === node)
           tauriProblem(node, 'a member named invoke (another way to reach it)');
-        else if (ts.isBindingElement(parent) || ts.isVariableDeclaration(parent) || ts.isFunctionDeclaration(parent) || ts.isShorthandPropertyAssignment(parent) || ts.isPropertyAssignment(parent) || ts.isExportSpecifier(parent))
-          tauriProblem(node, 'invoke is rebound, stored or passed in an object');
-        else if (!ts.isPropertySignature(parent) && !ts.isTypeReferenceNode(parent)) classifyInvoke(node);
+        else if (
+          ts.isBindingElement(parent) ||
+          ts.isVariableDeclaration(parent) ||
+          ts.isFunctionDeclaration(parent) ||
+          ts.isShorthandPropertyAssignment(parent) ||
+          ts.isPropertyAssignment(parent) ||
+          ts.isExportSpecifier(parent)
+        )
+          tauriProblem(
+            node,
+            'invoke is rebound, stored or passed in an object',
+          );
+        else if (
+          !ts.isPropertySignature(parent) &&
+          !ts.isTypeReferenceNode(parent)
+        )
+          classifyInvoke(node);
         out.usesTauri = true;
       } else if (node.text === 'Invoke') {
         const p = parent;
@@ -390,7 +452,10 @@ function scanTree(
             ts.isParameter(p.parent) &&
             p.parent.name.getText(sf) === 'invoke');
         if (!okType)
-          tauriProblem(node, "the type 'Invoke' used other than on a parameter named invoke");
+          tauriProblem(
+            node,
+            "the type 'Invoke' used other than on a parameter named invoke",
+          );
       } else if (!isMemberName && bound.has(node.text)) {
         classifyBound(node, bound.get(node.text) as Member['kind']);
       }
@@ -429,7 +494,13 @@ function dedupe<T>(items: T[], key: (t: T) => string): T[] {
 }
 
 function tsFile(name: string, text: string): ts.SourceFile {
-  return ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  return ts.createSourceFile(
+    name,
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
 }
 
 /** Syntax errors in a `.ts` or `.js` file, as problems. */
@@ -441,9 +512,10 @@ function syntaxProblems(path: string, text: string): Problem[] {
   });
   return (result.diagnostics ?? []).map((d) => ({
     file: path,
-    line: d.file && d.start !== undefined
-      ? d.file.getLineAndCharacterOfPosition(d.start).line + 1
-      : 0,
+    line:
+      d.file && d.start !== undefined
+        ? d.file.getLineAndCharacterOfPosition(d.start).line + 1
+        : 0,
     kind: 'import' as const,
     message: `a file the parser cannot read: ${ts.flattenDiagnosticMessageText(d.messageText, ' ')}`,
   }));
@@ -488,7 +560,11 @@ function scanSvelte(
 
   for (const script of [ast.instance, ast.module])
     if (script)
-      fragments.push({ start: script.content.start, end: script.content.end, wrap: false });
+      fragments.push({
+        start: script.content.start,
+        end: script.content.end,
+        wrap: false,
+      });
 
   const staticValue = (value: Node): string | null => {
     if (value === true) return '';
@@ -516,28 +592,48 @@ function scanSvelte(
       const value = staticValue(node.value);
       if (value !== null) resource(node.start, value);
       if (node.name === 'style' && value !== null)
-        addProblem(node.start, 'resource', 'a fixed style attribute, which the policy refuses');
+        addProblem(
+          node.start,
+          'resource',
+          'a fixed style attribute, which the policy refuses',
+        );
       if (node.name === 'data-tauri-drag-region') {
         out.core.add(DRAG_PERMISSION);
         out.usesTauri = true;
       } else if (node.name.startsWith('data-tauri-')) {
-        addProblem(node.start, 'tauri', `an attribute ${node.name} the grants do not know`);
+        addProblem(
+          node.start,
+          'tauri',
+          `an attribute ${node.name} the grants do not know`,
+        );
       }
     }
     if (node.type === 'RegularElement' && node.name === 'img')
       for (const attribute of node.attributes)
         if (attribute.type === 'Attribute' && attribute.name === 'src') {
           const value = staticValue(attribute.value);
-          const part = Array.isArray(attribute.value) ? attribute.value[0] : attribute.value;
-          const literal = part?.expression?.type === 'Literal' && typeof part.expression.value === 'string';
+          const part = Array.isArray(attribute.value)
+            ? attribute.value[0]
+            : attribute.value;
+          const literal =
+            part?.expression?.type === 'Literal' &&
+            typeof part.expression.value === 'string';
           if (value !== null || literal)
-            addProblem(attribute.start, 'resource', 'an img with a fixed src, which the policy refuses');
+            addProblem(
+              attribute.start,
+              'resource',
+              'an img with a fixed src, which the policy refuses',
+            );
         }
     for (const [key, child] of Object.entries(node))
       if (key !== 'parent' && key !== 'css') walk(child);
   };
   walk(ast.fragment);
-  if (ast.css) resource(ast.css.start, ast.css.content.styles.replace(/\/\*[\s\S]*?\*\//g, ''));
+  if (ast.css)
+    resource(
+      ast.css.start,
+      ast.css.content.styles.replace(/\/\*[\s\S]*?\*\//g, ''),
+    );
 
   // The script comes first, so its imports are bound for the template.
   const state = newState();
@@ -548,7 +644,11 @@ function scanSvelte(
 }
 
 /** Scan one file. */
-export function scanFile(path: string, source: string, options: ScanOptions): FileScan {
+export function scanFile(
+  path: string,
+  source: string,
+  options: ScanOptions,
+): FileScan {
   const out: FileScan = {
     path,
     commands: [],
@@ -564,10 +664,17 @@ export function scanFile(path: string, source: string, options: ScanOptions): Fi
     out.problems.push(...syntaxProblems(path, source));
     scanTree(tsFile(path, source), path, options, out, newState());
   }
-  out.problems = dedupe(out.problems, (p) => `${p.file}:${p.line}:${p.kind}:${p.message}`);
+  out.problems = dedupe(
+    out.problems,
+    (p) => `${p.file}:${p.line}:${p.kind}:${p.message}`,
+  );
   out.follows = [...new Set(out.follows)];
   // `invoke`, `listen`, a window handle or a drag region: it is the file's use.
-  if (out.commands.length > 0 || out.core.size > 0 || out.problems.some((p) => p.kind === 'tauri'))
+  if (
+    out.commands.length > 0 ||
+    out.core.size > 0 ||
+    out.problems.some((p) => p.kind === 'tauri')
+  )
     out.usesTauri = true;
   return out;
 }
@@ -593,7 +700,14 @@ export function scanFrom(
         importsInvoke: false,
         handsOn: [],
         usesTauri: false,
-        problems: [{ file: path, line: 0, kind: 'import', message: 'a file that was not read' }],
+        problems: [
+          {
+            file: path,
+            line: 0,
+            kind: 'import',
+            message: 'a file that was not read',
+          },
+        ],
       });
       continue;
     }
