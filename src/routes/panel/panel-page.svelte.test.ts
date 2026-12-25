@@ -101,6 +101,7 @@ const WATCH = {
     similarity_permille: 950,
     snapshot: 0,
     colour_from_area: false,
+    ignore_background: false,
   },
   kinds: ['default', 'screenshot', 'filter', 'upscale', 'ocr', 'watch'],
   ocr: null,
@@ -110,6 +111,7 @@ const WATCH = {
   on_resize: null,
   click_through: false,
   capture: false,
+  snapshot: null,
 };
 
 /** The last command the page sent other than its height. */
@@ -395,6 +397,7 @@ test('the colour mode shows its colour, its closeness and its share', async () =
         ...WATCH.tuning,
         colour: [255, 128, 0],
         colour_from_area: false,
+        ignore_background: false,
       },
     },
   ]);
@@ -420,6 +423,7 @@ test('the colour mode shows its colour, its closeness and its share', async () =
         ...WATCH.tuning,
         colour: [255, 128, 0],
         colour_from_area: false,
+        ignore_background: false,
         closeness_permille: 250,
       },
     },
@@ -457,6 +461,198 @@ test('the snapshot mode shows its similarity and takes a new snapshot', async ()
     'panel_set_tuning',
     { tuning: { ...WATCH.tuning, snapshot: 1, similarity_permille: 800 } },
   ]);
+});
+
+// Roadmap 1.77, the founder's choice of 2026-12-17: *Ignore the background*
+// is a switch per snapshot area, off until turned on, and only on one.
+test('a snapshot area has an ignore-the-background switch', async () => {
+  replies.set('panel_view', { ...WATCH, watch: 'snapshot' });
+  render(Page);
+  await settle();
+  const ignore = switchNamed('Ignore the background');
+  expect(ignore.getAttribute('aria-checked')).toBe('false');
+  ignore.click();
+  expect(lastSet()).toEqual([
+    'panel_set_tuning',
+    { tuning: { ...WATCH.tuning, ignore_background: true } },
+  ]);
+  await settle();
+  // The similarity is then of the mark, not of the area (review of #220,
+  // round 9), and of the area again with the switch off.
+  expect(document.body.textContent).toContain('95% without the background');
+  expect(document.body.textContent).not.toContain('95% of the area');
+  switchNamed('Ignore the background').click();
+  await settle();
+  expect(document.body.textContent).toContain('95% of the area');
+  replies.set('panel_view', { ...WATCH, watch: 'fills' });
+  handlers.get('panel://changed')?.();
+  await settle();
+  expect(document.body.textContent).not.toContain('Ignore the background');
+});
+
+// Roadmap 1.77, the founder's choice of 2026-12-17, *Stored picture*: a
+// snapshot area shows the snapshot it has stored, asked for by its own
+// number, and nothing while it has none or once the panel is closed.
+test('a snapshot area shows its own stored snapshot', async () => {
+  // Each picture's address says which bytes it was made of, and is its own.
+  const live = new Set<string>();
+  const { createObjectURL, revokeObjectURL } = URL;
+  let made = 0;
+  URL.createObjectURL = (blob: Blob | MediaSource) => {
+    made += 1;
+    const url = `blob:${blob instanceof Blob ? blob.size : 'none'}#${made}`;
+    live.add(url);
+    return url;
+  };
+  URL.revokeObjectURL = (url: string) => {
+    live.delete(url);
+  };
+  // The bytes of snapshot n are n long, and arrive when they are let go.
+  const asked: number[] = [];
+  let empty = false;
+  let refused = false;
+  const arrive = new Map<number, (() => void)[]>();
+  const others = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation((command, args) => {
+    if (command !== 'panel_snapshot') {
+      return others?.(command, args) ?? Promise.resolve(null);
+    }
+    const { snapshot } = args as { snapshot: number };
+    asked.push(snapshot);
+    return new Promise((resolve, reject) => {
+      const answer = () =>
+        refused
+          ? reject(new Error('refused'))
+          : resolve(new Uint8Array(empty ? 0 : snapshot).buffer);
+      arrive.set(snapshot, [...(arrive.get(snapshot) ?? []), answer]);
+    });
+  });
+  const shown = () =>
+    document
+      .querySelector('img.snapshot')
+      ?.getAttribute('src')
+      ?.replace(/#.*/, '') ?? null;
+  const show = async (view: unknown) => {
+    replies.set('panel_view', view);
+    handlers.get('panel://changed')?.();
+    await settle();
+  };
+  const land = async (snapshot: number) => {
+    for (const answer of arrive.get(snapshot) ?? []) answer();
+    await settle();
+  };
+  const area = (id: number, snapshot: number | null) => ({
+    ...WATCH,
+    id,
+    watch: 'snapshot',
+    snapshot,
+  });
+  try {
+    render(Page);
+    await show(area(1, null));
+    expect(shown()).toBeNull();
+    expect(asked).toEqual([]);
+    // A snapshot is stored; the same one is not asked for again.
+    await show(area(1, 11));
+    await land(11);
+    expect(shown()).toBe('blob:11');
+    expect(document.querySelector('img.snapshot')?.getAttribute('alt')).toBe(
+      'The stored snapshot',
+    );
+    await show(area(1, 11));
+    expect(asked).toEqual([11]);
+    // Another area's, then a third's before that has arrived: the late one
+    // is not shown, and neither is the last one meanwhile.
+    await show(area(2, 12));
+    expect(shown()).toBeNull();
+    await show(area(3, 13));
+    await land(13);
+    await land(12);
+    expect(shown()).toBe('blob:13');
+    expect(live.size).toBe(1);
+    // Dropped while the area stays a snapshot area.
+    await show(area(3, null));
+    expect(shown()).toBeNull();
+    expect(live.size).toBe(0);
+    // And the panel closed: the page, which outlives it, keeps none.
+    await show(area(3, 14));
+    await land(14);
+    expect(shown()).toBe('blob:14');
+    await show(null);
+    expect(live.size).toBe(0);
+    // Answered with nothing, asked when another area was open: asked again,
+    // with no refresh to wait for (rounds 4 and 5).
+    empty = true;
+    await show(area(4, 17));
+    await land(17);
+    expect(shown()).toBeNull();
+    empty = false;
+    await settle();
+    await land(17);
+    expect(shown()).toBe('blob:17');
+    // Refused: asked again at the next refresh, not at once.
+    await show(null);
+    refused = true;
+    await show(area(4, 17));
+    await land(17);
+    refused = false;
+    const before = asked.length;
+    await settle();
+    expect(asked.length).toBe(before);
+    await show(area(4, 17));
+    await land(17);
+    expect(shown()).toBe('blob:17');
+    await show(null);
+    // Away and back while its picture is still on its way: asked for twice,
+    // kept once, and let go of with the panel (round 2).
+    await show(area(4, 15));
+    await show(area(5, 16));
+    await show(area(4, 15));
+    await land(15);
+    expect(shown()).toBe('blob:15');
+    expect(live.size).toBe(1);
+    await show(null);
+    expect(live.size).toBe(0);
+  } finally {
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
+    if (others) vi.mocked(invoke).mockImplementation(others);
+  }
+});
+
+// Review of #221, round 2: the views asked for one after another can be
+// answered out of order. The last one asked for is what the panel shows.
+test('a late answer does not bring back the area the panel left', async () => {
+  const others = vi.mocked(invoke).getMockImplementation();
+  const waiting: ((view: unknown) => void)[] = [];
+  render(Page);
+  await settle();
+  vi.mocked(invoke).mockImplementation((command, args) =>
+    command === 'panel_view'
+      ? new Promise((resolve) => waiting.push(resolve))
+      : (others?.(command, args) ?? Promise.resolve(null)),
+  );
+  const nameShown = () =>
+    document.querySelector<HTMLInputElement>('input[type="text"], input.name')
+      ?.value ?? null;
+  try {
+    handlers.get('panel://changed')?.();
+    handlers.get('panel://changed')?.();
+    waiting[1]?.({ ...WATCH, id: 8, name: 'second' });
+    await settle();
+    expect(nameShown()).toBe('second');
+    waiting[0]?.({ ...WATCH, id: 7, name: 'first' });
+    await settle();
+    expect(nameShown()).toBe('second');
+    // And not after the panel closed.
+    handlers.get('panel://changed')?.();
+    handlers.get('panel://changed')?.();
+    waiting[3]?.(null);
+    waiting[2]?.({ ...WATCH, id: 7, name: 'first' });
+    await settle();
+    expect(nameShown()).toBeNull();
+  } finally {
+    if (others) vi.mocked(invoke).mockImplementation(others);
+  }
 });
 
 // Roadmap 1.74, the founder's wish of 2026-11-20: the direction can be found
@@ -499,6 +695,7 @@ test('a type shows only its own rows', async () => {
     sticky: true,
     on_resize: 'corner',
     capture: true,
+    snapshot: null,
   });
   render(Page);
   await settle();

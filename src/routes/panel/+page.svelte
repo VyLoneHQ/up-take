@@ -1,7 +1,7 @@
 <script lang="ts">
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { onMount, tick } from 'svelte';
+import { onMount, tick, untrack } from 'svelte';
 import {
   CALM_RANGE,
   CLOSENESS_RANGE,
@@ -57,15 +57,23 @@ let name = $state('');
 let editing = false;
 let shell: HTMLDivElement | undefined = $state();
 
+let loads = 0;
 async function load(): Promise<void> {
+  loads += 1;
+  const mine = loads;
   let next: unknown;
   try {
     next = await invoke('panel_view');
   } catch {
     return;
   }
+  // An answer that arrives after a later question was asked is of an area the
+  // panel may have left, or of a panel since closed (review of #221, round 2).
+  if (mine !== loads) return;
   if (!isPanelView(next)) {
+    // No panel is open: nothing of the last one is kept.
     view = null;
+    editing = false;
     return;
   }
   // Rust starts every panel it opens at a first guess, and this page outlives
@@ -283,6 +291,51 @@ $effect(() => {
   observer.observe(shell);
   report();
   return () => observer.disconnect();
+});
+
+// Roadmap 1.77, the founder's choice of 2026-12-17, *Stored picture*: a
+// snapshot area shows its snapshot as it is stored, and nothing while it has
+// none. Each capture has a number of its own, so a picture asked for by it is
+// never another area's or an earlier one (review of #221, round 1).
+let snapshotUrl = $state<string | null>(null);
+let snapshotShown: number | null = null;
+let snapshotAsks = 0;
+function dropSnapshot(): void {
+  untrack(() => {
+    if (snapshotUrl) URL.revokeObjectURL(snapshotUrl);
+  });
+  snapshotUrl = null;
+}
+$effect(() => {
+  const wanted = view?.watch === 'snapshot' ? view.snapshot : null;
+  if (wanted === snapshotShown) return;
+  dropSnapshot();
+  snapshotShown = wanted;
+  // Counted, not told by the capture alone: back at an area whose picture was
+  // still on its way, both answers are of the same capture, and one of them
+  // would never be let go of (round 2).
+  snapshotAsks += 1;
+  const mine = snapshotAsks;
+  if (wanted === null) return;
+  void invoke<ArrayBuffer>('panel_snapshot', { snapshot: wanted })
+    .then((bytes) => {
+      if (mine !== snapshotAsks) return;
+      if (bytes.byteLength === 0) {
+        // Rust had another area or capture when it was asked: what it has
+        // now is read again, and asked for by that (review of #221, rounds
+        // 4 and 5: waiting for the next refresh, none might come).
+        snapshotShown = null;
+        void load();
+        return;
+      }
+      snapshotUrl = URL.createObjectURL(
+        new Blob([bytes], { type: 'image/png' }),
+      );
+    })
+    .catch(() => {
+      // Not at once, which could fail for ever: at the next refresh.
+      if (mine === snapshotAsks) snapshotShown = null;
+    });
 });
 
 onMount(() => {
@@ -550,9 +603,13 @@ onMount(() => {
           <span class="label"
             >{text(language, 'panel.watch.similarity')}
             <span class="value"
-              >{fill(language, 'panel.watch.share.percent', {
-                n: number(tuning.similarity_permille / 10),
-              })}</span
+              >{fill(
+                language,
+                tuning.ignore_background
+                  ? 'panel.watch.similarity.without_background'
+                  : 'panel.watch.share.percent',
+                { n: number(tuning.similarity_permille / 10) },
+              )}</span
             ></span
           >
           <input
@@ -585,6 +642,34 @@ onMount(() => {
               done();
             }}>{text(language, 'panel.watch.snapshot.take')}</button
           >
+        </div>
+        {#if snapshotUrl}
+          <img
+            class="snapshot"
+            src={snapshotUrl}
+            alt={text(language, 'panel.watch.snapshot.stored')}
+          />
+        {/if}
+        <!-- Roadmap 1.77, the founder's choice of 2026-12-17: a switch per
+             area; on, only the mark must look as it did. -->
+        <div
+          class="toggle"
+          class:on={tuning.ignore_background}
+          role="switch"
+          tabindex="0"
+          aria-checked={tuning.ignore_background}
+          onclick={() => {
+            setTuning({ ignore_background: !tuning.ignore_background });
+            done();
+          }}
+          onkeydown={(event) =>
+            onSwitchKey(event, () => {
+              setTuning({ ignore_background: !tuning.ignore_background });
+              done();
+            })}
+        >
+          <span>{text(language, 'panel.watch.snapshot.ignore_background')}</span>
+          <span class="switch" aria-hidden="true"></span>
         </div>
       {/if}
       {#if view.watch !== 'fills' && view.watch !== 'snapshot'}
@@ -961,6 +1046,16 @@ input:focus {
   border-color: rgba(var(--tone), 0.8);
   background: rgba(var(--tone), 0.16);
   color: rgba(var(--tone), 1);
+}
+
+.snapshot {
+  display: block;
+  max-width: 100%;
+  max-height: 160px;
+  margin: 0 auto;
+  border: 1px solid rgba(235, 238, 240, 0.16);
+  background: rgba(255, 255, 255, 0.04);
+  object-fit: contain;
 }
 
 .hold {

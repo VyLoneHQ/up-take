@@ -24,10 +24,12 @@
 //!   `1.61`), which is the region's greyscale picture at a quarter of its
 //!   size: about 130,000 values for an area the size of a 1080p monitor. The
 //!   detector keeps up to two such readings, the last still one and the last
-//!   one. **An area that looks for a snapshot** keeps that snapshot, a
+//!   one. **An area that looks for a snapshot** keeps that snapshot at full
+//!   detail, every pixel's brightness and colour (roadmap `1.77`), with a
 //!   picture of the same size with each square's average colour, and
-//!   between two searches the last reading it searched with its brightness
-//!   and colour at every pixel, in memory only (`uptake_core::watch`'s
+//!   between two searches the last reading it searched, and a second one
+//!   while a search of it is unfinished, each with its brightness and
+//!   colour at every pixel, in memory only (`uptake_core::watch`'s
 //!   introduction says how). **An area that looks for a colour** reads each square's average
 //!   colour too, red, green and blue; it compares that reading with its
 //!   colour and drops it, keeping only whether the colour was there (and the
@@ -148,7 +150,9 @@
 //! [`BUDGET`] of one core however busy the screen ([`rest_after`]).
 //!
 //! - **A still screen sends no frames and costs nothing**; the thread looks
-//!   again every [`IDLE`] in case a change was missed.
+//!   again every [`IDLE`] in case a change was missed. The exception is a
+//!   snapshot search that stopped at its cap (`uptake_core`'s
+//!   `watch::detail`): it goes on until it is answered, within [`BUDGET`].
 //! - **Measured, 2026-11-10, with 4-pixel cells** (roadmap `1.61`; the
 //!   maintainer's private planning workspace, `Projects/UP-TAKE/evidence/
 //!   1.61-watch-dot-cost/`, which holds the runs, the stand-in dot and the
@@ -214,7 +218,8 @@ use crate::strings::{Text, text};
 /// responsive as possible without impacting UP-TAKE and PC performance*). It
 /// sleeps until a frame whose dirty regions touch a watch area arrives
 /// (`uptake_capture::warm::on_watch_frame`), so a change is seen within about a
-/// frame, and a still screen costs nothing. Until then it read every half
+/// frame, and a still screen costs nothing (but for a snapshot search under
+/// way, the module docs). Until then it read every half
 /// second, and before 2026-11-03 every two seconds.
 ///
 /// With nothing to wake it, it still looks again after this long: a frame the
@@ -894,6 +899,9 @@ trait Host {
     fn in_gesture(&mut self) -> Option<AreaId>;
     /// What was noted about areas since the last pass ([`take_notes`]).
     fn notes(&mut self) -> Notes;
+    /// Area `id`'s stored snapshot was taken ([`keep_stored`]) or dropped
+    /// ([`forget_stored`]): a panel open on it shows what there is now.
+    fn snapshot_changed(&mut self, _id: AreaId) {}
     /// Whether `target` is still what the store holds and still reads.
     fn still_watching(&mut self, target: Target) -> bool;
     /// Whether the page's latest confirmation says `target`'s mark is seen,
@@ -1018,6 +1026,11 @@ impl Host for AppHost<'_> {
     fn notes(&mut self) -> Notes {
         take_notes()
     }
+    fn snapshot_changed(&mut self, id: AreaId) {
+        if crate::panel::open_area() == Some(id) {
+            crate::panel::refresh(self.app);
+        }
+    }
     fn still_watching(&mut self, target: Target) -> bool {
         still_watching(self.app, target)
     }
@@ -1134,6 +1147,80 @@ fn keep_colour(
     }
 }
 
+/// A snapshot as the panel shows it (roadmap `1.77`, the founder's choice of
+/// 2026-12-17, *"Stored picture"*).
+struct Stored {
+    /// Which capture of the area it is (`Tuning::snapshot`).
+    number: u32,
+    /// Its own for each capture, whichever area's: the panel names the
+    /// picture it wants by it, so it is never given another area's, or an
+    /// earlier one that had the same number (review of `#221`, round 1).
+    serial: u32,
+    reference: uptake_core::watch::Reference,
+}
+
+/// Each snapshot area's stored snapshot: a copy of what the loop keeps
+/// ([`KeptSnapshot`]), set when a snapshot is taken and dropped with it, or
+/// already when the area is given another choice ([`note_watch_chosen`]). In
+/// memory only, like the snapshot.
+static STORED: Mutex<Option<HashMap<AreaId, Stored>>> = Mutex::new(None);
+
+/// A snapshot was taken for area `id`: the panel shows it from now on. Not
+/// one taken while the area was given another choice: the next pass drops it
+/// ([`note_watch_chosen`]), also when the area is back on *Snapshot* by then
+/// (review of `#221`, round 3).
+fn keep_stored(id: AreaId, number: u32, reference: &uptake_core::watch::Reference) {
+    // Held to the end, as [`note_watch_chosen`] does, so that it drops the
+    // picture or is seen here.
+    let notes = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
+    if notes
+        .as_ref()
+        .is_some_and(|notes| notes.rechosen.contains(&id))
+    {
+        return;
+    }
+    static SERIAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    STORED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(HashMap::new)
+        .insert(
+            id,
+            Stored {
+                number,
+                serial,
+                reference: reference.clone(),
+            },
+        );
+}
+
+/// Drops area `id`'s stored snapshot. Returns whether it had one.
+fn forget_stored(id: AreaId) -> bool {
+    STORED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_mut()
+        .is_some_and(|stored| stored.remove(&id).is_some())
+}
+
+/// The serial of area `id`'s stored snapshot, if it has the one it looks for,
+/// `number` (`Tuning::snapshot`): once a new one is asked for, the last one is
+/// looked for no more.
+pub(crate) fn stored_snapshot(id: AreaId, number: u32) -> Option<u32> {
+    let stored = STORED.lock().unwrap_or_else(PoisonError::into_inner);
+    let stored = stored.as_ref()?.get(&id)?;
+    (stored.number == number).then_some(stored.serial)
+}
+
+/// The stored snapshot with this serial as a picture, if an area still has it
+/// and it has pixels.
+pub(crate) fn stored_snapshot_picture(serial: u32) -> Option<uptake_core::bitmap::RgbaBitmap> {
+    let stored = STORED.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut all = stored.as_ref()?.values();
+    all.find(|one| one.serial == serial)?.reference.picture()
+}
+
 /// What happened to areas between two passes of the loop, noted by the code
 /// that did it and taken by the next pass ([`take_notes`]). The loop looks at
 /// the store only now and then, and sleeps for seconds between passes, so
@@ -1168,6 +1255,9 @@ pub(crate) fn note_moved_or_resized(id: AreaId) {
 pub(crate) fn note_watch_chosen(id: AreaId) {
     let mut notes = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
     notes.get_or_insert_with(Notes::default).rechosen.insert(id);
+    // At once, not on the loop's next pass, which a paused area can wait for
+    // while its panel is already back on Snapshot (review of `#221`, round 1).
+    let _ = forget_stored(id);
 }
 
 /// Everything noted since the last pass took it.
@@ -1187,7 +1277,7 @@ fn take_notes() -> Notes {
 struct KeptSnapshot {
     number: u32,
     reference: uptake_core::watch::Reference,
-    showing: Option<(u16, bool)>,
+    showing: Option<uptake_core::watch::Judgement>,
     /// Whether the user has moved or resized the area since it was last
     /// read ([`note_moved_or_resized`]).
     moved_or_resized: bool,
@@ -1204,9 +1294,13 @@ impl KeptSnapshot {
     /// judgement). An area following its window keeps it, which is no
     /// gesture of the user's, and so does a press that never changes the
     /// area.
-    fn arrive(&mut self, similarity_permille: u16) {
+    fn arrive(&mut self, tuning: Tuning) {
         if std::mem::take(&mut self.moved_or_resized) {
-            self.showing = Some((similarity_permille, false));
+            self.showing = Some(uptake_core::watch::Judgement {
+                similarity_permille: tuning.similarity_permille,
+                ignore_background: tuning.ignore_background,
+                showing: false,
+            });
         }
     }
 }
@@ -1275,7 +1369,19 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
     // was chosen again.
     let notes = host.notes();
     let snapshot_areas = host.snapshot_areas();
-    snapshots.retain(|id, _| snapshot_areas.contains(id) && !notes.rechosen.contains(id));
+    let gone: Vec<AreaId> = snapshots
+        .keys()
+        .filter(|id| !snapshot_areas.contains(id) || notes.rechosen.contains(id))
+        .copied()
+        .collect();
+    for id in &gone {
+        snapshots.remove(id);
+    }
+    for id in &gone {
+        if forget_stored(*id) {
+            host.snapshot_changed(*id);
+        }
+    }
     // Chosen again is asked for, while it is a snapshot area: one chosen
     // away to another choice takes none.
     asked.extend(notes.rechosen.iter().copied());
@@ -1561,7 +1667,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
             && let Some(kept) = snapshots.get_mut(&target.id)
             && kept.number == target.tuning.snapshot
         {
-            kept.arrive(target.tuning.similarity_permille);
+            kept.arrive(target.tuning);
             watcher
                 .detector
                 .restore_snapshot(kept.number, kept.reference.clone(), kept.showing);
@@ -1572,6 +1678,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
             match snapshots.get_mut(&target.id) {
                 Some(kept) if kept.number == number => kept.showing = showing,
                 _ => {
+                    keep_stored(target.id, number, taken);
                     let replaced = snapshots.insert(
                         target.id,
                         KeptSnapshot {
@@ -1581,6 +1688,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                             moved_or_resized: false,
                         },
                     );
+                    host.snapshot_changed(target.id);
                     // A new snapshot the user asked for, by the panel's
                     // button (a kept one of another number is replaced) or
                     // by choosing what the area watches. One taken because
@@ -1792,6 +1900,8 @@ mod tests {
             resting: Vec<AreaId>,
             /// What [`Host::notes`] answers next.
             notes: Notes,
+            /// The areas `snapshot_changed` was told of, in order.
+            changed: Vec<AreaId>,
         }
 
         impl Fake {
@@ -1823,6 +1933,7 @@ mod tests {
                     dim_left_of: None,
                     resting: Vec::new(),
                     notes: Notes::default(),
+                    changed: Vec::new(),
                 }
             }
         }
@@ -1844,6 +1955,9 @@ mod tests {
             }
             fn in_gesture(&mut self) -> Option<AreaId> {
                 self.gestures.pop_front().flatten()
+            }
+            fn snapshot_changed(&mut self, id: AreaId) {
+                self.changed.push(id);
             }
             fn notes(&mut self) -> Notes {
                 std::mem::take(&mut self.notes)
@@ -2248,6 +2362,67 @@ mod tests {
             fake.targets[0].bounds = Rect::new(100, 100, 400, 300);
             run(&mut fake, &mut memory, 3);
             assert_eq!(fake.notified, vec![Event::Matched]);
+        }
+
+        /// Roadmap `1.77`, *Stored picture*: the snapshot the loop keeps is
+        /// the one the panel is given, from the moment it is taken, with the
+        /// panel told; and it goes when the area no longer looks for it.
+        #[test]
+        fn the_panel_is_given_the_snapshot_the_loop_keeps() {
+            let bounds = Rect::new(100, 100, 300, 200);
+            let mut list = targets_for(&[bounds], Watch::Snapshot);
+            list[0].tuning.snapshot = 1;
+            // Its own id: the store is shared with the other tests.
+            list[0].id = serde_json::from_str("9177001").unwrap_or_else(|_| unreachable!("an id"));
+            let id = list[0].id;
+            let mut fake = Fake::new(list);
+            fake.patch = Some((Rect::new(150, 130, 90, 60), 40));
+            let mut memory = Memory::default();
+            assert_eq!(crate::watch::stored_snapshot(id, 1), None);
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(fake.changed, vec![id], "told once");
+            // A new one asked for: the panel is not given the last one.
+            assert_eq!(crate::watch::stored_snapshot(id, 2), None);
+            let serial =
+                crate::watch::stored_snapshot(id, 1).unwrap_or_else(|| unreachable!("stored"));
+            let picture = crate::watch::stored_snapshot_picture(serial)
+                .unwrap_or_else(|| unreachable!("a picture with pixels"));
+            let kept = memory.snapshots[&id]
+                .reference
+                .picture()
+                .unwrap_or_else(|| unreachable!("kept"));
+            assert_eq!(picture.pixels(), kept.pixels());
+            let reference = memory.snapshots[&id].reference.clone();
+            // Another choice: the snapshot goes, and so does the panel's.
+            fake.notes.rechosen.insert(id);
+            fake.targets.clear();
+            run(&mut fake, &mut memory, 1);
+            assert_eq!(fake.changed, vec![id, id], "told that it went");
+            assert_eq!(crate::watch::stored_snapshot(id, 1), None);
+            assert!(crate::watch::stored_snapshot_picture(serial).is_none());
+            // Taken again under the same number: another picture to ask for.
+            crate::watch::keep_stored(id, 1, &reference);
+            let again = crate::watch::stored_snapshot(id, 1);
+            assert!(again.is_some_and(|again| again != serial), "{again:?}");
+            // The panel is answered with the open area's only, not with
+            // another area's that is kept too, nor once it is closed.
+            let other: AreaId = serde_json::from_str("9177021").unwrap_or(id);
+            crate::watch::keep_stored(other, 1, &reference);
+            let others = crate::watch::stored_snapshot(other, 1).unwrap_or(serial);
+            assert!(crate::watch::stored_snapshot_picture(others).is_some());
+            let shown = |current, asked| crate::panel::png_shown(current, asked);
+            let whole = crate::output::encode_png(&picture);
+            assert!(whole.as_ref().is_ok_and(|png| !png.is_empty()));
+            assert_eq!(shown(again, again.unwrap_or(serial)), whole);
+            assert_eq!(shown(again, others), Ok(Vec::new()));
+            assert_eq!(shown(None, others), Ok(Vec::new()));
+            assert_eq!(shown(Some(serial), serial), Ok(Vec::new()));
+            // And dropped as soon as the choice changes, before any pass.
+            crate::watch::note_watch_chosen(id);
+            assert_eq!(crate::watch::stored_snapshot(id, 1), None);
+            // Also when a capture under way then finishes.
+            crate::watch::keep_stored(id, 1, &reference);
+            assert_eq!(crate::watch::stored_snapshot(id, 1), None);
         }
 
         /// Review of `#211`, round 3, finding 3: with every area paused the
