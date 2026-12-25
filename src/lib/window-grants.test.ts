@@ -171,7 +171,7 @@ const shell = withoutComments(shellCss);
 function invokedNames(source: string): string[] {
   return [
     ...withoutComments(source).matchAll(
-      /(?<![.\w])(?:invoke|set)(?:<[^()]*?>)?\(\s*(['"`])((?:(?!\1).)+?)\1/g,
+      /(?<![.\w])(?:invoke|set)\s*(?:<[^()]*?>)?\s*\(\s*(['"`])((?:(?!\1).)+?)\1/g,
     ),
   ].map((m) => m[2]);
 }
@@ -181,9 +181,9 @@ function invokedNames(source: string): string[] {
 function corePermissionsNeededBy(source: string): string[] {
   const code = withoutComments(source);
   const needs: string[] = [];
-  if (/\blisten(?:<[^()]*?>)?\(/.test(code))
+  if (/\blisten\s*(?:<[^()]*?>)?\s*\(/.test(code))
     needs.push('core:event:allow-listen', 'core:event:allow-unlisten');
-  if (/getCurrentWindow\(\)\.show\(/.test(code))
+  if (/getCurrentWindow\s*\(\s*\)\s*\.show\s*\(/.test(code))
     needs.push('core:window:allow-show');
   if (/data-tauri-drag-region/.test(code))
     needs.push('core:window:allow-start-dragging');
@@ -311,7 +311,7 @@ describe('the commands each window may call', () => {
       .flatMap(([path, source]) =>
         [
           ...withoutComments(source).matchAll(
-            /(?<![.\w])invoke(?:<[^()]*?>)?\(\s*([^'"`\s)][^,)]*)/g,
+            /(?<![.\w])invoke\s*(?:<[^()]*?>)?\s*\(\s*([^'"`\s)][^,)]*)/g,
           ),
         ].map((m) => `${path}: ${m[1]}`),
       );
@@ -326,6 +326,13 @@ describe('the commands each window may call', () => {
       'panel_view',
     ]);
     expect(invokedNames("// invoke('settings_read')")).toEqual([]);
+    // Review round 8: space before the bracket is still a call.
+    expect(invokedNames("await invoke ('notice_take')")).toEqual([
+      'notice_take',
+    ]);
+    expect(invokedNames("invoke <Facts> ( 'settings_facts' )")).toEqual([
+      'settings_facts',
+    ]);
     // The panel's helper, one button of two misspelt.
     expect(
       invokedNames("set('panel_export', a);\nset('panel_exprot', b)"),
