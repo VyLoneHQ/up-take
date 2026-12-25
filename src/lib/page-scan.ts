@@ -475,12 +475,9 @@ function scanTree(
 
   // Pass one binds the imports, pass two classifies the uses.
   for (const statement of sf.statements) visitImports(statement);
-  const savedProblems = out.problems.length;
-  const savedFollows = out.follows.length;
   visit(sf);
-  // Imports at the top level were visited twice; keep the second pass only.
-  void savedProblems;
-  void savedFollows;
+  // Top-level imports are read in both passes; `scanFile` drops what that
+  // reports twice.
 }
 
 function dedupe<T>(items: T[], key: (t: T) => string): T[] {

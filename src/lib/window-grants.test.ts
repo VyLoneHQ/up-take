@@ -47,11 +47,17 @@ import {
  *   attribute and the string `data-tauri-drag-region`.
  * - A command only a Rust file sends a window (events a page emits are refused
  *   in pages; the Rust side is not read here).
+ * - Every way to load something the policy refuses. It knows the shapes the
+ *   pages use today, not, for example, a `<style>` in `<svelte:head>`, a
+ *   handler written as a plain attribute (`onclick="..."`), or an `<img>`
+ *   whose address a variable holds. Such a thing stays blank or does nothing.
  * - Whether the windows really work: no window is started. That is checked by
  *   hand before a release.
  *
- * Tauri itself refuses a call a window has not been granted, so a miss here is
- * a broken feature, not an open door. The test keeps the grants exact so that a
+ * So this notices drift between the pages and their grants; it does not prove
+ * there is none. What enforces both is the running app: Tauri refuses a call a
+ * window has not been granted and the webview refuses what the policy does not
+ * allow, so a miss here is a broken feature, not an open door. The test keeps the grants exact so that a
  * button never silently does nothing and no window keeps a grant it does not
  * use.
  *
