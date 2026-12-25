@@ -245,6 +245,11 @@
       "de": "sieht wie der Schnappschuss aus",
       "de_from": "aa0c4efb"
     },
+    "notice.event.snapshot_taken": {
+      "en": "snapshot taken",
+      "de": "Schnappschuss aufgenommen",
+      "de_from": "9f0a70ce"
+    },
     "panel.watch.similarity": {
       "en": "How alike",
       "de": "Wie gleich",

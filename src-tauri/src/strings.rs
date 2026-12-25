@@ -146,6 +146,9 @@ texts! {
     /// A card's event: the area looks like its snapshot again (roadmap
     /// `1.61`).
     NoticeMatched => "notice.event.matched",
+    /// A card's event: the snapshot the user asked for was taken (roadmap
+    /// `1.80`).
+    NoticeSnapshotTaken => "notice.event.snapshot_taken",
     /// Area menu: pause the area's ongoing work (`ADR-0053`). Only on a type
     /// that keeps working.
     MenuPause => "menu.pause",

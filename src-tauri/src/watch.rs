@@ -118,8 +118,8 @@
 //!
 //! ⚠️ **With *Show UP-TAKE in screen recordings* on, UP-TAKE's own drawing
 //! is in every reading, and only the border, the mark and the hover
-//! chrome that reaches into the area (the close control and, on a small
-//! area, the outside resize handles, with their shadows) are left out
+//! chrome that reaches into the area (the close control and the grab bar,
+//! with their shadows) are left out
 //! ([`hover_chrome`]).**
 //! The largest other part, Placement's darkened edges, comes and goes with
 //! the overlay state, so every watcher starts again from a fresh baseline
@@ -782,10 +782,11 @@ fn leaves_something(inside: Rect, left: &[Rect]) -> bool {
 ///   carries the close control inside, in its top right corner.
 /// - **A smaller area carries its chrome outside, and it still reaches in**:
 ///   the close control is placed one pixel into the area on purpose
-///   (`interaction::close_control`), and its shadow, and the outside resize
-///   handles' (`0 1px 2px`), reach further. So the control is placed as the
-///   page places it, from the monitors, and the handles with it. The grab bar
-///   sits clear of the area, but its shadow (`0 1px 3px`) reaches in.
+///   (`interaction::close_control`), and its shadow reaches further. So the
+///   control is placed as the page places it, from the monitors. The grab bar
+///   sits clear of the area, but its shadow (`0 1px 3px`) reaches in. A small
+///   area's resize band straddles its border (ADR-0056) and is not drawn, so
+///   it adds nothing here.
 ///
 /// The pointer entering or leaving an area draws and removes them, so with
 /// *Show UP-TAKE in screen recordings* on they are in the picture and the
@@ -804,7 +805,6 @@ fn leaves_something(inside: Rect, left: &[Rect]) -> bool {
 /// reading (the independent review of `#200`, rounds 1, 2 and 5).
 fn hover_chrome(bounds: Rect, taken: Rect, monitors: &[Rect], scale: f64) -> Vec<Rect> {
     let mut chrome = vec![uptake_core::interaction::close_control(bounds, monitors)];
-    chrome.extend(uptake_core::interaction::outside_resize_handles(bounds));
     chrome.extend(uptake_core::interaction::grab_bar(bounds, monitors));
     let reach = shadow_reach(scale);
     chrome
@@ -822,8 +822,7 @@ fn hover_chrome(bounds: Rect, taken: Rect, monitors: &[Rect], scale: f64) -> Vec
 
 /// How far the hover chrome's shadows reach past their rectangles, in CSS
 /// pixels: `.close` and `.grab-bar` are drawn with `0 1px 3px` (a 3 px blur
-/// and a 1 px drop), the outside handles with `0 1px 2px`. The largest,
-/// rounded up.
+/// and a 1 px drop), rounded up.
 const SHADOW_REACH: f64 = 4.0;
 
 /// [`SHADOW_REACH`] in the reading's pixels at the page's `scale`. A scale
@@ -938,6 +937,9 @@ trait Host {
     fn trouble(&mut self, error: &str);
     /// Raises the notification for `event`, for the area `id` at `bounds`.
     fn notify(&mut self, event: Event, id: AreaId, bounds: Rect);
+    /// The snapshot the user asked area `id` for was taken: the area's
+    /// flash and a card say so ([`snapshot_taken`]).
+    fn snapshot_taken(&mut self, id: AreaId, bounds: Rect);
 }
 
 /// How an area was read from a held session, for [`Troubles`].
@@ -1093,6 +1095,9 @@ impl Host for AppHost<'_> {
     fn notify(&mut self, event: Event, id: AreaId, bounds: Rect) {
         notify(self.app, event, id, bounds);
     }
+    fn snapshot_taken(&mut self, id: AreaId, bounds: Rect) {
+        snapshot_taken(self.app, id, bounds);
+    }
 }
 
 /// What the loop remembers between passes.
@@ -1123,6 +1128,12 @@ struct Memory {
     /// (the founder's rig pass, 2026-12-02). Held in memory only, as decided
     /// 2026-12-01.
     snapshots: HashMap<AreaId, KeptSnapshot>,
+    /// The snapshot areas whose user asked for a new snapshot, by choosing
+    /// what the area watches, that is not taken yet: taking it is shown
+    /// ([`Host::snapshot_taken`], roadmap `1.80`). The panel's *Take a new
+    /// snapshot* needs no entry here: it changes the snapshot's number,
+    /// which the kept snapshot it replaces tells.
+    asked: std::collections::HashSet<AreaId>,
 }
 
 /// Keeps what `watcher`'s colour detector knows, if it has one.
@@ -1390,6 +1401,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
     let watchers = &mut memory.watchers;
     let colours = &mut memory.colours;
     let snapshots = &mut memory.snapshots;
+    let asked = &mut memory.asked;
     let (targets, switched_on) = host.look();
     // Before anything returns early: a paused area's snapshot is settled
     // here too, whether anything reads or not (review of `#211`, round 3).
@@ -1412,6 +1424,10 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
             host.snapshot_changed(*id);
         }
     }
+    // Chosen again is asked for, while it is a snapshot area: one chosen
+    // away to another choice takes none.
+    asked.extend(notes.rechosen.iter().copied());
+    asked.retain(|id| snapshot_areas.contains(id));
     // Its watcher too: an area switched to another choice and back between
     // two passes has the same target as before, so its watcher would keep
     // the old snapshot and give it back (review of `#211`, round 4).
@@ -1733,7 +1749,7 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                 Some(kept) if kept.number == number => kept.showing = showing,
                 _ if !keep_stored(target.id, number, taken) => {}
                 _ => {
-                    snapshots.insert(
+                    let replaced = snapshots.insert(
                         target.id,
                         KeptSnapshot {
                             number,
@@ -1743,6 +1759,15 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                         },
                     );
                     host.snapshot_changed(target.id);
+                    // A new snapshot the user asked for, by the panel's
+                    // button (a kept one of another number is replaced) or
+                    // by choosing what the area watches. One taken because
+                    // the app started has nothing to replace and was not
+                    // asked for, and is not shown. `|` and not `||`: the
+                    // request is used up either way.
+                    if replaced.is_some() | asked.remove(&target.id) {
+                        host.snapshot_taken(target.id, target.bounds);
+                    }
                 }
             }
         }
@@ -1826,6 +1851,32 @@ fn notify(app: &AppHandle, event: Event, id: AreaId, bounds: Rect) {
     );
 }
 
+/// Shows that area `id` took the snapshot its user asked for: the flash a
+/// Copy or a Save plays, and a card `<name> // Watch area · snapshot taken`
+/// (the founder, 2026-12-16, roadmap `1.80`). The card is the answer to the
+/// user's own act, like the flash, so the area's notification settings,
+/// which are about what the area sees, do not hold it back.
+fn snapshot_taken(app: &AppHandle, id: AreaId, bounds: Rect) {
+    crate::overlay::emit_flash(app, id);
+    let name = {
+        let store = app.state::<Mutex<AreaStore>>();
+        let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+        store.name(id).map(str::to_string)
+    };
+    crate::notice::show(
+        app,
+        crate::notice::Raised {
+            area: id.get(),
+            bounds,
+            name,
+            area_type: text(Text::NoticeTypeWatch),
+            tone: "watch",
+            moment: "snapshot-taken".into(),
+            event: text(Text::NoticeSnapshotTaken).into(),
+        },
+    );
+}
+
 /// The card's moment for `event` and the words it says. Each percentage of
 /// a bar is its own moment (`reached-20`), so a card at 50% is a new card
 /// above the one at 20%, not a count on it (roadmap `1.61`).
@@ -1887,6 +1938,8 @@ mod tests {
             level: u8,
             captured: Vec<Rect>,
             notified: Vec<Event>,
+            /// The areas whose asked-for snapshot was shown as taken.
+            taken: Vec<AreaId>,
             /// What the loop last asked to hold sessions for.
             held: Vec<Rect>,
             /// How many times it let them go.
@@ -1939,6 +1992,7 @@ mod tests {
                     level: 200,
                     captured: Vec::new(),
                     notified: Vec::new(),
+                    taken: Vec::new(),
                     held: Vec::new(),
                     released: 0,
                     card: None,
@@ -2139,6 +2193,9 @@ mod tests {
             fn notify(&mut self, event: Event, _id: AreaId, _bounds: Rect) {
                 self.notified.push(event);
             }
+            fn snapshot_taken(&mut self, id: AreaId, _bounds: Rect) {
+                self.taken.push(id);
+            }
         }
 
         fn targets(bounds: &[Rect]) -> Vec<Target> {
@@ -2232,6 +2289,10 @@ mod tests {
             fake.patch = Some((mark, 40));
             run(&mut fake, &mut memory, 3);
             assert_eq!(fake.notified, vec![Event::Matched]);
+            // Roadmap `1.80`: nothing was asked for, so no snapshot is shown
+            // as taken, at the start or after the watchers started again
+            // (review of `#217`, round 1).
+            assert!(fake.taken.is_empty(), "{:?}", fake.taken);
         }
 
         /// The founder's live check of 2026-12-02 (`104129e`): with UP-TAKE in
@@ -2592,6 +2653,73 @@ mod tests {
             assert!(fake.notified.is_empty(), "{:?}", fake.notified);
         }
 
+        /// Roadmap `1.80`: a snapshot the user asked for is shown once, when it
+        /// is taken. The one taken because the loop started (the app
+        /// starting) is not, nor is reading on with the same snapshot.
+        #[test]
+        fn only_a_snapshot_asked_for_by_the_button_is_shown_as_taken() {
+            let bounds = Rect::new(100, 100, 300, 200);
+            let mut list = targets_for(&[bounds], Watch::Snapshot);
+            list[0].tuning.snapshot = 1;
+            let id = list[0].id;
+            let mut fake = Fake::new(list);
+            fake.patch = Some((Rect::new(150, 130, 90, 60), 40));
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.taken.is_empty(), "{:?}", fake.taken);
+            // *Take a new snapshot*: the next number.
+            fake.targets[0].tuning.snapshot = 2;
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(fake.taken, vec![id]);
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(fake.taken, vec![id]);
+        }
+
+        /// Roadmap `1.80`: choosing *Notify when it looks like a snapshot*
+        /// is asking for one too, also while the area is paused, where it
+        /// is shown when the area reads again and takes it.
+        #[test]
+        fn a_snapshot_asked_for_by_choosing_it_is_shown_when_taken() {
+            let bounds = Rect::new(100, 100, 300, 200);
+            let mut list = targets_for(&[bounds], Watch::Snapshot);
+            list[0].tuning.snapshot = 1;
+            let id = list[0].id;
+            let mut fake = Fake::new(list);
+            fake.patch = Some((Rect::new(150, 130, 90, 60), 40));
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 4);
+            fake.notes.rechosen.insert(id);
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(fake.taken, vec![id]);
+            // Paused, then chosen again: nothing is taken until it reads.
+            let paused = fake.targets.remove(0);
+            fake.resting = vec![id];
+            fake.notes.rechosen.insert(id);
+            run(&mut fake, &mut memory, 3);
+            assert_eq!(fake.taken, vec![id]);
+            fake.targets.push(paused);
+            fake.resting.clear();
+            run(&mut fake, &mut memory, 4);
+            assert_eq!(fake.taken, vec![id, id]);
+        }
+
+        /// Roadmap `1.80`: an area chosen away from snapshots takes none, so
+        /// nothing is shown, and that request does not wait for a later
+        /// snapshot.
+        #[test]
+        fn an_area_chosen_away_from_snapshots_shows_no_snapshot_taken() {
+            let bounds = Rect::new(100, 100, 300, 200);
+            let mut list = targets_for(&[bounds], Watch::Changes);
+            let id = list[0].id;
+            list[0].tuning.snapshot = 1;
+            let mut fake = Fake::new(list);
+            let mut memory = Memory::default();
+            fake.notes.rechosen.insert(id);
+            run(&mut fake, &mut memory, 4);
+            assert!(fake.taken.is_empty(), "{:?}", fake.taken);
+            assert!(memory.asked.is_empty(), "{:?}", memory.asked);
+        }
+
         /// The same through a resize: the area made larger keeps its snapshot
         /// (his decision, 2026-12-02), which is then found at another offset.
         #[test]
@@ -2766,35 +2894,6 @@ mod tests {
             };
             assert!(!hover_raises_an_event(large, grown(bar, 8), 2.0), "bar");
             assert!(hover_raises_an_event(large, grown(bar, 8), 1.0), "control");
-        }
-
-        /// Review of `#200`, round 5, finding 3: the outside resize handles
-        /// alone, with their shadow, raise no event. At 300 %, where the
-        /// shadow (12 pixels) reaches past the border's own strip, which is
-        /// left out anyway; the same paint at 100 % does raise one. On a
-        /// 48-pixel area: a smaller one at 300 % has no whole cell left once
-        /// all its chrome is out, and keeping a cell to read wins over hiding
-        /// the last piece ([`leaves_something`]).
-        #[test]
-        fn a_small_areas_outside_handles_are_left_out() {
-            let bounds = Rect::new(100, 100, 48, 48);
-            let close = uptake_core::interaction::close_control(bounds, &super::MONITOR);
-            let reaching: Vec<Rect> = uptake_core::interaction::outside_resize_handles(bounds)
-                .into_iter()
-                .map(|handle| grown(handle, 12))
-                .filter(|handle| {
-                    handle.intersection(bounds).is_some()
-                        && handle.intersection(grown(close, 12)).is_none()
-                })
-                .collect();
-            assert!(!reaching.is_empty(), "vacuous unless a handle reaches in");
-            for handle in reaching {
-                assert!(!hover_raises_an_event(bounds, handle, 3.0), "{handle:?}");
-                assert!(
-                    hover_raises_an_event(bounds, handle, 1.0),
-                    "control {handle:?}"
-                );
-            }
         }
 
         /// The independent review of `#209`, round 1: on a small colour area

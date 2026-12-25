@@ -43,7 +43,9 @@ Until then it is written by hand.
   look for a colour, when that colour appears; or, set to a snapshot of what it shows, when that
   snapshot appears anywhere inside it, or, with *Ignore the background* on (off by default), when
   what stands out in the snapshot does, on any background it still stands out from. The snapshot
-  can also be a PNG or JPEG file, found at exactly its own size. A watch
+  can also be a PNG or JPEG file, found at exactly its own size. Taking a snapshot, with *Take a
+  new snapshot* or by choosing the snapshot setting, flashes the area and shows a card saying the
+  snapshot was taken. A watch
   area starts watching the moment it is made, and `P` or *Pause* in its settings pauses and resumes it. The
   installer carries the OCR runtime and the models; they are not in this repository, and three
   checksummed scripts fetch them before a build can bundle them. (This said "two" scripts until
