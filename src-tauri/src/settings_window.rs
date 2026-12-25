@@ -438,11 +438,14 @@ pub fn settings_choose_folder(app: AppHandle) -> Option<String> {
         .file()
         .set_title(crate::strings::text(crate::strings::Text::SettingsTitle))
         .blocking_pick_folder()
-        .map(|folder| {
-            let folder = folder.to_string();
-            remember_picked(Path::new(&folder));
-            folder
-        })
+        .map(|folder| picked(&folder.to_string()))
+}
+
+/// What the dialog answered: remembered, and handed back unchanged for the
+/// page to show and send with its next save.
+fn picked(folder: &str) -> String {
+    remember_picked(Path::new(folder));
+    folder.to_string()
 }
 
 /// Arms the first-run tour to run again (`ADR-0043` decision 5).
@@ -517,7 +520,9 @@ fn card_look(
 
 #[cfg(test)]
 mod tests {
-    use super::{Facts, MINIMUM_SIZE, SIZE, WINDOW_LABEL, check_save_folder, remember_picked};
+    use super::{
+        Facts, MINIMUM_SIZE, SIZE, WINDOW_LABEL, check_save_folder, picked, remember_picked,
+    };
     use crate::payload_keys::{assert_keys, assert_payload_coverage};
     use crate::settings::Settings;
     use std::path::Path;
@@ -599,7 +604,21 @@ mod tests {
         let refusal = write.find("return Err(error)").expect("and refuses");
         let save = write.find("settings::save(").expect("and saves");
         assert!(check < refusal && refusal < save);
-        assert!(body("pub fn settings_choose_folder(").contains("remember_picked("));
+        assert!(body("pub fn settings_choose_folder(").contains("picked("));
+    }
+
+    /// What the dialog answered is what the page gets back and what the
+    /// check then accepts, so a picker that returned something else, or
+    /// remembered something else, would break choosing a folder.
+    #[test]
+    fn the_folder_the_dialog_returns_is_the_folder_the_check_accepts() {
+        let folder = r"F:\Picked in the dialog";
+        assert!(check_save_folder(&saving_to(Some(folder)), &saving_to(None)).is_err());
+        assert_eq!(picked(folder), folder);
+        assert_eq!(
+            check_save_folder(&saving_to(Some(folder)), &saving_to(None)),
+            Ok(())
+        );
     }
 
     /// Toggling *Show notifications* alone is a card change and shows the
