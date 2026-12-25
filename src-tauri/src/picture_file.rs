@@ -23,9 +23,10 @@ pub(crate) enum Refused {
     Unreadable(String),
 }
 
-/// Reads the image file at `path`.
+/// Reads the image file at `path`, and whether it is a JPEG, by what is in it
+/// and not by its name.
 #[cfg(windows)]
-pub(crate) fn read(path: &std::path::Path) -> Result<RgbaBitmap, Refused> {
+pub(crate) fn read(path: &std::path::Path) -> Result<(RgbaBitmap, bool), Refused> {
     let path = path.to_owned();
     // Its own thread, so COM is started and ended here and nowhere else.
     std::thread::spawn(move || {
@@ -47,7 +48,7 @@ pub(crate) fn read(path: &std::path::Path) -> Result<RgbaBitmap, Refused> {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn read(_path: &std::path::Path) -> Result<RgbaBitmap, Refused> {
+pub(crate) fn read(_path: &std::path::Path) -> Result<(RgbaBitmap, bool), Refused> {
     Err(Refused::Unreadable("only read on Windows".into()))
 }
 
@@ -55,7 +56,7 @@ pub(crate) fn read(_path: &std::path::Path) -> Result<RgbaBitmap, Refused> {
 ///
 /// COM must be started on this thread.
 #[cfg(windows)]
-unsafe fn decode(path: &std::path::Path) -> Result<RgbaBitmap, Refused> {
+unsafe fn decode(path: &std::path::Path) -> Result<(RgbaBitmap, bool), Refused> {
     use windows::Win32::Foundation::GENERIC_READ;
     use windows::Win32::Graphics::Imaging::{
         CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_ContainerFormatPng,
@@ -109,6 +110,7 @@ unsafe fn decode(path: &std::path::Path) -> Result<RgbaBitmap, Refused> {
             .CopyPixels(std::ptr::null(), width * 4, &mut pixels)
             .map_err(unreadable)?;
         RgbaBitmap::from_pixels(uptake_core::geometry::Size::new(width, height), pixels)
+            .map(|picture| (picture, container == GUID_ContainerFormatJpeg))
             .ok_or_else(|| Refused::Unreadable("no pixels".into()))
     }
 }
@@ -149,8 +151,9 @@ mod tests {
     #[test]
     fn a_png_is_read_pixel_for_pixel_with_its_transparency() {
         let png = crate::output::encode_png(&picture()).unwrap_or_else(|e| unreachable!("{e}"));
-        let file = TempFile::new("a.png", &png);
-        let read = read(&file.0).unwrap_or_else(|error| unreachable!("{error:?}"));
+        let file = TempFile::new("a.jpg", &png);
+        let (read, jpeg) = read(&file.0).unwrap_or_else(|error| unreachable!("{error:?}"));
+        assert!(!jpeg, "whatever its name says");
         assert_eq!(read.size(), Size::new(9, 5));
         for (got, was) in read.pixels().chunks(4).zip(picture().pixels().chunks(4)) {
             assert_eq!(got[3], was[3], "its transparency");
@@ -167,7 +170,8 @@ mod tests {
         let jpeg = crate::output::encode_jpeg(&grey).unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!(jpeg[..2], [0xFF, 0xD8], "a JPEG");
         let file = TempFile::new("b.png", &jpeg);
-        let read = read(&file.0).unwrap_or_else(|error| unreachable!("{error:?}"));
+        let (read, is_jpeg) = read(&file.0).unwrap_or_else(|error| unreachable!("{error:?}"));
+        assert!(is_jpeg);
         assert_eq!(read.size(), Size::new(16, 8));
         for pixel in read.pixels().chunks(4) {
             assert!(pixel[..3].iter().all(|c| c.abs_diff(120) <= 2), "{pixel:?}");

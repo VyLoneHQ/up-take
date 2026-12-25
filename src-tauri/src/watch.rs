@@ -1367,22 +1367,24 @@ pub(crate) fn note_watch_chosen(id: AreaId) {
 /// Makes `reference`, a picture from a file, the snapshot area `id` looks for
 /// (roadmap `1.77`). Returns whether it did: not once the area is gone or no
 /// longer a snapshot area, which can happen while the file is being chosen.
+/// `jpeg`: the file is one ([`with_chosen_snapshot`]).
 pub(crate) fn choose_snapshot(
     app: &AppHandle,
     id: AreaId,
     reference: uptake_core::watch::Reference,
+    jpeg: bool,
 ) -> bool {
     {
         let store = app.state::<Mutex<AreaStore>>();
         let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(mut tuning) = store
+        let Some(tuning) = store
             .get(id)
             .filter(|area| area.kind == AreaType::Watch && area.watch == Watch::Snapshot)
             .map(|area| area.tuning)
         else {
             return false;
         };
-        tuning.snapshot = tuning.snapshot.wrapping_add(1);
+        let tuning = with_chosen_snapshot(tuning, jpeg);
         store.set_tuning(id, tuning);
         // Under the store's lock: the loop, which reads the store first and
         // the notes after it, never sees the new number without its picture,
@@ -1396,6 +1398,18 @@ pub(crate) fn choose_snapshot(
     }
     wake(app);
     true
+}
+
+/// An area's settings once a picture from a file is its snapshot: a new
+/// number, and for a JPEG, whose compression changes the pixels it stores,
+/// *Allow small differences* turned on. No other file changes that switch,
+/// and the user may turn it off again.
+fn with_chosen_snapshot(tuning: Tuning, jpeg: bool) -> Tuning {
+    Tuning {
+        snapshot: tuning.snapshot.wrapping_add(1),
+        small_differences: tuning.small_differences || jpeg,
+        ..tuning
+    }
 }
 
 /// Everything noted since the last pass took it.
@@ -1437,6 +1451,7 @@ impl KeptSnapshot {
             self.showing = Some(uptake_core::watch::Judgement {
                 similarity_permille: tuning.similarity_permille,
                 ignore_background: tuning.ignore_background,
+                small_differences: tuning.small_differences,
                 showing: false,
             });
         }
@@ -2644,6 +2659,30 @@ mod tests {
             // Also when a capture under way then finishes.
             crate::watch::keep_stored(id, 1, &reference);
             assert_eq!(crate::watch::stored_snapshot(id, 1), None);
+        }
+
+        /// A JPEG chosen as the snapshot turns *Allow small differences* on,
+        /// also after the user turned it off; a PNG leaves it as it is, and
+        /// nothing but the snapshot's number changes besides.
+        #[test]
+        fn a_chosen_jpeg_allows_small_differences() {
+            use crate::watch::with_chosen_snapshot;
+            let off = uptake_core::watch::Tuning {
+                snapshot: 4,
+                ignore_background: true,
+                ..uptake_core::watch::Tuning::default()
+            };
+            assert!(!off.small_differences, "off as made");
+            let png = with_chosen_snapshot(off, false);
+            assert_eq!(png, uptake_core::watch::Tuning { snapshot: 5, ..off });
+            let on = uptake_core::watch::Tuning {
+                snapshot: 6,
+                small_differences: true,
+                ..off
+            };
+            assert_eq!(with_chosen_snapshot(png, true), on);
+            // Then a PNG: still on.
+            assert!(with_chosen_snapshot(on, false).small_differences);
         }
 
         /// The panel is told that the largest part of a snapshot could go

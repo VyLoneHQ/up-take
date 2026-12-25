@@ -633,9 +633,9 @@ pub fn panel_choose_snapshot(app: AppHandle) -> Result<(), String> {
         return Ok(());
     };
     let why = match crate::picture_file::read(&path) {
-        Ok(picture) => match uptake_core::watch::Reference::from_picture(&picture) {
+        Ok((picture, jpeg)) => match uptake_core::watch::Reference::from_picture(&picture) {
             Some(reference) => {
-                return if crate::watch::choose_snapshot(&app, area, reference) {
+                return if crate::watch::choose_snapshot(&app, area, reference, jpeg) {
                     changed(&app)
                 } else {
                     Ok(())
@@ -957,6 +957,7 @@ mod tests {
                 "snapshot",
                 "colour_from_area",
                 "ignore_background",
+                "small_differences",
             ],
         );
         assert_payload_coverage("panel.rs", include_str!("panel.rs"), &["PanelView"], &[]);

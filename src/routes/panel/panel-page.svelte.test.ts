@@ -102,6 +102,7 @@ const WATCH = {
     snapshot: 0,
     colour_from_area: false,
     ignore_background: false,
+    small_differences: false,
   },
   kinds: ['default', 'screenshot', 'filter', 'upscale', 'ocr', 'watch'],
   ocr: null,
@@ -462,6 +463,30 @@ test('the snapshot mode shows its similarity and takes a new snapshot', async ()
     'panel_set_tuning',
     { tuning: { ...WATCH.tuning, snapshot: 1, similarity_permille: 800 } },
   ]);
+});
+
+// Roadmap 1.77, chosen 2026-12-25: *Allow small differences* is a switch per
+// snapshot area, off until turned on, and only on one.
+test('a snapshot area has an allow-small-differences switch', async () => {
+  render(Page);
+  await settle();
+  expect(document.body.textContent).not.toContain('Allow small differences');
+  replies.set('panel_view', { ...WATCH, watch: 'snapshot' });
+  handlers.get('panel://changed')?.();
+  await settle();
+  const allow = switchNamed('Allow small differences');
+  expect(allow.getAttribute('aria-checked')).toBe('false');
+  allow.click();
+  expect(lastSet()).toEqual([
+    'panel_set_tuning',
+    { tuning: { ...WATCH.tuning, small_differences: true } },
+  ]);
+  await settle();
+  expect(
+    switchNamed('Allow small differences').getAttribute('aria-checked'),
+  ).toBe('true');
+  switchNamed('Allow small differences').click();
+  expect(lastSet()).toEqual(['panel_set_tuning', { tuning: WATCH.tuning }]);
 });
 
 // Roadmap 1.77, the founder's choice of 2026-12-17: *Ignore the background*
