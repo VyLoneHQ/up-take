@@ -1,7 +1,25 @@
 // @vitest-environment jsdom
 
 /** The settings window's page, rendered: what it does with a changed setting
- * that no model test can see. */
+ * that no model test can see.
+ *
+ * # Workflow check
+ *
+ * 1. Cost of one run: about 2.5 s (2.34 to 2.73 s, three runs of this file
+ *    alone), most of it starting the DOM, not the test. No money.
+ * 2. Whether it can finish: it renders one page against mocked Tauri calls,
+ *    with no process, network or window, so it ends in seconds. Three of three
+ *    runs finished.
+ * 3. The total: it runs with the web job's one `vitest run` on each push to a
+ *    pull request, on main and in the merge queue; say 300 runs a month, so
+ *    about 750 s, 12 minutes of runner time a month.
+ * 4. Nothing done twice: it adds a file to the existing run, not a run. The
+ *    source-level check (`src/lib/recording-accent.test.ts`) reads the style
+ *    rules and this one proves the page puts the class on; neither sees the
+ *    other's half.
+ * 5. Cheapest version: `pnpm vitest run src/routes/settings`, the one file.
+ *    A lighter test would not render the page.
+ * 6. It stops when it fails, or after the runner's timeout; no retry. */
 
 import { cleanup, render } from '@testing-library/svelte';
 import { tick } from 'svelte';

@@ -37,6 +37,13 @@ test('the blue and the red are the founder-approved ones, and are used', () => {
   );
   expect(value(overlay, '.monitor-frame', 'border')).toContain('var(--frame)');
   expect(value(settings, '.window', '--accent')).toContain('var(--accent-rgb)');
+  // The lighter shade active tabs and segments use, in both states.
+  expect(value(settings, '.window', '--accent-bright')).toBe(
+    'rgb(160, 210, 255)',
+  );
+  expect(value(settings, '.window.recording', '--accent-bright')).toBe(
+    'rgb(255, 160, 154)',
+  );
 });
 
 test('the red is not the blue', () => {
@@ -62,7 +69,10 @@ test('no area and no legend swatch follows the setting', () => {
     ['watch', 'rgba(120, 225, 170, 0.85)'],
   ];
   for (const [tone, colour] of tones) {
-    const rule = swatches.find((text) => text.includes(`data-tone='${tone}'`));
+    // The last rule for the tone is the one that applies.
+    const rule = swatches
+      .filter((text) => text.includes(`data-tone='${tone}'`))
+      .at(-1);
     expect(rule, tone).toContain(`background: ${colour};`);
   }
   for (const rule of swatches) expect(rule).not.toContain('var(--accent');

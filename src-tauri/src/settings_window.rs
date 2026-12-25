@@ -4,9 +4,10 @@
 //! # Why a second window and not a panel on the overlay
 //!
 //! The overlay is transparent, undecorated, click-through where an area is not,
-//! and excluded from capture. A settings pane drawn inside it would inherit all
-//! four, and the last one means a user could not screenshot their own settings
-//! to ask a question about them. It is also the one surface that must survive
+//! and excluded from capture by default (the switch *Show UP-TAKE in screen
+//! recordings* lifts that). A settings pane drawn inside it would inherit all
+//! four, and the last one means that, with the default, a user could not
+//! screenshot their own settings to ask a question about them. It is also the one surface that must survive
 //! `Esc`, which the overlay's state machine uses to hand the screen back.
 //!
 //! # It is an ordinary window on purpose

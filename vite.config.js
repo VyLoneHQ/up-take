@@ -80,8 +80,7 @@ export default defineConfig(async () => ({
   // the latter, which would have been a claim no run supported.
   //
   // ⚠️ **The DOM environment is NOT set here, on purpose.** It is a
-  // `// @vitest-environment jsdom` docblock in each file that needs it (the
-  // overlay's and the settings window's page tests), so
+  // `// @vitest-environment jsdom` docblock in each file that needs it, so
   // the DOM-free suite over `src/lib/**` keeps running in node at the speed
   // `I-23` names as worth protecting. Setting `environment: 'jsdom'` here would
   // make every pure helper test pay for a DOM it never touches.
