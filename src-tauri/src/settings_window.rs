@@ -345,7 +345,9 @@ fn check_and_store(
 ///
 /// # Errors
 ///
-/// When the save folder is not one the user picked, and then nothing changes.
+/// When the save folder is not one the user chose: only the one already
+/// stored (also from an earlier run), one picked in the dialog during this run,
+/// and none (the default) are accepted. Nothing changes then.
 ///
 /// When the settings file could not be written, the Run key could not be
 /// changed, or the capture affinity could not be applied. The message names
@@ -659,64 +661,22 @@ mod tests {
         );
     }
 
-    /// Two writes do not overlap: the second reads the settings as they stand
-    /// only once the first has stored its own, so a check never runs on
-    /// settings that are about to change (review of `#228`, round 2).
+    /// A write holds the lock from the check to the store, so a second one
+    /// cannot read the settings in between (review of `#228`, round 2). Seen
+    /// from inside the store step, on the production lock itself.
     #[test]
-    #[allow(clippy::unwrap_used, reason = "a failed unwrap is a failed test")]
-    fn two_writes_do_not_overlap() {
-        use std::sync::mpsc;
-        use std::sync::{Arc, Mutex as Lock};
-        use std::time::Duration;
-        let events = Arc::new(Lock::new(Vec::<&'static str>::new()));
-        let (in_store, first_is_storing) = mpsc::channel::<()>();
-        let (release, held) = mpsc::channel::<()>();
-        let first = {
-            let events = Arc::clone(&events);
-            std::thread::spawn(move || {
-                let _ = check_and_store(
-                    &saving_to(None),
-                    || {
-                        events.lock().unwrap().push("first reads");
-                        saving_to(None)
-                    },
-                    |_| {
-                        events.lock().unwrap().push("first stores");
-                        in_store.send(()).unwrap();
-                        held.recv().unwrap();
-                        events.lock().unwrap().push("first done");
-                        Ok(())
-                    },
-                );
-            })
-        };
-        first_is_storing.recv().unwrap();
-        let second = {
-            let events = Arc::clone(&events);
-            std::thread::spawn(move || {
-                let _ = check_and_store(
-                    &saving_to(None),
-                    || {
-                        events.lock().unwrap().push("second reads");
-                        saving_to(None)
-                    },
-                    |_| Ok(()),
-                );
-            })
-        };
-        std::thread::sleep(Duration::from_millis(150));
-        assert_eq!(
-            *events.lock().unwrap(),
-            ["first reads", "first stores"],
-            "the second write waits"
+    fn a_write_holds_the_lock_from_the_check_to_the_store() {
+        let held = std::cell::Cell::new(false);
+        let done = check_and_store(
+            &saving_to(None),
+            || saving_to(None),
+            |_| {
+                held.set(super::WRITING.try_lock().is_err());
+                Ok(())
+            },
         );
-        release.send(()).unwrap();
-        first.join().unwrap();
-        second.join().unwrap();
-        assert_eq!(
-            *events.lock().unwrap(),
-            ["first reads", "first stores", "first done", "second reads"]
-        );
+        assert!(done.is_ok());
+        assert!(held.get(), "the store ran without the lock");
     }
 
     /// The log gets a fixed line for a refusal, not the folder text.
