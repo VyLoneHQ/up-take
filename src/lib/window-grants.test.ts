@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import announcerSource from '../../node_modules/@sveltejs/kit/src/runtime/components/root.svelte?raw';
+import shellCss from '../../static/shell.css?raw';
 import appHtml from '../app.html?raw';
 
 /**
@@ -9,6 +11,22 @@ import appHtml from '../app.html?raw';
  * Both fail quietly when they are wrong. A command missing from a capability is
  * a button that does nothing, and a picture missing from the policy is an area
  * that stays blank. A grant too many shows nowhere at all.
+ *
+ * # Workflow check
+ *
+ * 1. Cost of one run: about 1.0 s (median 0.99 s of five warm runs of this
+ *    file alone, 0.93 to 1.22 s), almost all of it loading the sources it reads.
+ *    No money, none of anyone's time.
+ * 2. Whether it can finish: it reads files and compares lists, with no
+ *    process, network or window, so it ends in about a second.
+ * 3. The total: about 1 s a run, and the web job runs on every push and pull
+ *    request, say 300 runs a month, so about 5 minutes of runner time a month.
+ * 4. Nothing done twice: it is part of the web job's one `vitest run`, not a
+ *    second run. The packaged app's own smoke test checks that a window starts,
+ *    not that its grants match its page, so neither makes the other needless.
+ * 5. Cheapest version: this one, a test in the run that already exists. A
+ *    script outside vitest would be a second step to start for the same files.
+ * 6. It stops when it fails, and runs once per web job, no retry.
  */
 const read = <T>(files: Record<string, unknown>) => files as Record<string, T>;
 
@@ -109,13 +127,46 @@ const sorted = (names: Iterable<string>) => [...new Set(names)].sort();
 
 /** The UP-TAKE commands a file names in a string, its comments left out. */
 function commandsNamedIn(source: string, known: Set<string>): string[] {
-  const code = source
-    .replace(/<!--[\s\S]*?-->|\/\*[\s\S]*?\*\//g, '')
-    .replace(/^\s*\/\/.*$/gm, '');
+  const code = withoutComments(source);
   return [...code.matchAll(/['"`](\w+)['"`]/g)]
     .map((m) => m[1])
     .filter((name) => known.has(name));
 }
+
+/** What a file strips of comments. */
+function withoutComments(source: string): string {
+  return source
+    .replace(/<!--[\s\S]*?-->|\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '');
+}
+
+/** The names a file hands to `invoke` as a plain string. A call whose name is
+ * a variable is not seen here, and the names that reach it are still found
+ * by [`commandsNamedIn`]. */
+function invokedNames(source: string): string[] {
+  return [
+    ...withoutComments(source).matchAll(
+      /\binvoke(?:<[^()]*?>)?\(\s*(['"`])(\w+)\1/g,
+    ),
+  ].map((m) => m[2]);
+}
+
+/** The core permissions a page's own code asks for: events it listens to,
+ * its window shown, its title bar dragged. */
+function corePermissionsNeededBy(source: string): string[] {
+  const code = withoutComments(source);
+  const needs: string[] = [];
+  if (/\blisten(?:<[^()]*?>)?\(/.test(code))
+    needs.push('core:event:allow-listen', 'core:event:allow-unlisten');
+  if (/getCurrentWindow\(\)\.show\(/.test(code))
+    needs.push('core:window:allow-show');
+  if (/data-tauri-drag-region/.test(code))
+    needs.push('core:window:allow-start-dragging');
+  return needs;
+}
+
+/** The two commands only a debug build registers (`lib.rs` says why). */
+const DEBUG_ONLY = ['overlay_report_freeze_latency', 'overlay_report_scale'];
 
 const permissionsOf = (capability: string) => {
   const file = CAPABILITIES[`../../src-tauri/capabilities/${capability}.json`];
@@ -132,8 +183,19 @@ describe('the commands each window may call', () => {
   it('names every registered command in build.rs, and no other', () => {
     const lists = handlerLists();
     expect(lists).toHaveLength(2);
-    for (const list of lists) expect(list.length).toBeGreaterThan(40);
-    expect(sorted(manifest)).toEqual(sorted(lists.flat()));
+    // The debug list comes first, under its own `cfg`; the release list holds
+    // every command but the two that only a debug build has.
+    expect(rust('src/lib.rs')).toMatch(
+      /#\[cfg\(debug_assertions\)\]\s*\{\s*tauri::generate_handler!\[/,
+    );
+    const [debug, release] = lists;
+    expect(sorted(debug)).toEqual(sorted(manifest));
+    expect(sorted(release)).toEqual(
+      sorted(manifest.filter((name) => !DEBUG_ONLY.includes(name))),
+    );
+    for (const name of DEBUG_ONLY) expect(known.has(name), name).toBe(true);
+    expect(debug).toHaveLength(new Set(debug).size);
+    expect(release).toHaveLength(new Set(release).size);
     expect(manifest).toHaveLength(known.size);
   });
 
@@ -164,6 +226,50 @@ describe('the commands each window may call', () => {
       );
     },
   );
+
+  it('has every call to invoke name a registered command', () => {
+    const calls = Object.entries(PAGES)
+      .filter(([path]) => !path.includes('.test.'))
+      .flatMap(([path, source]) =>
+        invokedNames(source).map((name) => ({ path, name })),
+      );
+    expect(calls.length).toBeGreaterThan(20);
+    expect(calls.filter(({ name }) => !known.has(name))).toEqual([]);
+  });
+
+  it('sees a misspelt name in a call to invoke', () => {
+    expect(invokedNames("invoke<Facts>('settings_facst')")).toEqual([
+      'settings_facst',
+    ]);
+    expect(invokedNames('await invoke(\n  `panel_view`,\n)')).toEqual([
+      'panel_view',
+    ]);
+    expect(invokedNames("// invoke('settings_read')")).toEqual([]);
+  });
+
+  it.each(WINDOWS)(
+    'grants $capability the core permissions its page asks for, and no more',
+    ({ capability, pages }) => {
+      const needed = pages.flatMap((page) =>
+        corePermissionsNeededBy(PAGES[page] ?? ''),
+      );
+      const granted = permissionsOf(capability).filter((p) =>
+        p.startsWith('core:'),
+      );
+      expect(sorted(granted)).toEqual(sorted(needed));
+    },
+  );
+
+  it('uses no part of the window or event interface that it does not know', () => {
+    for (const [path, source] of Object.entries(PAGES)) {
+      if (path.includes('.test.')) continue;
+      const code = withoutComments(source);
+      for (const [, module] of code.matchAll(/from '@tauri-apps\/api\/(\w+)'/g))
+        expect(['core', 'event', 'window'], path).toContain(module);
+      for (const [, method] of code.matchAll(/getCurrentWindow\(\)\.(\w+)\(/g))
+        expect(method, path).toBe('show');
+    }
+  });
 
   it('finds every file that calls a command', () => {
     const owned = new Set<string>(WINDOWS.flatMap((w) => [...w.pages]));
@@ -244,13 +350,56 @@ describe('the content policy', () => {
       /pub const SCHEME: &str = "([^"]+)"/,
     )?.[1];
     expect(scheme).toBeTruthy();
-    // `pin_url`'s two forms, and the still the picker's page makes a URL of.
     expect(sources('img-src')).toEqual([
       "'self'",
       'blob:',
       `${scheme}:`,
       `http://${scheme}.localhost`,
     ]);
+    // And the policy covers the addresses the app really makes: the forms
+    // `pin_url` and the picker's `still_url` put in a page, read from the code
+    // that builds them.
+    for (const file of ['src/captures.rs', 'src/freeze.rs']) {
+      const forms = [
+        ...withoutComments(rust(file).split('#[cfg(test)]')[0]).matchAll(
+          /format!\("([^"]*localhost[^"]*)"/g,
+        ),
+      ].map((m) =>
+        m[1]
+          .replaceAll('{SCHEME}', scheme ?? '')
+          .replaceAll('{}', scheme ?? ''),
+      );
+      expect(forms, file).toHaveLength(2);
+      for (const form of forms) {
+        const origin = form.match(/^([\w-]+):\/\/([^/]+)/);
+        expect(origin, form).not.toBeNull();
+        const [, kind, host] = origin ?? [];
+        // `http://<scheme>.localhost` is the Windows form, a plain origin;
+        // `<scheme>://localhost` the form of other systems, a whole scheme.
+        const allowed = kind === 'http' ? `http://${host}` : `${kind}:`;
+        expect(sources('img-src'), form).toContain(allowed);
+      }
+    }
+  });
+
+  it("gives SvelteKit's announcer the style it carries, which the policy refuses", () => {
+    const attribute = announcerSource.match(
+      /id="svelte-announcer"[\s\S]*?style="([^"]+)"/,
+    )?.[1];
+    expect(attribute).toBeTruthy();
+    const rule = shellCss.match(/#svelte-announcer\s*\{([^}]*)\}/)?.[1] ?? '';
+    const normal = (text: string) => text.replace(/\s+/g, ' ').trim();
+    const declared = normal(rule)
+      .split(';')
+      .map((d) => normal(d).replace(/\s*:\s*/, ': '))
+      .filter(Boolean);
+    const wanted = (attribute ?? '')
+      .split(';')
+      .map((d) => normal(d).replace(/\s*:\s*/, ': '))
+      .filter(Boolean);
+    expect(wanted.length).toBeGreaterThan(5);
+    for (const declaration of wanted)
+      expect(declared, declaration).toContain(declaration);
   });
 
   it('meets no inline style, which it would refuse', () => {
