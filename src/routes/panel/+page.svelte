@@ -688,6 +688,27 @@ onMount(() => {
           <span>{text(language, 'panel.watch.snapshot.ignore_background')}</span>
           <span class="switch" aria-hidden="true"></span>
         </div>
+        <!-- Roadmap 1.77, chosen 2026-12-25: a switch per area; Rust turns it
+             on when the chosen image is a JPEG. -->
+        <div
+          class="toggle"
+          class:on={tuning.small_differences}
+          role="switch"
+          tabindex="0"
+          aria-checked={tuning.small_differences}
+          onclick={() => {
+            setTuning({ small_differences: !tuning.small_differences });
+            done();
+          }}
+          onkeydown={(event) =>
+            onSwitchKey(event, () => {
+              setTuning({ small_differences: !tuning.small_differences });
+              done();
+            })}
+        >
+          <span>{text(language, 'panel.watch.snapshot.small_differences')}</span>
+          <span class="switch" aria-hidden="true"></span>
+        </div>
       {/if}
       {#if view.watch !== 'fills' && view.watch !== 'snapshot'}
       <label class="field">

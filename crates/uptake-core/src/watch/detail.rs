@@ -43,6 +43,11 @@
 //!   the mark itself fits in the reading, whether or not the rest of the
 //!   snapshot would.
 //!
+//! With *Allow small differences* on, a snapshot not found so is searched for
+//! once more in the same way with both pictures averaged ([`Averaged`]), each
+//! pixel with its neighbours: a look then costs about two and a half times as
+//! much. Off, nothing is averaged ([`Detail::search_with`]).
+//!
 //! # The limits, stated
 //!
 //! - A search that reaches its cap ([`READ_BUDGET`]) goes on at later
@@ -56,7 +61,9 @@
 //! - The comparison is pixel for pixel. The same icon drawn a fraction of a
 //!   pixel further along has other pixels all along its lines, and is not
 //!   found; nor is one under noise of more than the rule's tolerance, as in a
-//!   compressed video.
+//!   compressed video. *Allow small differences* finds most compressed ones
+//!   and those under noise of some 8 levels, not those drawn a fraction of a
+//!   pixel off, and takes one changed letter or digit for the same more often.
 //! - With *Ignore the background* on, a mark on a background of nearly its
 //!   own colour (by the comparison rule the two do not differ) has nothing to
 //!   be told by, and is not found. Nor is one that blends in along more of its
@@ -83,12 +90,37 @@ pub(super) const APART: i64 = 2;
 
 /// What one search of a reading found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Search {
+pub(crate) enum Search<At = usize> {
     Found,
     Absent,
     /// The search stopped at its cap ([`READ_BUDGET`]) after checking this
     /// many positions; the same reading searched again goes on from there.
-    Unfinished(usize),
+    Unfinished(At),
+}
+
+/// How far the search of one reading got: the positions checked pixel by
+/// pixel, and those checked in the averaged pictures (*Allow small
+/// differences*, [`Detail::search_with`]); `None` for one that is finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Progress {
+    exact: Option<usize>,
+    average: Option<usize>,
+}
+
+impl Progress {
+    pub(crate) const START: Self = Self {
+        exact: Some(0),
+        average: Some(0),
+    };
+
+    /// So far pixel by pixel, with nothing left to look at in the averages.
+    #[cfg(test)]
+    pub(crate) const fn exact(checked: usize) -> Self {
+        Self {
+            exact: Some(checked),
+            average: None,
+        }
+    }
 }
 
 /// With *Ignore the background*, how many of the nearest positions are
@@ -142,6 +174,8 @@ thread_local! {
     /// How often this thread ranked a reading's positions
     /// ([`Detail::scores`]), most of what a search costs.
     static TEST_RANKINGS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// How many pictures this thread averaged ([`Averaged::of`]).
+    pub(super) static TEST_AVERAGES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// A snapshot's pixels at full size, and which of them make up its mark.
@@ -154,8 +188,9 @@ pub(super) struct Detail {
     /// Colour of every pixel, row-major.
     pub(super) colour: Vec<[u8; 3]>,
     /// Pixels that stand out from the snapshot's background: the level most
-    /// of its pixels have, and that level's average colour. They must match
-    /// on their own, so a blank page is never taken for a mark on one.
+    /// pixels of its largest group of near colours have, and their average
+    /// colour. They must match on their own, so a blank page is never taken
+    /// for a mark on one.
     pub(super) mark: Vec<bool>,
     /// Pixels the search may compare: every pixel no window of UP-TAKE's hid
     /// when the snapshot was taken. With *Ignore the background* on, only
@@ -176,6 +211,9 @@ pub(super) struct Detail {
     /// The snapshot's colours with the largest part of its mark gone
     /// ([`Self::holds_without_its_largest_part`]), made when first asked for.
     without_part: OnceLock<Vec<[u8; 3]>>,
+    /// This snapshot averaged ([`Averaged`]), as *Allow small differences*
+    /// compares it; made when first asked for.
+    average: OnceLock<Arc<Detail>>,
 }
 
 /// A snapshot's known pixels by index ([`Detail::listed`]): the mark's
@@ -254,12 +292,14 @@ fn stops(sample: usize, lost_permille: u64) -> Vec<(usize, usize)> {
 const TOGETHER: i64 = 2;
 
 /// A snapshot's own picture with other colours.
-struct Without<'a> {
+struct Own<'a> {
     detail: &'a Detail,
     colour: &'a [[u8; 3]],
+    /// Whether the pixels a cut-out picture leaves clear can be read.
+    clear_shows: bool,
 }
 
-impl Picture for Without<'_> {
+impl Picture for Own<'_> {
     fn size(&self) -> (u32, u32) {
         (self.detail.width, self.detail.height)
     }
@@ -273,9 +313,153 @@ impl Picture for Without<'_> {
     }
 
     fn hidden_at(&self, x: u32, y: u32) -> bool {
-        // A cut-out picture's clear pixels are compared nowhere, but its edge
-        // is judged by them.
-        self.detail.alpha.is_none() && !self.detail.mask[(y * self.detail.width + x) as usize]
+        let known = self.detail.mask[(y * self.detail.width + x) as usize];
+        let clear_shows = self.clear_shows && self.detail.alpha.is_some();
+        !known && !clear_shows
+    }
+
+    fn colours(&self) -> &[[u8; 3]] {
+        self.colour
+    }
+}
+
+/// A picture with every pixel the average of itself and its neighbours, at
+/// most nine, those that are hidden left out: what *Allow small differences*
+/// compares besides the picture itself (roadmap `1.77`). Compression and
+/// noise make single pixels differ and hardly move an average.
+struct Averaged {
+    size: (u32, u32),
+    luma: Vec<u8>,
+    colour: Vec<[u8; 3]>,
+    hidden: Option<Vec<bool>>,
+}
+
+impl Averaged {
+    fn of(picture: &impl Picture) -> Self {
+        #[cfg(test)]
+        TEST_AVERAGES.with(|made| made.set(made.get() + 1));
+        let size = picture.size();
+        let (w, h) = (size.0 as usize, size.1 as usize);
+        let from = picture.colours();
+        let mut colour = vec![[0_u8; 3]; w * h];
+        // The sums of three beside each other, of the last three rows: a
+        // running sum down the picture then costs one row each.
+        let mut rows: [Vec<u16>; 3] = std::array::from_fn(|_| vec![0; w * 3]);
+        for y in 0..=h {
+            if y < h {
+                sum_across(from[y * w..(y + 1) * w].as_flattened(), &mut rows[y % 3]);
+            } else {
+                rows[y % 3].fill(0);
+            }
+            if y == 0 {
+                continue;
+            }
+            // The row before is complete. Its first has no row above it.
+            let to = colour[(y - 1) * w..y * w].as_flattened_mut();
+            let down = 1 + usize::from(y > 1) + usize::from(y < h);
+            let [a, b, c] = &rows;
+            for (((to, a), b), c) in to.iter_mut().zip(a).zip(b).zip(c) {
+                *to = share(a + b + c, down * 3);
+            }
+            // The first and the last of a row have a neighbour less.
+            for x in [0, w - 1] {
+                let across = 1 + usize::from(x > 0) + usize::from(x + 1 < w);
+                for at in x * 3..x * 3 + 3 {
+                    to[at] = share(a[at] + b[at] + c[at], down * across);
+                }
+            }
+        }
+        let hidden = picture.hides_any().then(|| {
+            (0..size.1)
+                .flat_map(|y| (0..size.0).map(move |x| (x, y)))
+                .map(|(x, y)| picture.hidden_at(x, y))
+                .collect::<Vec<_>>()
+        });
+        if let Some(hidden) = &hidden {
+            leave_out(hidden, from, &mut colour, w);
+        }
+        Self {
+            size,
+            luma: colour.iter().map(|&colour| luma_of(colour)).collect(),
+            colour,
+            hidden,
+        }
+    }
+}
+
+/// `sum` shared out over `count`, at most nine values of a byte, rounded
+/// down: by a multiplication, which many are done of at a time.
+fn share(sum: u16, count: usize) -> u8 {
+    const BY: [u32; 10] = [
+        0, 65536, 32768, 21846, 16384, 13108, 10923, 9363, 8192, 7282,
+    ];
+    ((u32::from(sum) * BY[count]) >> 16) as u8
+}
+
+/// The sum of each value of a row of colours with the same channel of the
+/// pixels left and right of it.
+fn sum_across(from: &[u8], to: &mut [u16]) {
+    for (to, &here) in to.iter_mut().zip(from) {
+        *to = u16::from(here);
+    }
+    for (to, &right) in to.iter_mut().zip(from.iter().skip(3)) {
+        *to += u16::from(right);
+    }
+    for (to, &left) in to.iter_mut().skip(3).zip(from) {
+        *to += u16::from(left);
+    }
+}
+
+/// Averages anew the pixels of `colour`, `w` in a row, with a hidden one
+/// beside them, leaving those out.
+fn leave_out(hidden: &[bool], from: &[[u8; 3]], colour: &mut [[u8; 3]], w: usize) {
+    let h = hidden.len() / w.max(1);
+    let round = |x: usize, y: usize| {
+        (y.saturating_sub(1)..(y + 2).min(h))
+            .flat_map(move |b| (x.saturating_sub(1)..(x + 2).min(w)).map(move |a| b * w + a))
+    };
+    for y in 0..h {
+        for x in 0..w {
+            if hidden[y * w + x] || !round(x, y).any(|at| hidden[at]) {
+                continue;
+            }
+            let (mut sum, mut count) = ([0_u16; 3], 0);
+            for at in round(x, y).filter(|&at| !hidden[at]) {
+                for (sum, channel) in sum.iter_mut().zip(from[at]) {
+                    *sum += u16::from(channel);
+                }
+                count += 1;
+            }
+            colour[y * w + x] = sum.map(|sum| share(sum, count));
+        }
+    }
+}
+
+impl Picture for Averaged {
+    fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    fn luma_at(&self, x: u32, y: u32) -> u8 {
+        self.luma[(y * self.size.0 + x) as usize]
+    }
+
+    fn colour_of(&self, x: u32, y: u32) -> [u8; 3] {
+        self.colour[(y * self.size.0 + x) as usize]
+    }
+
+    fn hidden_at(&self, x: u32, y: u32) -> bool {
+        self.hidden
+            .as_ref()
+            .is_some_and(|hidden| hidden[(y * self.size.0 + x) as usize])
+    }
+
+    fn colours(&self) -> &[[u8; 3]] {
+        &self.colour
+    }
+
+    fn hides_any(&self) -> bool {
+        self.hidden.is_some()
     }
 }
 
@@ -296,6 +480,7 @@ impl Clone for Detail {
             alpha: self.alpha.clone(),
             spectra: Mutex::new(None),
             without_part: OnceLock::new(),
+            average: OnceLock::new(),
         }
     }
 }
@@ -356,6 +541,12 @@ pub(super) trait Picture {
     fn luma_at(&self, x: u32, y: u32) -> u8;
     fn colour_of(&self, x: u32, y: u32) -> [u8; 3];
     fn hidden_at(&self, x: u32, y: u32) -> bool;
+    /// Every pixel's colour, row-major.
+    fn colours(&self) -> &[[u8; 3]];
+    /// Whether [`Self::hidden_at`] can be true anywhere.
+    fn hides_any(&self) -> bool {
+        true
+    }
 }
 
 impl Detail {
@@ -392,6 +583,7 @@ impl Detail {
             alpha: None,
             spectra: Mutex::new(None),
             without_part: OnceLock::new(),
+            average: OnceLock::new(),
         };
         detail.order = detail.listed();
         detail.mark_box = detail.mark_extents();
@@ -412,6 +604,7 @@ impl Detail {
         self.mark_box = self.mark_extents();
         self.spectra = Mutex::new(None);
         self.without_part = OnceLock::new();
+        self.average = OnceLock::new();
         self
     }
 
@@ -425,8 +618,9 @@ impl Detail {
         &self,
         needed_permille: u16,
         only_mark: bool,
+        small_differences: bool,
     ) -> bool {
-        let without = Without {
+        let without = Own {
             detail: self,
             colour: self.without_part.get_or_init(|| {
                 let mut colour = self.colour.clone();
@@ -443,9 +637,37 @@ impl Detail {
                 }
                 colour
             }),
+            // A cut-out picture's clear pixels are compared nowhere, but its
+            // edge is judged by them.
+            clear_shows: true,
         };
         let only_mark = only_mark || self.alpha.is_some();
         self.matches_at(&without, 0, 0, needed_permille, only_mark)
+            || small_differences
+                && self.average().matches_at(
+                    &Averaged::of(&without),
+                    0,
+                    0,
+                    needed_permille,
+                    only_mark,
+                )
+    }
+
+    /// See [`Self::average`]. Only what is known of it is averaged: the
+    /// opaque pixels of a cut-out picture, and none a window hid.
+    fn average(&self) -> &Self {
+        self.average.get_or_init(|| {
+            let averaged = Averaged::of(&Own {
+                detail: self,
+                colour: &self.colour,
+                clear_shows: false,
+            });
+            let average = Self::of(&averaged, (0, 0), (self.width, self.height));
+            Arc::new(match &self.alpha {
+                Some(alpha) => average.cut_out(alpha.clone()),
+                None => average,
+            })
+        })
     }
 
     /// The most of the mark's pixels that lie together, no more than
@@ -800,6 +1022,46 @@ impl Detail {
     #[cfg(test)]
     fn found_in_by_rank(&self, picture: &impl Picture, needed_permille: u16) -> bool {
         self.found_by_rule(picture, needed_permille, 0, u64::MAX) == Search::Found
+    }
+
+    /// [`Self::search`], and with `small_differences` (*Allow small
+    /// differences*, roadmap `1.77`) also the same search with both pictures
+    /// averaged ([`Averaged`]): the snapshot is there if either finds it.
+    /// Each has its own cap and goes on from where it stopped. Without it,
+    /// [`Self::search`] and nothing else.
+    pub(super) fn search_with(
+        &self,
+        picture: &impl Picture,
+        first: (u32, u32),
+        needed_permille: u16,
+        (only_mark, small_differences): (bool, bool),
+        from: Progress,
+    ) -> Search<Progress> {
+        let exact = from.exact.map_or(Search::Absent, |from| {
+            self.search(picture, first, needed_permille, only_mark, from)
+        });
+        let average = match from.average {
+            Some(from) if small_differences && exact != Search::Found => self.average().search(
+                &Averaged::of(picture),
+                first,
+                needed_permille,
+                only_mark,
+                from,
+            ),
+            _ => Search::Absent,
+        };
+        let stopped = |search| match search {
+            Search::Unfinished(at) => Some(at),
+            _ => None,
+        };
+        match (exact, average) {
+            (Search::Found, _) | (_, Search::Found) => Search::Found,
+            (Search::Absent, Search::Absent) => Search::Absent,
+            _ => Search::Unfinished(Progress {
+                exact: stopped(exact),
+                average: stopped(average),
+            }),
+        }
     }
 
     /// [`Self::found_in`], told how far an unfinished search of the same
@@ -1539,13 +1801,58 @@ fn differs(picture: &impl Picture, x: u32, y: u32, luma: u8, colour: [u8; 3]) ->
             .any(|(&a, b)| a.abs_diff(b) > COLOUR_DELTA)
 }
 
-/// Which pixels stand out from the background: the brightness most pixels
-/// have, and the average colour of the pixels at it that are near the colour
-/// most of them have. The same rule the
-/// squares used ([`super::Reference`]), at the pixel.
+/// The known pixels of the group of near colours that holds most of them:
+/// the page, whatever else shares its brightness, and also when noise or a
+/// gradient gives each of its pixels a colour of its own. Colours are counted
+/// in steps of [`GROUP`] a channel, a step together with its neighbours.
+fn largest_group(colour: &[[u8; 3]], known: &[bool]) -> Vec<bool> {
+    const GROUP: usize = 16;
+    const STEPS: usize = 256 / GROUP;
+    let step = |c: &[u8; 3]| c.map(|channel| usize::from(channel) / GROUP);
+    let index = |[r, g, b]: [usize; 3]| (r * STEPS + g) * STEPS + b;
+    let mut own = vec![0_u64; STEPS * STEPS * STEPS];
+    for (c, _) in colour.iter().zip(known).filter(|(_, k)| **k) {
+        own[index(step(c))] += 1;
+    }
+    let near = |at: usize| at.saturating_sub(1)..(at + 2).min(STEPS);
+    let mut largest = ((0, 0), [0; 3]);
+    for r in 0..STEPS {
+        for g in 0..STEPS {
+            for b in 0..STEPS {
+                let mut around = 0;
+                for r in near(r) {
+                    for g in near(g) {
+                        around += near(b).map(|b| own[index([r, g, b])]).sum::<u64>();
+                    }
+                }
+                // Of steps with the same pixels around them, the fullest.
+                let held = (around, own[index([r, g, b])]);
+                if held > largest.0 {
+                    largest = (held, [r, g, b]);
+                }
+            }
+        }
+    }
+    colour
+        .iter()
+        .zip(known)
+        .map(|(c, &k)| {
+            k && step(c)
+                .iter()
+                .zip(largest.1)
+                .all(|(a, b)| a.abs_diff(b) <= 1)
+        })
+        .collect()
+}
+
+/// Which pixels stand out from the background: of the largest group of near
+/// colours ([`largest_group`]), the brightness most of its pixels have, and
+/// the average colour of the pixels at it that are near the colour most of
+/// them have. The squares ([`super::Reference`]) judge by brightness alone.
 fn marks(luma: &[u8], colour: &[[u8; 3]], known: &[bool]) -> Vec<bool> {
+    let page = largest_group(colour, known);
     let mut levels = [0_u64; 256];
-    for (&level, _) in luma.iter().zip(known).filter(|(_, k)| **k) {
+    for (&level, _) in luma.iter().zip(&page).filter(|(_, p)| **p) {
         levels[usize::from(level)] += 1;
     }
     let background = levels
@@ -1559,8 +1866,8 @@ fn marks(luma: &[u8], colour: &[[u8; 3]], known: &[bool]) -> Vec<bool> {
     let at_background = || {
         luma.iter()
             .zip(colour)
-            .zip(known)
-            .filter(move |&((&level, _), &k)| k && level == background)
+            .zip(&page)
+            .filter(move |&((&level, _), &p)| p && level == background)
             .map(|((_, c), _)| c)
     };
     let mut shares = std::collections::HashMap::<[u8; 3], u64>::new();
@@ -1671,7 +1978,7 @@ pub(super) const fn luma_of([r, g, b]: [u8; 3]) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Detail, Picture};
+    use super::{Averaged, Detail, Picture, Progress, Search, TEST_AVERAGES, TEST_BUDGET, share};
 
     /// A plain picture for the tests: colours, row-major, and hidden pixels.
     struct Plain {
@@ -1722,6 +2029,9 @@ mod tests {
         fn hidden_at(&self, x: u32, y: u32) -> bool {
             self.hidden[(y * self.width + x) as usize]
         }
+        fn colours(&self) -> &[[u8; 3]] {
+            &self.colour
+        }
     }
 
     const PAGE: [u8; 3] = [240, 240, 240];
@@ -1757,13 +2067,13 @@ mod tests {
         let large = page_with_a_mark(300, 160, (120, 60), 12);
         let large = Detail::of(&large, (0, 0), (300, 160));
         for only_mark in [false, true] {
-            assert!(large.holds_without_its_largest_part(950, only_mark));
-            assert!(!large.holds_without_its_largest_part(990, only_mark));
+            assert!(large.holds_without_its_largest_part(950, only_mark, false));
+            assert!(!large.holds_without_its_largest_part(990, only_mark, false));
         }
         let close = page_with_a_mark(30, 30, (5, 5), 20);
         let close = Detail::of(&close, (0, 0), (30, 30));
-        assert!(!close.holds_without_its_largest_part(950, false));
-        assert!(!close.holds_without_its_largest_part(950, true));
+        assert!(!close.holds_without_its_largest_part(950, false, true));
+        assert!(!close.holds_without_its_largest_part(950, true, true));
     }
 
     /// What the hint says is what the search does: the same page with the
@@ -1781,11 +2091,234 @@ mod tests {
             }
             for needed in [500, 800, 900, 950, 990, 1000] {
                 for only_mark in [false, true] {
-                    assert_eq!(
-                        detail.holds_without_its_largest_part(needed, only_mark),
-                        detail.matches_at(&gone, 0, 0, needed, only_mark),
-                        "{side} px, {needed}, {only_mark}"
+                    for small in [false, true] {
+                        let switches = (only_mark, small);
+                        assert_eq!(
+                            detail.holds_without_its_largest_part(needed, only_mark, small),
+                            detail.search_with(&gone, (0, 0), needed, switches, Progress::START)
+                                == Search::Found,
+                            "{side} px, {needed}, {switches:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// `picture` with every pixel up to `levels` brighter or darker, as a
+    /// camera or a compressed picture has it.
+    fn noisy(mut picture: Plain, levels: u32) -> Plain {
+        let mut next = numbers(5);
+        for pixel in &mut picture.colour {
+            let by = next(2 * levels + 1) as i32 - levels as i32;
+            *pixel = pixel.map(|channel| (i32::from(channel) + by).clamp(0, 255) as u8);
+        }
+        picture
+    }
+
+    /// A green square on a page, its top left at `at`, one corner of it `corner`.
+    fn green_square(at: (u32, u32), corner: [u8; 3]) -> Plain {
+        let mut page = Plain::filled(120, 90, PAGE);
+        for y in 0..32 {
+            for x in 0..32 {
+                let colour = if x + y < 24 { corner } else { GREEN };
+                page.set(at.0 + x, at.1 + y, colour);
+            }
+        }
+        page
+    }
+
+    /// *Allow small differences*: a mark whose pixels are all a little off is
+    /// found with the switch on, on either setting of *Ignore the
+    /// background*, and not with it off; another mark, and a page without
+    /// one, are found with neither.
+    #[test]
+    fn small_differences_are_allowed_only_with_the_switch() {
+        const CORNER: [u8; 3] = [90, 200, 250];
+        let snapshot = Detail::of(&green_square((10, 10), CORNER), (0, 0), (52, 52));
+        let finds = |picture: &Plain, only_mark, small| {
+            snapshot.search_with(picture, (0, 0), 900, (only_mark, small), Progress::START)
+                == Search::Found
+        };
+        let moved = noisy(green_square((61, 33), CORNER), 8);
+        let other = noisy(green_square((61, 33), [230, 120, 40]), 8);
+        let without = noisy(Plain::filled(120, 90, PAGE), 8);
+        for only_mark in [false, true] {
+            assert!(!finds(&moved, only_mark, false), "off, {only_mark}");
+            assert!(finds(&moved, only_mark, true), "on, {only_mark}");
+            for small in [false, true] {
+                assert!(!finds(&other, only_mark, small), "another mark");
+                assert!(!finds(&without, only_mark, small), "no mark");
+            }
+        }
+    }
+
+    /// With the switch off nothing is averaged and the search is the one
+    /// there was before it, down to where it stops at its cap: the same
+    /// answers at the same cost.
+    #[test]
+    fn with_the_switch_off_nothing_is_averaged() {
+        let snapshot = Detail::of(&green_square((10, 10), GREEN), (0, 0), (52, 52));
+        let averages = || TEST_AVERAGES.with(std::cell::Cell::get);
+        let before = averages();
+        let pages = [
+            green_square((61, 33), GREEN),
+            noisy(green_square((61, 33), GREEN), 8),
+            noisy(Plain::filled(120, 90, GREEN), 3),
+            Plain::filled(120, 90, PAGE),
+        ];
+        let mut stopped = 0;
+        for budget in [None, Some(500)] {
+            TEST_BUDGET.with(|cap| cap.set(budget));
+            for page in &pages {
+                for only_mark in [false, true] {
+                    let was = snapshot.search(page, (0, 0), 950, only_mark, 0);
+                    let is = snapshot.search_with(
+                        page,
+                        (0, 0),
+                        950,
+                        (only_mark, false),
+                        Progress::START,
                     );
+                    let same = match was {
+                        Search::Found => Search::Found,
+                        Search::Absent => Search::Absent,
+                        Search::Unfinished(at) => {
+                            stopped += 1;
+                            Search::Unfinished(Progress::exact(at))
+                        }
+                    };
+                    assert_eq!(is, same);
+                }
+            }
+        }
+        TEST_BUDGET.with(|cap| cap.set(None));
+        assert!(stopped > 0, "a search that stops is among them");
+        assert_eq!(averages(), before);
+        assert!(snapshot.average.get().is_none());
+        // Nor is anything with it on where the picture itself is found.
+        let on = snapshot.search_with(&pages[0], (0, 0), 950, (false, true), Progress::START);
+        assert_eq!((on, averages()), (Search::Found, before));
+    }
+
+    /// A search of the averages stopped at its cap goes on where it stopped,
+    /// as the other does, until the mark is found.
+    #[test]
+    fn a_stopped_search_of_the_averages_goes_on() {
+        let square = |page: &mut Plain, (left, top): (u32, u32), grey: fn(u32, u32) -> u8| {
+            for (x, y) in (0..30).flat_map(|y| (0..30).map(move |x| (x, y))) {
+                page.set(left + x, top + y, [grey(x, y); 3]);
+            }
+        };
+        let mut taken = Plain::filled(40, 40, PAGE);
+        square(&mut taken, (5, 5), |_, _| 100);
+        let snapshot = Detail::of(&taken, (0, 0), (40, 40));
+        // Squares with a few rows too bright by a little more than the rule
+        // allows, and the snapshot last: all its pixels off by more than
+        // that, and by the ranking in worse shape than all of them.
+        let mut page = Plain::filled(600, 320, PAGE);
+        for at in 0..119_u32 {
+            let place = (at % 15 * 40 + 5, at / 15 * 40 + 5);
+            square(&mut page, place, |_, y| if y < 6 { 107 } else { 100 });
+        }
+        square(&mut page, (565, 285), |x, y| match (x, y) {
+            (8 | 20, 8 | 20) => 250,
+            _ if (x + y) % 2 == 0 => 108,
+            _ => 92,
+        });
+        assert!(!snapshot.found_in(&page, (0, 0), 950, false));
+        TEST_BUDGET.with(|cap| cap.set(Some(200_000)));
+        let (mut from, mut goes) = (Progress::START, 1);
+        while let Search::Unfinished(now) =
+            snapshot.search_with(&page, (0, 0), 950, (false, true), from)
+        {
+            assert_ne!(now, from, "each go gets further");
+            (from, goes) = (now, goes + 1);
+        }
+        let last = snapshot.search_with(&page, (0, 0), 950, (false, true), from);
+        TEST_BUDGET.with(|cap| cap.set(None));
+        assert_eq!(last, Search::Found);
+        assert!(goes > 1, "the cap stopped it, {goes}");
+    }
+
+    /// The averages are the plain sums over plain counts, at every edge, in
+    /// pictures a pixel wide or high, and beside hidden pixels.
+    #[test]
+    fn an_average_is_of_the_neighbours_that_show() {
+        let mut next = numbers(3);
+        for (w, h) in [(1, 1), (1, 5), (5, 1), (2, 2), (3, 7), (19, 11)] {
+            for hiding in [false, true] {
+                let mut picture = Plain::filled(w, h, PAGE);
+                for at in 0..(w * h) as usize {
+                    picture.colour[at] = std::array::from_fn(|_| next(256) as u8);
+                    picture.hidden[at] = hiding && next(4) == 0;
+                }
+                let averaged = Averaged::of(&picture);
+                for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
+                    assert_eq!(averaged.hidden_at(x, y), picture.hidden_at(x, y));
+                    if picture.hidden_at(x, y) {
+                        continue;
+                    }
+                    let near: Vec<[u8; 3]> = (y.saturating_sub(1)..(y + 2).min(h))
+                        .flat_map(|b| (x.saturating_sub(1)..(x + 2).min(w)).map(move |a| (a, b)))
+                        .filter(|&(a, b)| !picture.hidden_at(a, b))
+                        .map(|(a, b)| picture.colour_of(a, b))
+                        .collect();
+                    let mean: [u8; 3] = std::array::from_fn(|channel| {
+                        let sum: usize =
+                            near.iter().map(|colour| usize::from(colour[channel])).sum();
+                        (sum / near.len()) as u8
+                    });
+                    assert_eq!(averaged.colour_of(x, y), mean, "{x}, {y} of {w} by {h}");
+                    assert_eq!(averaged.luma_at(x, y), super::luma_of(mean));
+                }
+            }
+        }
+        for count in 1..=9_u16 {
+            for sum in 0..=255 * count {
+                assert_eq!(u16::from(share(sum, count.into())), sum / count);
+            }
+        }
+    }
+
+    /// The background is the colour most of the picture has, not a colour of
+    /// the commonest brightness: a badge of two colours of one brightness,
+    /// together more than the page, is the mark and is found on another page.
+    #[test]
+    fn two_colours_of_one_brightness_do_not_outvote_the_page() {
+        let badge = |page: [u8; 3], side: u32, at: u32| {
+            let mut picture = Plain::filled(side, side, page);
+            for y in 0..16 {
+                for x in 0..16 {
+                    let colour = if x < 8 { [255, 0, 0] } else { [0, 130, 0] };
+                    picture.set(at + x, at + y, colour);
+                }
+            }
+            picture
+        };
+        let detail = Detail::of(&badge([30, 60, 200], 20, 2), (0, 0), (20, 20));
+        assert_eq!(detail.mark.iter().filter(|&&m| m).count(), 256);
+        assert!(detail.found_in(&badge([255; 3], 60, 31), (0, 0), 950, true));
+        assert!(!detail.found_in(&Plain::filled(60, 60, [255; 3]), (0, 0), 950, true));
+    }
+
+    /// A page whose every pixel is a little off, as under noise or
+    /// compression, is still the background beside a mark of one flat colour
+    /// that is commoner than any single colour or brightness of the page.
+    #[test]
+    fn a_noisy_page_is_the_background_and_a_flat_mark_is_not() {
+        let mut picture = noisy(Plain::filled(40, 40, PAGE), 5);
+        for y in 10..30 {
+            for x in 10..30 {
+                picture.set(x, y, GREEN);
+            }
+        }
+        let detail = Detail::of(&picture, (0, 0), (40, 40));
+        let on_mark = |x: u32, y: u32| (10..30).contains(&x) && (10..30).contains(&y);
+        for y in 0..40 {
+            for x in 0..40 {
+                if on_mark(x, y) {
+                    assert!(detail.mark[(y * 40 + x) as usize], "{x}, {y} is the mark");
                 }
             }
         }

@@ -280,6 +280,11 @@
       "de": "Hintergrund ignorieren",
       "de_from": "6a5959fc"
     },
+    "panel.watch.snapshot.small_differences": {
+      "en": "Allow small differences",
+      "de": "Kleine Unterschiede erlauben",
+      "de_from": "1ac76789"
+    },
     "panel.watch.snapshot.stored": {
       "en": "The stored snapshot",
       "de": "Der gespeicherte Schnappschuss",

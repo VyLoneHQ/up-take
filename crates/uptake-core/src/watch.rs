@@ -166,7 +166,7 @@ pub const READING_STEP: Duration = Duration::from_millis(500);
 
 mod detail;
 
-use detail::Search;
+use detail::{Progress, Search};
 
 /// The side of one cell, in screen pixels: a reading is the average
 /// brightness of each square this size (roadmap `1.61`, the maintainer's
@@ -681,13 +681,18 @@ impl Fingerprint {
     /// tried first and the unmoved position before any other.
     #[must_use]
     pub fn holds(&self, reference: &Reference, needed_permille: u16) -> bool {
-        self.search(reference, needed_permille, 0) == Search::Found
+        self.search(reference, needed_permille, Progress::START) == Search::Found
     }
 
     /// [`Self::holds`], saying when a search at full detail stopped at its
     /// cap, and told how far an unfinished search of this same reading got
     /// (`from`; see `Detail::found_by_rule`).
-    fn search(&self, reference: &Reference, needed_permille: u16, from: usize) -> Search {
+    fn search(
+        &self,
+        reference: &Reference,
+        needed_permille: u16,
+        from: Progress,
+    ) -> Search<Progress> {
         if let Some(pixels) = &self.pixels {
             return pixels.search(reference, needed_permille, from);
         }
@@ -859,6 +864,9 @@ pub struct Reference {
     /// mark is searched for and compared. Applies to a reference with
     /// [`Self::detail`]; one taken from cells is searched whole.
     only_mark: bool,
+    /// *Allow small differences* ([`Tuning::small_differences`]): found also
+    /// where its average is. Applies as [`Self::only_mark`] does.
+    small_differences: bool,
 }
 
 impl Reference {
@@ -909,6 +917,7 @@ impl Reference {
             detail.holds_without_its_largest_part(
                 tuning.similarity_permille,
                 tuning.ignore_background,
+                tuning.small_differences,
             )
         })
     }
@@ -980,6 +989,7 @@ impl Reference {
             origin: (0, 0),
             detail: None,
             only_mark: false,
+            small_differences: false,
             columns,
             rows,
             cells: known.into_iter().map(|(cell, _)| cell).collect(),
@@ -1205,7 +1215,12 @@ impl Pixels {
     /// at a pixel is compared with the reading's own square there, so a
     /// picture that came back shifted by any number of whole pixels reads
     /// exactly as it did.
-    fn search(&self, reference: &Reference, needed_permille: u16, from: usize) -> Search {
+    fn search(
+        &self,
+        reference: &Reference,
+        needed_permille: u16,
+        from: Progress,
+    ) -> Search<Progress> {
         if !reference.stands_out() {
             return Search::Absent;
         }
@@ -1213,11 +1228,11 @@ impl Pixels {
         // (roadmap `1.77`), which checks for itself that it fits; the
         // squares below are the search for one taken from cells.
         if let Some(detail) = &reference.detail {
-            return detail.search(
+            return detail.search_with(
                 self,
                 reference.origin,
                 needed_permille,
-                reference.only_mark,
+                (reference.only_mark, reference.small_differences),
                 from,
             );
         }
@@ -1408,6 +1423,14 @@ impl detail::Picture for Pixels {
     fn hidden_at(&self, x: u32, y: u32) -> bool {
         self.hides_pixel(x, y)
     }
+
+    fn colours(&self) -> &[[u8; 3]] {
+        &self.colour
+    }
+
+    fn hides_any(&self) -> bool {
+        self.hidden.is_some()
+    }
 }
 
 /// Which cell along one side a bitmap pixel at `at` belongs to, for a
@@ -1550,6 +1573,13 @@ pub struct Tuning {
     /// snapshot behaves as before; saved layouts from before it read as
     /// `false`.
     pub ignore_background: bool,
+    /// For [`Watch::Snapshot`]: the snapshot is also there where the average
+    /// of each pixel and its neighbours is as alike as
+    /// [`Self::similarity_permille`] asks, which compression and noise hardly
+    /// change (roadmap `1.77`, chosen 2026-12-25). `false` as made; the host
+    /// sets it when a JPEG is chosen as the snapshot, and the user may turn it
+    /// off again.
+    pub small_differences: bool,
 }
 
 /// Which end a progress bar fills from, for [`Watch::Fills`].
@@ -1599,6 +1629,7 @@ impl Default for Tuning {
             snapshot: 0,
             colour_from_area: false,
             ignore_background: false,
+            small_differences: false,
         }
     }
 }
@@ -1670,6 +1701,7 @@ impl Tuning {
             snapshot: self.snapshot,
             colour_from_area: self.colour_from_area,
             ignore_background: self.ignore_background,
+            small_differences: self.small_differences,
         }
     }
 
@@ -1765,6 +1797,8 @@ pub struct Judgement {
     pub similarity_permille: u16,
     /// [`Tuning::ignore_background`] when it was judged.
     pub ignore_background: bool,
+    /// [`Tuning::small_differences`] when it was judged.
+    pub small_differences: bool,
     /// Whether the snapshot showed.
     pub showing: bool,
 }
@@ -1852,6 +1886,8 @@ struct SnapshotWatch {
     unfinished: Option<Unfinished>,
     /// [`Tuning::ignore_background`], given to every reference taken.
     only_mark: bool,
+    /// [`Tuning::small_differences`], likewise.
+    small_differences: bool,
 }
 
 /// A search that stopped at its cap ([`SnapshotWatch::unfinished`]).
@@ -1860,7 +1896,7 @@ struct Unfinished {
     /// The reading it searches.
     reading: Fingerprint,
     /// How many positions it has checked.
-    checked: usize,
+    checked: Progress,
     /// Whether the snapshot showed before that reading.
     was: Option<bool>,
     /// A later reading has already been judged, and did not hold it.
@@ -1873,7 +1909,7 @@ struct Look {
     /// Whether it holds the snapshot; `None` when its search is unfinished.
     now: Option<bool>,
     /// Where a search begun with this reading stopped at its cap.
-    stopped: Option<usize>,
+    stopped: Option<Progress>,
 }
 
 impl SnapshotWatch {
@@ -1886,6 +1922,7 @@ impl SnapshotWatch {
             searched: None,
             unfinished: None,
             only_mark: false,
+            small_differences: false,
         }
     }
 
@@ -1908,7 +1945,7 @@ impl SnapshotWatch {
                     stopped: None,
                 });
             }
-            None => reading.search(reference, self.similarity_permille, 0),
+            None => reading.search(reference, self.similarity_permille, Progress::START),
         };
         if let Search::Unfinished(checked) = done {
             return Some(Look {
@@ -1980,10 +2017,11 @@ impl SnapshotWatch {
             self.forget_searches();
         }
         // Like a new similarity: the rule starts again without a report.
-        if self.only_mark != tuning.ignore_background {
-            self.only_mark = tuning.ignore_background;
+        let switches = (tuning.ignore_background, tuning.small_differences);
+        if (self.only_mark, self.small_differences) != switches {
+            (self.only_mark, self.small_differences) = switches;
             if let Some(reference) = &mut self.reference {
-                reference.only_mark = self.only_mark;
+                (reference.only_mark, reference.small_differences) = switches;
             }
             self.showing = None;
             self.forget_searches();
@@ -2013,6 +2051,7 @@ impl SnapshotWatch {
             if !reading.windowed {
                 let mut taken = reading.as_reference();
                 taken.only_mark = self.only_mark;
+                taken.small_differences = self.small_differences;
                 if taken.stands_out() {
                     self.reference = Some(taken);
                     self.showing = Some(true);
@@ -2277,6 +2316,7 @@ impl Detector {
         Some(Judgement {
             similarity_permille: snapshot.similarity_permille,
             ignore_background: snapshot.only_mark,
+            small_differences: snapshot.small_differences,
             showing: snapshot.showing?,
         })
     }
@@ -2285,7 +2325,8 @@ impl Detector {
     /// number `taken`, and whether it showed when last read (`showing`,
     /// [`Self::snapshot_showing`]). Called after [`Self::tune`]: `showing`
     /// is taken up only when it was judged at the similarity now tuned, and
-    /// with *Ignore the background* as it is now, so a
+    /// with *Ignore the background* and *Allow small differences* as they
+    /// are now, so a
     /// snapshot that was not showing and is there at the next reading is
     /// [`Event::Matched`], also across a restart of the watcher. Moving the
     /// area restarts it, and the founder moved the area off his picture and
@@ -2310,11 +2351,13 @@ impl Detector {
             // Searched by the switch as it is now, not as it was when the
             // snapshot was taken (review of `#220`, round 1, finding 1).
             reference.only_mark = snapshot.only_mark;
+            reference.small_differences = snapshot.small_differences;
             snapshot.reference = Some(reference);
             snapshot.showing = showing
                 .filter(|judged| {
                     judged.similarity_permille == snapshot.similarity_permille
                         && judged.ignore_background == snapshot.only_mark
+                        && judged.small_differences == snapshot.small_differences
                 })
                 .map(|judged| judged.showing);
             snapshot.forget_searches();
@@ -5422,9 +5465,11 @@ mod tuning_tests {
             snapshot: 7,
             colour_from_area: true,
             ignore_background: true,
+            small_differences: true,
         }
         .clamped();
         assert!(wild.ignore_background, "a switch passes through as set");
+        assert!(wild.small_differences, "and so does the other");
         assert_eq!(wild.colour, [1, 2, 3]);
         assert_eq!(wild.closeness_permille, super::CLOSENESS_PERMILLE.1);
         assert_eq!(wild.similarity_permille, super::SIMILARITY_PERMILLE.1);
@@ -9582,6 +9627,65 @@ mod snapshot_target {
         }
     }
 
+    /// *Allow small differences* (roadmap `1.77`) reaches the search by every
+    /// way the area's settings do: a snapshot whose pixels came back a little
+    /// off is told of with it on and not with it off, whether it was on when
+    /// the snapshot was taken, turned later, or the watcher started again; and
+    /// turning it is no report.
+    #[test]
+    fn small_differences_are_allowed_as_the_area_is_set() {
+        let (light, red) = ([235, 235, 235], [220, 30, 30]);
+        let tuned = |on| Tuning {
+            small_differences: on,
+            ..Tuning::default()
+        };
+        // A red square, and the same with each pixel 7 brighter or darker.
+        let square = |left: u32, top: u32, off: u8| -> Vec<_> {
+            (0..30 * 30_u32)
+                .map(|at| {
+                    let (x, y) = (at % 30, at / 30);
+                    let colour = if (x + y) % 2 == 0 {
+                        red.map(|channel| channel + off)
+                    } else {
+                        red.map(|channel| channel - off)
+                    };
+                    (left + x, top + y, colour)
+                })
+                .collect()
+        };
+        let snapshot = || painted((60, 60), light, &square(15, 15, 0));
+        let blank = || painted((200, 150), light, &[]);
+        let worn = || painted((200, 150), light, &square(121, 67, 7));
+        for on in [false, true] {
+            // On when it was taken.
+            let mut taken = snapshot_detector(tuned(on));
+            assert_eq!(taken.observe(snapshot()), None);
+            assert_eq!(taken.observe(blank()), None);
+            assert_eq!(taken.observe(worn()) == Some(Event::Matched), on);
+            // Turned after it was taken, and that said nothing.
+            let mut turned = snapshot_detector(tuned(!on));
+            assert_eq!(turned.observe(snapshot()), None);
+            assert_eq!(turned.observe(blank()), None);
+            turned.tune(Watch::Snapshot, tuned(on));
+            assert_eq!(turned.observe(blank()), None);
+            assert_eq!(turned.observe(worn()) == Some(Event::Matched), on);
+            // Started again with it the other way.
+            let mut first = snapshot_detector(tuned(!on));
+            assert_eq!(first.observe(snapshot()), None);
+            let (number, reference) = first.snapshot().unwrap_or_else(|| unreachable!("taken"));
+            let mut again = snapshot_detector(tuned(on));
+            again.restore_snapshot(number, reference.clone(), None);
+            assert_eq!(again.observe(blank()), None);
+            assert_eq!(again.observe(worn()) == Some(Event::Matched), on);
+            // On the screen while it is turned: no report.
+            let mut still = snapshot_detector(tuned(!on));
+            assert_eq!(still.observe(snapshot()), None);
+            assert_eq!(still.observe(worn()), None);
+            still.tune(Watch::Snapshot, tuned(on));
+            assert_eq!(still.observe(worn()), None);
+        }
+    }
+
     /// And whether it showed is taken up only from a judgement made with the
     /// switch as it is now: one made the other way says nothing.
     #[test]
@@ -9594,7 +9698,11 @@ mod snapshot_target {
         assert_eq!(first.observe(painted((30, 30), light, &bar)), None);
         let (number, reference) = first.snapshot().unwrap_or_else(|| unreachable!("taken"));
         let reference = reference.clone();
-        for (judged_ignoring, told) in [(false, true), (true, false)] {
+        for (judged_ignoring, judged_allowing, told) in [
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
             let mut again = snapshot_detector(Tuning::default());
             again.restore_snapshot(
                 number,
@@ -9602,6 +9710,7 @@ mod snapshot_target {
                 Some(super::Judgement {
                     similarity_permille: Tuning::default().similarity_permille,
                     ignore_background: judged_ignoring,
+                    small_differences: judged_allowing,
                     showing: false,
                 }),
             );
@@ -9609,7 +9718,7 @@ mod snapshot_target {
             assert_eq!(
                 found == Some(Event::Matched),
                 told,
-                "judged ignoring {judged_ignoring}"
+                "judged ignoring {judged_ignoring}, allowing {judged_allowing}"
             );
         }
     }
@@ -9944,7 +10053,7 @@ mod snapshot_target {
     )]
     #[allow(clippy::print_stderr)]
     fn snapshot_search_cost() {
-        use super::detail::Search;
+        use super::detail::{Progress, Search};
 
         fn noise(seed: u32) -> impl FnMut() -> u8 {
             let mut state = seed;
@@ -9993,7 +10102,10 @@ mod snapshot_target {
         };
         // `on` is what the search must answer with the switch on, once it has
         // finished: a search that stops at its cap goes on, each go timed.
-        let timed = |what: &str, reference: &Fingerprint, reading: &Fingerprint, on: Search| {
+        let timed = |what: &str,
+                     reference: &Fingerprint,
+                     reading: &Fingerprint,
+                     on: Search<Progress>| {
             let reference = reference.as_reference();
             let start = std::time::Instant::now();
             let found = reading.holds(&reference, 950);
@@ -10012,14 +10124,17 @@ mod snapshot_target {
             let mut ignoring = reference.clone();
             ignoring.only_mark = true;
             let mut goes = Vec::new();
-            let mut from = 0;
+            let mut from = Progress::START;
             let answer = loop {
                 let start = std::time::Instant::now();
                 let done = reading.search(&ignoring, 950, from);
                 goes.push(start.elapsed());
                 match done {
                     Search::Unfinished(checked) => {
-                        assert!(checked > from, "{what}: each go gets further");
+                        assert!(
+                            from == Progress::START || checked > from,
+                            "{what}: each go gets further"
+                        );
                         from = checked;
                     }
                     done => break done,
@@ -10028,7 +10143,7 @@ mod snapshot_target {
             assert_eq!(answer, on, "{what}: with the background ignored");
             // Once more from the start, the transforms kept.
             let start = std::time::Instant::now();
-            let _ = reading.search(&ignoring, 950, 0);
+            let _ = reading.search(&ignoring, 950, Progress::START);
             goes.push(start.elapsed());
             eprintln!(
                 "snapshot search, {what}: {took:?} the first time, {again:?} again; background ignored, each go until it finished and one more: {goes:?}; for a {:?} reference in {:?} cells, found {found}",
@@ -10133,7 +10248,7 @@ mod snapshot_target {
         let mut ignoring = flat_marked.as_reference();
         ignoring.only_mark = true;
         let start = std::time::Instant::now();
-        let done = pattern.search(&ignoring, 950, 0);
+        let done = pattern.search(&ignoring, 950, Progress::START);
         let took = start.elapsed();
         eprintln!("snapshot search, a fine pattern, one go to the cap: {took:?}, {done:?}");
         assert!(matches!(done, Search::Unfinished(_)) && took < limit);
@@ -10142,9 +10257,10 @@ mod snapshot_target {
         // The mark fits at 1_187_901 places.
         for checked in [600_000, 1_180_000] {
             let start = std::time::Instant::now();
+            let checked = Progress::exact(checked);
             let done = pattern.search(&ignoring, 950, checked);
             let took = start.elapsed();
-            eprintln!("snapshot search, the same, going on after {checked}: {took:?}, {done:?}");
+            eprintln!("snapshot search, the same, going on after {checked:?}: {took:?}, {done:?}");
             assert!(
                 matches!(done, Search::Unfinished(now) if now > checked),
                 "{done:?}"

@@ -85,6 +85,10 @@ export interface PanelTuning {
   /** For "snapshot": *Ignore the background*, only the mark must look as it
    * did (Rust's `Tuning::ignore_background`, roadmap 1.77). */
   ignore_background: boolean;
+  /** For a snapshot area: small differences, as compression leaves them, do
+   * not keep the snapshot from being found (Rust's
+   * `Tuning::small_differences`, roadmap 1.77). */
+  small_differences: boolean;
 }
 
 /** The minimum gaps the panel offers, in ms: none, 0.1 s, 1 s, 10 s, 1 min. */
@@ -285,7 +289,8 @@ export function isPanelTuning(value: unknown): value is PanelTuning {
     isCount(tuning.snapshot) &&
     tuning.snapshot <= U32_MAX &&
     typeof tuning.colour_from_area === 'boolean' &&
-    typeof tuning.ignore_background === 'boolean'
+    typeof tuning.ignore_background === 'boolean' &&
+    typeof tuning.small_differences === 'boolean'
   );
 }
 
