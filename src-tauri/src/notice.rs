@@ -411,9 +411,13 @@ pub fn show(app: &AppHandle, raised: Raised) {
 }
 
 /// Takes area `area`'s cards out of `queue`; when a page may be showing some
-/// (`on_page`), queues the word that they go.
-fn withdraw_from(queue: &mut Vec<NoticePayload>, area: u64, on_page: bool) {
+/// (`on_page`), queues the word that they go. Says whether it took a card that
+/// was still waiting, which no page had drawn.
+fn withdraw_from(queue: &mut Vec<NoticePayload>, area: u64, on_page: bool) -> bool {
     let kinds = kind_of(area, "");
+    let waiting = queue
+        .iter()
+        .any(|card| !card.withdraws && card.kind.starts_with(&kinds));
     queue.retain(|card| !card.kind.starts_with(&kinds));
     if on_page {
         queue.push(NoticePayload {
@@ -428,21 +432,24 @@ fn withdraw_from(queue: &mut Vec<NoticePayload>, area: u64, on_page: bool) {
             withdraws: true,
         });
     }
+    waiting
 }
 
 /// [`withdraw_from`] for every queue there is and every page in `pages`, by
-/// window label.
+/// window label. Says whether any queue held a card that was still waiting.
 fn withdraw_everywhere(
     queues: &mut HashMap<String, Vec<NoticePayload>>,
     area: u64,
     pages: &[String],
-) {
+) -> bool {
     for label in pages {
         queues.entry(label.clone()).or_default();
     }
+    let mut waiting = false;
     for (label, queue) in queues {
-        withdraw_from(queue, area, pages.contains(label));
+        waiting |= withdraw_from(queue, area, pages.contains(label));
     }
+    waiting
 }
 
 /// Takes every card of area `area` away, waiting or on screen: its
@@ -450,14 +457,16 @@ fn withdraw_everywhere(
 /// 2026-12-23, roadmap `1.81`). Every card window there is, not only those of
 /// the monitors as they are now: a window made before the monitors were
 /// rearranged keeps its label and its cards (review of `#224`, round 4).
-pub fn withdraw(app: &AppHandle, area: u64) {
+/// Says whether a card was still waiting in a queue: one that no page had
+/// drawn, which nobody saw.
+pub fn withdraw(app: &AppHandle, area: u64) -> bool {
     let windows: Vec<_> = app
         .webview_windows()
         .into_iter()
         .filter(|(label, _)| label.starts_with(LABEL_PREFIX))
         .collect();
     let pages: Vec<String> = windows.iter().map(|(label, _)| label.clone()).collect();
-    withdraw_everywhere(
+    let waiting = withdraw_everywhere(
         QUEUES
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -473,6 +482,7 @@ pub fn withdraw(app: &AppHandle, area: u64) {
             );
         }
     }
+    waiting
 }
 
 /// Makes `label`'s window if it is not there yet (hidden: its page shows it
@@ -1044,9 +1054,13 @@ mod tests {
             payload_of(raised)
         };
         let mut queue = vec![card(7), card(17), card(7)];
-        super::withdraw_from(&mut queue, 7, false);
+        assert!(super::withdraw_from(&mut queue, 7, false), "cards waited");
         assert_eq!(queue, vec![card(17)]);
-        super::withdraw_from(&mut queue, 7, true);
+        // None waiting: only the word to the page, which drew what it showed
+        // and so has had its card seen.
+        assert!(!super::withdraw_from(&mut queue, 7, true));
+        // The word for the page is queued already: it is no card that waited.
+        assert!(!super::withdraw_from(&mut queue, 7, true));
         assert_eq!(
             queue
                 .iter()
@@ -1068,7 +1082,7 @@ mod tests {
             ("notice-former".to_string(), vec![card]),
         ]);
         let pages = ["notice-former".to_string(), "notice-idle".to_string()];
-        super::withdraw_everywhere(&mut queues, 7, &pages);
+        assert!(super::withdraw_everywhere(&mut queues, 7, &pages));
         assert!(queues["notice-waiting"].is_empty());
         for page in pages {
             let queue = &queues[&page];
@@ -1091,7 +1105,7 @@ mod tests {
             .and_then(|queues| queues.get_mut(label))
         {
             for area in 100..140 {
-                super::withdraw_from(queue, area, true);
+                let _ = super::withdraw_from(queue, area, true);
             }
         }
         for number in 0..QUEUE_LIMIT + 5 {

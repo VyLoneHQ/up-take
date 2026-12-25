@@ -1705,8 +1705,12 @@ pub(crate) fn update_area_tuning(
     change: impl FnOnce(&mut uptake_core::watch::Tuning),
 ) -> bool {
     let changed = change_tuning(&app.state::<Mutex<AreaStore>>(), id, change, |area| {
-        crate::notice::withdraw(app, area);
-        crate::watch::note_cards_withdrawn(id);
+        // Noted for the watcher only when a card was still waiting, which
+        // nobody saw: one a page had drawn counts toward Once (review of
+        // `#224`, round 15).
+        if crate::notice::withdraw(app, area) {
+            crate::watch::note_cards_withdrawn(id);
+        }
     });
     if changed {
         crate::watch::wake(app);
@@ -3681,6 +3685,11 @@ mod tests {
         assert!(body.contains("change_tuning("));
         assert!(body.contains("crate::notice::withdraw(app, area)"));
         assert!(body.contains("crate::watch::note_cards_withdrawn(id)"));
+        assert!(
+            body.find("crate::watch::note_cards_withdrawn(id)")
+                > body.find("if crate::notice::withdraw(app, area)"),
+            "noted only when a card was waiting"
+        );
     }
 
     #[test]

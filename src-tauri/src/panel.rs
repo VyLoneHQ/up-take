@@ -831,6 +831,16 @@ mod tests {
         let rest = &source[start..];
         let body = &rest[..rest.find("\n}\n").unwrap_or(rest.len())];
         assert!(body.contains("apply_change(tuning, &change, &mut refused)"));
+        // Review of `#224`, round 15: the change goes in through the update
+        // that withdraws the cards, never through the store's own function,
+        // which withdraws none.
+        let code: String = body
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(code.contains("crate::overlay::update_area_tuning(&app, area, |tuning| {"));
+        assert!(!code.contains("change_tuning"));
         let gone = body
             .find("let Some(area) = area else")
             .unwrap_or(usize::MAX);
