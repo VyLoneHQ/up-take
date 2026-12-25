@@ -663,6 +663,7 @@ mod tests {
     /// only once the first has stored its own, so a check never runs on
     /// settings that are about to change (review of `#228`, round 2).
     #[test]
+    #[allow(clippy::unwrap_used, reason = "a failed unwrap is a failed test")]
     fn two_writes_do_not_overlap() {
         use std::sync::mpsc;
         use std::sync::{Arc, Mutex as Lock};
