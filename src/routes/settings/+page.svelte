@@ -1,7 +1,7 @@
 <script lang="ts">
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { onMount } from 'svelte';
+import { onMount, tick } from 'svelte';
 import { createSaveQueue } from '#lib/save-queue';
 import {
   coarseValue,
@@ -28,6 +28,13 @@ let pane = $state<PaneId>('general');
 let problem = $state('');
 let tourArmed = $state(false);
 let wasReset = $state(false);
+// Reset was pressed and waits for its second press: one press must never
+// undo every setting (the founder, 2026-12-25).
+let resetAsks = $state(false);
+/** A reset is under way: its confirmation is waiting for the defaults. */
+let resetting = $state(false);
+let resetButton = $state<HTMLButtonElement | null>(null);
+let cancelButton = $state<HTMLButtonElement | null>(null);
 // The licence files a development build does not have (I-443), and the ones
 // whose licence window could not be opened: each button says which in words. Not `problem`, which
 // is rendered as a settings save that failed, and opening a file saves nothing
@@ -192,9 +199,33 @@ async function openSaveFolder() {
  * that was never shipped.
  */
 async function resetDefaults() {
-  const defaults = await invoke<Settings>('settings_defaults');
-  commit(defaults);
-  wasReset = true;
+  // One reset at a time: the question stays up, its button off, until the
+  // defaults are in, so a second press cannot be answered by a stale question
+  // (review of `#231`, round 1).
+  if (resetting) return;
+  resetting = true;
+  try {
+    const defaults = await invoke<Settings>('settings_defaults');
+    commit(defaults);
+    wasReset = true;
+  } finally {
+    resetting = false;
+    resetAsks = false;
+  }
+}
+
+/** Asks before resetting. The keyboard goes to Cancel, so a second Enter by
+ * reflex changes nothing. */
+async function askReset() {
+  resetAsks = true;
+  await tick();
+  cancelButton?.focus();
+}
+
+async function cancelReset() {
+  resetAsks = false;
+  await tick();
+  resetButton?.focus();
 }
 
 onMount(() => {
@@ -251,6 +282,9 @@ onMount(() => {
           aria-current={each.id === pane ? 'page' : undefined}
           onclick={() => {
             pane = each.id;
+            // Not while the defaults are on their way: that reset is under
+            // way and the question closes itself when it is done.
+            if (!resetting) resetAsks = false;
           }}>{each.name}</button
         >
       {/each}
@@ -404,12 +438,29 @@ onMount(() => {
                           ? text(language, 'settings.licence.failed')
                           : row.label}</button
                     >
+                  {:else if row.shape === 'action' && resetAsks}
+                    <button
+                      type="button"
+                      class="quiet"
+                      disabled={resetting}
+                      onclick={resetDefaults}
+                      >{text(language, 'settings.reset.confirm')}</button
+                    >
+                    <button
+                      type="button"
+                      class="quiet"
+                      bind:this={cancelButton}
+                      disabled={resetting}
+                      onclick={cancelReset}
+                      >{text(language, 'settings.reset.cancel')}</button
+                    >
                   {:else if row.shape === 'action'}
                     <button
                       type="button"
                       class="quiet"
+                      bind:this={resetButton}
                       disabled={wasReset}
-                      onclick={resetDefaults}
+                      onclick={askReset}
                       >{wasReset
                         ? text(language, 'settings.reset.done')
                         : row.label}</button
@@ -648,6 +699,7 @@ onMount(() => {
 
 .control {
   display: flex;
+  gap: 8px;
   align-items: center;
   flex: none;
 }
