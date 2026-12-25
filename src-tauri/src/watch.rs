@@ -418,7 +418,18 @@ fn still_watching(app: &AppHandle, target: Target) -> bool {
     let store = store.lock().unwrap_or_else(PoisonError::into_inner);
     store
         .get(target.id)
-        .is_some_and(|area| area.is_watching() && target_of(&store, area) == target)
+        .is_some_and(|area| area.is_watching() && same_but_tuning(target_of(&store, area), target))
+}
+
+/// Whether `now` is `then` but for its tuning: a change of tuning alone (the
+/// Notifications switch among them) keeps the watcher's baseline and gate, as
+/// the pass says when it meets the new tuning, so the check right before a
+/// capture does not throw them away (review of `#224`, round 14).
+fn same_but_tuning(now: Target, then: Target) -> bool {
+    Target {
+        tuning: then.tuning,
+        ..now
+    } == then
 }
 
 fn overlay_state(app: &AppHandle) -> OverlayState {
@@ -928,9 +939,12 @@ trait Host {
     /// A reading failed; logged once until one succeeds.
     fn trouble(&mut self, error: &str);
     /// Raises the notification for `event`, for the area `id` at `bounds`.
-    fn notify(&mut self, event: Event, id: AreaId, bounds: Rect);
+    /// Says whether a card was queued: not if the area's notifications went
+    /// off after the pass began.
+    fn notify(&mut self, event: Event, id: AreaId, bounds: Rect) -> bool;
     /// The snapshot the user asked area `id` for was taken: the area's
-    /// flash and a card say so ([`snapshot_taken`]).
+    /// flash says so, and a card while the area's notifications are on
+    /// ([`snapshot_taken`]).
     fn snapshot_taken(&mut self, id: AreaId, bounds: Rect);
 }
 
@@ -1079,8 +1093,8 @@ impl Host for AppHost<'_> {
             &error,
         );
     }
-    fn notify(&mut self, event: Event, id: AreaId, bounds: Rect) {
-        notify(self.app, event, id, bounds);
+    fn notify(&mut self, event: Event, id: AreaId, bounds: Rect) -> bool {
+        notify(self.app, event, id, bounds)
     }
     fn snapshot_taken(&mut self, id: AreaId, bounds: Rect) {
         snapshot_taken(self.app, id, bounds);
@@ -1147,6 +1161,10 @@ struct Notes {
     moved_or_resized: std::collections::HashSet<AreaId>,
     /// Areas whose choice of what to watch changed.
     rechosen: std::collections::HashSet<AreaId>,
+    /// Areas whose cards were taken back because their notifications went
+    /// off, whatever the state is by the next pass: a card withdrawn while
+    /// queued was never seen, so it has not used up the burst's one.
+    withdrawn: std::collections::HashSet<AreaId>,
 }
 
 static NOTES: Mutex<Option<Notes>> = Mutex::new(None);
@@ -1168,6 +1186,15 @@ pub(crate) fn note_moved_or_resized(id: AreaId) {
 pub(crate) fn note_watch_chosen(id: AreaId) {
     let mut notes = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
     notes.get_or_insert_with(Notes::default).rechosen.insert(id);
+}
+
+/// Area `id`'s cards were taken back, its notifications having gone off.
+pub(crate) fn note_cards_withdrawn(id: AreaId) {
+    let mut notes = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
+    notes
+        .get_or_insert_with(Notes::default)
+        .withdrawn
+        .insert(id);
 }
 
 /// Everything noted since the last pass took it.
@@ -1286,6 +1313,13 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
     for id in &notes.rechosen {
         if let Some(watcher) = watchers.remove(id) {
             keep_colour(colours, *id, &watcher);
+        }
+    }
+    // Cards taken back: the burst's one card is given back, also when the
+    // notifications are on again by now (review of `#224`, round 14).
+    for id in &notes.withdrawn {
+        if let Some(watcher) = watchers.get_mut(id) {
+            watcher.gate.refund();
         }
     }
     // A moved or resized snapshot area starts again, so its fresh watcher is
@@ -1597,7 +1631,11 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
             && target.watch.notifies(event)
             && watcher.gate.admit(target.tuning, at).notifies
         {
-            host.notify(event, target.id, target.bounds);
+            // A card the switch refused was not shown, so it does not use up
+            // the burst's one (review of `#224`, round 12).
+            if !host.notify(event, target.id, target.bounds) {
+                watcher.gate.refund();
+            }
         }
         if watcher.detector.is_settling() {
             soon = Some(soon.map_or(SETTLE_POLL, |wait| wait.min(SETTLE_POLL)));
@@ -1652,51 +1690,84 @@ fn gate<Id: PartialEq + Copy>(
 ///
 /// Not a Windows toast any more: at the first real-screen test Windows
 /// accepted every toast and showed none.
-fn notify(app: &AppHandle, event: Event, id: AreaId, bounds: Rect) {
+fn notify(app: &AppHandle, event: Event, id: AreaId, bounds: Rect) -> bool {
     let (moment, label) = card_moment(event);
-    let name = {
-        let store = app.state::<Mutex<AreaStore>>();
-        let store = store.lock().unwrap_or_else(PoisonError::into_inner);
-        store.name(id).map(str::to_string)
-    };
-    crate::notice::show(
-        app,
-        crate::notice::Raised {
-            area: id.get(),
-            bounds,
-            name,
-            area_type: text(Text::NoticeTypeWatch),
-            tone: "watch",
-            moment,
-            event: label,
+    with_card(app.state::<Mutex<AreaStore>>().inner(), id, |name| {
+        crate::notice::show(app, raised(id, bounds, name, moment, label));
+    })
+}
+
+/// Runs `card` with area `id`'s name if the area shows notification cards at
+/// this moment (roadmap `1.81`): not once its switch is off, whatever it was
+/// when this pass began, and not once the area is gone. `card` runs under the
+/// store's lock, so a card is queued either before the switch goes off, and
+/// then taken back with the area's others (`notice::withdraw`), or not at all
+/// (review of `#224`, round 1).
+fn with_card(store: &Mutex<AreaStore>, id: AreaId, card: impl FnOnce(Option<String>)) -> bool {
+    let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+    if store.get(id).is_some_and(|area| area.tuning.notifications) {
+        card(store.name(id).map(str::to_string));
+        true
+    } else {
+        false
+    }
+}
+
+/// What area `id` raises for its card.
+fn raised(
+    id: AreaId,
+    bounds: Rect,
+    name: Option<String>,
+    moment: String,
+    event: String,
+) -> crate::notice::Raised {
+    crate::notice::Raised {
+        area: id.get(),
+        bounds,
+        name,
+        area_type: text(Text::NoticeTypeWatch),
+        tone: "watch",
+        moment,
+        event,
+    }
+}
+
+/// Shows that area `id` took the snapshot its user asked for: the flash a
+/// Copy or a Save plays, always, and a card `<name> // Watch area · snapshot
+/// taken` while its notifications are on (the founder, 2026-12-16, roadmap
+/// `1.80`, and 2026-12-23, `1.81`).
+fn snapshot_taken(app: &AppHandle, id: AreaId, bounds: Rect) {
+    show_taken(
+        app.state::<Mutex<AreaStore>>().inner(),
+        id,
+        || crate::overlay::emit_flash(app, id),
+        |name| {
+            let event = text(Text::NoticeSnapshotTaken).into();
+            crate::notice::show(
+                app,
+                raised(
+                    id,
+                    bounds,
+                    name,
+                    crate::notice::SNAPSHOT_TAKEN_MOMENT.into(),
+                    event,
+                ),
+            );
         },
     );
 }
 
-/// Shows that area `id` took the snapshot its user asked for: the flash a
-/// Copy or a Save plays, and a card `<name> // Watch area · snapshot taken`
-/// (the founder, 2026-12-16, roadmap `1.80`). The card is the answer to the
-/// user's own act, like the flash, so the area's notification settings,
-/// which are about what the area sees, do not hold it back.
-fn snapshot_taken(app: &AppHandle, id: AreaId, bounds: Rect) {
-    crate::overlay::emit_flash(app, id);
-    let name = {
-        let store = app.state::<Mutex<AreaStore>>();
-        let store = store.lock().unwrap_or_else(PoisonError::into_inner);
-        store.name(id).map(str::to_string)
-    };
-    crate::notice::show(
-        app,
-        crate::notice::Raised {
-            area: id.get(),
-            bounds,
-            name,
-            area_type: text(Text::NoticeTypeWatch),
-            tone: "watch",
-            moment: "snapshot-taken".into(),
-            event: text(Text::NoticeSnapshotTaken).into(),
-        },
-    );
+/// [`snapshot_taken`]'s rule: the flash always, the card only while the
+/// area's notifications are on, since off means no card at all (the founder's
+/// decisions of 2026-12-23, roadmap `1.81`).
+fn show_taken(
+    store: &Mutex<AreaStore>,
+    id: AreaId,
+    flash: impl FnOnce(),
+    card: impl FnOnce(Option<String>),
+) {
+    flash();
+    with_card(store, id, card);
 }
 
 /// The card's moment for `event` and the words it says. Each percentage of
@@ -1758,6 +1829,11 @@ mod tests {
             level: u8,
             captured: Vec<Rect>,
             notified: Vec<Event>,
+            /// How many cards the host refuses next, as if the area's
+            /// notifications went off after the pass began, and the events
+            /// it refused.
+            refuse: u32,
+            refused: Vec<Event>,
             /// The areas whose asked-for snapshot was shown as taken.
             taken: Vec<AreaId>,
             /// What the loop last asked to hold sessions for.
@@ -1809,6 +1885,8 @@ mod tests {
                     level: 200,
                     captured: Vec::new(),
                     notified: Vec::new(),
+                    refuse: 0,
+                    refused: Vec::new(),
                     taken: Vec::new(),
                     held: Vec::new(),
                     released: 0,
@@ -1993,8 +2071,14 @@ mod tests {
                 self.card.map(|(card, _)| card).into_iter().collect()
             }
             fn trouble(&mut self, _error: &str) {}
-            fn notify(&mut self, event: Event, _id: AreaId, _bounds: Rect) {
+            fn notify(&mut self, event: Event, _id: AreaId, _bounds: Rect) -> bool {
+                if self.refuse > 0 {
+                    self.refuse -= 1;
+                    self.refused.push(event);
+                    return false;
+                }
                 self.notified.push(event);
+                true
             }
             fn snapshot_taken(&mut self, id: AreaId, _bounds: Rect) {
                 self.taken.push(id);
@@ -2057,6 +2141,82 @@ mod tests {
             fake.level = 200;
             run(&mut fake, &mut memory, 1);
             assert_eq!(fake.notified, vec![Event::Changed], "still watching");
+        }
+
+        /// Review of `#224`, round 12: the pass is told a card is wanted by the
+        /// area's tuning, and the switch can go off after that and before the
+        /// card is queued. The host then queues none, and the burst's one card
+        /// (*Once*) must not be spent on it: switched back on inside the
+        /// burst, the next event shows it.
+        #[test]
+        fn a_card_the_switch_refused_does_not_use_up_the_bursts_one() {
+            let mut list = targets_for(&[Rect::new(100, 100, 300, 200)], Watch::Changes);
+            list[0].tuning.notify = uptake_core::watch::Notify::Once;
+            list[0].tuning.calm_ms = u32::MAX;
+            list[0].tuning.gap_ms = 0;
+            let mut fake = Fake::new(list);
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 2);
+            fake.refuse = 1;
+            fake.level = 20;
+            run(&mut fake, &mut memory, 1);
+            assert_eq!(fake.refused, vec![Event::Changed], "asked for, refused");
+            assert!(fake.notified.is_empty());
+            // Still, then changing again inside the same burst.
+            run(&mut fake, &mut memory, 12);
+            fake.level = 200;
+            run(&mut fake, &mut memory, 1);
+            assert_eq!(fake.notified, vec![Event::Changed], "the card still due");
+        }
+
+        /// Review of `#224`, rounds 13 and 14: the switch going off takes back a
+        /// card still queued, so what nobody saw has not used up the burst's
+        /// one (*Once*): back on inside the burst, with no pass between the
+        /// two clicks, the next event shows it.
+        #[test]
+        fn switching_off_gives_the_bursts_one_card_back() {
+            let mut list = targets_for(&[Rect::new(100, 100, 300, 200)], Watch::Changes);
+            list[0].tuning.notify = uptake_core::watch::Notify::Once;
+            list[0].tuning.calm_ms = u32::MAX;
+            list[0].tuning.gap_ms = 0;
+            let mut fake = Fake::new(list);
+            let mut memory = Memory::default();
+            run(&mut fake, &mut memory, 2);
+            fake.level = 20;
+            run(&mut fake, &mut memory, 1);
+            assert_eq!(fake.notified, vec![Event::Changed], "the burst's card");
+            fake.notified.clear();
+            // Off and on again between two passes: no pass sees it off, and
+            // the withdrawal is noted for the watcher.
+            fake.notes.withdrawn.insert(fake.targets[0].id);
+            run(&mut fake, &mut memory, 12);
+            fake.level = 200;
+            run(&mut fake, &mut memory, 1);
+            assert_eq!(fake.notified, vec![Event::Changed], "shown again");
+        }
+
+        /// Review of `#224`, round 14: the check right before a capture does
+        /// not call a watcher stale for a change of tuning alone, which would
+        /// throw its baseline and gate away; moved, resized or renamed does.
+        #[test]
+        fn the_check_before_a_capture_ignores_a_change_of_tuning_alone() {
+            let target = targets_for(&[Rect::new(100, 100, 300, 200)], Watch::Changes)[0];
+            let mut off = target;
+            off.tuning.notifications = false;
+            assert!(super::super::same_but_tuning(off, target));
+            let mut moved = target;
+            moved.bounds = Rect::new(101, 100, 300, 200);
+            assert!(!super::super::same_but_tuning(moved, target));
+            let mut other = target;
+            other.watch = Watch::Colour;
+            assert!(!super::super::same_but_tuning(other, target));
+            // And the check uses it.
+            let source = include_str!("watch.rs");
+            let start = source.find("fn still_watching(app").unwrap_or(usize::MAX);
+            assert!(start < usize::MAX);
+            let rest = &source[start..];
+            let body = &rest[..rest.find("\n}").unwrap_or(rest.len())];
+            assert!(body.contains("same_but_tuning(target_of(&store, area), target)"));
         }
 
         fn run(fake: &mut Fake, memory: &mut Memory, passes: usize) {
@@ -2323,6 +2483,47 @@ mod tests {
             assert_eq!(fake.taken, vec![id]);
             run(&mut fake, &mut memory, 4);
             assert_eq!(fake.taken, vec![id]);
+        }
+
+        /// Roadmap `1.81`: a taken snapshot always flashes its area, and shows
+        /// its card only while the area's notifications are on, by the switch
+        /// as it stands then. The same for a card of an event, and an area
+        /// that is gone shows none.
+        #[test]
+        fn a_card_goes_by_the_areas_switch_and_the_flash_does_not() {
+            use crate::watch::{Mutex, PoisonError, Tuning, show_taken, with_card};
+            let bounds = Rect::new(0, 0, 100, 100);
+            let mut store = AreaStore::new();
+            let (Some(id), Some(gone)) = (
+                store.create(AreaType::Watch, bounds),
+                store.create(AreaType::Watch, bounds),
+            ) else {
+                panic!("two areas")
+            };
+            assert!(store.remove(gone).is_some());
+            let store = Mutex::new(store);
+            let shown = |id| {
+                let (mut flashes, mut cards, mut events) = (0, 0, 0);
+                show_taken(&store, id, || flashes += 1, |_| cards += 1);
+                with_card(&store, id, |_| events += 1);
+                (flashes, cards, events)
+            };
+            let switch = |on| {
+                let tuning = Tuning {
+                    notifications: on,
+                    ..Tuning::default()
+                };
+                store
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .set_tuning(id, tuning)
+            };
+            assert_eq!(shown(id), (1, 1, 1));
+            assert!(switch(false));
+            assert_eq!(shown(id), (1, 0, 0));
+            assert!(switch(true));
+            assert_eq!(shown(id), (1, 1, 1));
+            assert_eq!(shown(gone), (1, 0, 0));
         }
 
         /// Roadmap `1.80`: choosing *Notify when it looks like a snapshot*
@@ -3637,7 +3838,7 @@ mod tests {
             assert_eq!(fake.captured.len(), 5, "one reading a second");
 
             list[0].tuning = uptake_core::watch::Tuning {
-                notify: uptake_core::watch::Notify::Never,
+                notifications: false,
                 ..uptake_core::watch::Tuning::default()
             };
             let mut fake = Fake::new(list);

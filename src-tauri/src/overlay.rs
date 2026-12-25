@@ -1693,20 +1693,55 @@ pub(crate) fn set_area_watch(app: &AppHandle, id: AreaId, watch: Watch) -> bool 
     changed
 }
 
-/// Sets how a watch area reads and reports (roadmap `1.65`) and wakes the
+/// Changes how a watch area reads and reports (roadmap `1.65`) and wakes the
 /// watcher, which reads the new tuning on its next look. Returns whether it
-/// changed.
-pub(crate) fn set_area_tuning(
+/// changed. `change` is given the tuning as it is now, under the store's
+/// lock, so what it leaves alone stays as the user has it: a colour read in
+/// the background wrote back all of an older one, and could switch the
+/// notifications on again (review of `#224`, round 8).
+pub(crate) fn update_area_tuning(
     app: &AppHandle,
     id: AreaId,
-    tuning: uptake_core::watch::Tuning,
+    change: impl FnOnce(&mut uptake_core::watch::Tuning),
 ) -> bool {
-    let changed = {
-        let store = app.state::<Mutex<AreaStore>>();
-        lock(&store).set_tuning(id, tuning)
-    };
+    let changed = change_tuning(&app.state::<Mutex<AreaStore>>(), id, change, |area| {
+        // Noted for the watcher only when a card was still waiting, which
+        // nobody saw: one a page had drawn counts toward Once (review of
+        // `#224`, round 15).
+        if crate::notice::withdraw(app, area) {
+            crate::watch::note_cards_withdrawn(id);
+        }
+    });
     if changed {
         crate::watch::wake(app);
+    }
+    changed
+}
+
+/// [`update_area_tuning`] without the app: `withdraw` takes the cards of an
+/// area whose notifications were just switched off. Not at any other change
+/// while they are off: that one could take a card raised after they were on
+/// again (review of `#224`, round 9).
+pub(crate) fn change_tuning(
+    store: &Mutex<AreaStore>,
+    id: AreaId,
+    change: impl FnOnce(&mut uptake_core::watch::Tuning),
+    withdraw: impl FnOnce(u64),
+) -> bool {
+    let (changed, switched_off) = {
+        let mut store = lock(store);
+        let Some(mut tuning) = store.get(id).map(|area| area.tuning) else {
+            return false;
+        };
+        let were_on = tuning.notifications;
+        change(&mut tuning);
+        let switched_off = were_on && !tuning.notifications;
+        (store.set_tuning(id, tuning), switched_off)
+    };
+    if changed && switched_off {
+        // After the store has the choice: a card is queued under the store's
+        // lock (`watch::with_card`), so none can follow this.
+        withdraw(id.get());
     }
     changed
 }
@@ -3600,6 +3635,69 @@ mod tests {
                 "{name} must wake the watcher"
             );
         }
+    }
+
+    /// Roadmap `1.81`: switching an area's notifications off withdraws its
+    /// cards, once the store has the choice, or a card could follow; and a
+    /// change of anything else leaves the switch as the user has it (review of
+    /// `#224`, round 8: a colour read in the background put it back on).
+    #[test]
+    fn switching_notifications_off_withdraws_the_areas_cards() {
+        let store = Mutex::new(AreaStore::default());
+        let bounds = Rect::new(0, 0, 100, 80);
+        let id = lock(&store)
+            .create(AreaType::Watch, bounds)
+            .unwrap_or_else(|| unreachable!("an area with a size"));
+        let shows = || lock(&store).get(id).map(|area| area.tuning.notifications);
+        let withdrawn = std::cell::RefCell::new(Vec::new());
+        let withdraw = |area| withdrawn.borrow_mut().push((area, shows()));
+        let colour = |tuning: &mut uptake_core::watch::Tuning| tuning.colour = [1, 2, 3];
+        assert!(change_tuning(&store, id, colour, withdraw));
+        assert!(withdrawn.borrow().is_empty(), "still on");
+        assert!(change_tuning(
+            &store,
+            id,
+            |t| t.notifications = false,
+            withdraw
+        ));
+        assert_eq!(*withdrawn.borrow(), [(id.get(), Some(false))]);
+        // A colour that arrives after it.
+        let colour = |tuning: &mut uptake_core::watch::Tuning| tuning.colour = [4, 5, 6];
+        assert!(change_tuning(&store, id, colour, withdraw));
+        assert_eq!(shows(), Some(false));
+        // Only the switch going off withdraws, once.
+        assert!(!change_tuning(&store, id, |_| {}, withdraw));
+        assert_eq!(withdrawn.borrow().len(), 1);
+    }
+
+    /// The glue the test above leaves out, which needs a running app: the
+    /// tuning update the panel's command goes through hands the store's
+    /// change to the one that takes the area's cards back (review of `#224`,
+    /// round 12); the panel's own half is tested in `panel.rs`.
+    #[test]
+    fn the_panels_switch_goes_through_the_update_that_withdraws() {
+        let overlay = include_str!("overlay.rs");
+        let start = overlay
+            .find("pub(crate) fn update_area_tuning(")
+            .unwrap_or_else(|| panic!("update_area_tuning is in overlay.rs"));
+        let body = &overlay[start..];
+        let body = &body[..body.find("\n}\n").unwrap_or(body.len())];
+        assert!(body.contains("change_tuning("));
+        assert!(body.contains("crate::notice::withdraw(app, area)"));
+        assert!(body.contains("crate::watch::note_cards_withdrawn(id)"));
+        // The note sits inside the condition: the condition exists, and the
+        // note comes after it, before the closure's end.
+        let condition = body
+            .find("if crate::notice::withdraw(app, area) {")
+            .unwrap_or_else(|| panic!("the refund is conditional"));
+        let note = body
+            .find("crate::watch::note_cards_withdrawn(id)")
+            .unwrap_or_else(|| panic!("the watcher is told"));
+        assert!(condition < note, "noted only when a card was waiting");
+        assert!(
+            body[condition..note].matches('}').count() == 0,
+            "the note is inside the condition"
+        );
     }
 
     #[test]

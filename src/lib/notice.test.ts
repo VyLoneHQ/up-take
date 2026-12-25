@@ -17,9 +17,11 @@ import {
   nextExpiry,
   RELEASE_FLOOR_MS,
   receive,
+  receiveAll,
   release,
   SAMPLE_KIND,
   stackLook,
+  takeAll,
 } from './notice';
 
 const card = (kind: string): NoticePayload => ({
@@ -31,6 +33,7 @@ const card = (kind: string): NoticePayload => ({
   theme: 'system',
   size_percent: 100,
   linger_ms: LINGER_MS,
+  withdraws: false,
 });
 const kinds = (stack: readonly Card[]) => stack.map((c) => c.kind);
 
@@ -183,6 +186,67 @@ describe('the card settings (roadmap 1.72)', () => {
     expect(isNotice({ ...card('a'), linger_ms: 0 })).toBe(false);
     expect(isNotice({ ...card('a'), linger_ms: undefined })).toBe(false);
     expect(isNotice({ ...card('a'), theme: undefined })).toBe(false);
+  });
+});
+
+// Roadmap 1.81: an area's notifications switched off take its cards away.
+describe('an area that withdraws its cards', () => {
+  it('leaves the other areas their cards, held or not', () => {
+    let stack = receive([], card('7:changed'), 0, 1);
+    stack = receive(stack, card('17:changed'), 0, 2);
+    stack = receive(stack, card('7:snapshot-taken'), 0, 3);
+    const off = { ...card('7:'), withdraws: true };
+    expect(kinds(receive(stack, off, 1, 4))).toEqual(['17:changed']);
+    expect(kinds(receive(hold(stack, 1), off, 1, 4, true))).toEqual([
+      '17:changed',
+    ]);
+  });
+  it('never draws a card that was on its way when it was withdrawn', async () => {
+    // Five other cards are up; area 7's is on its way when it is withdrawn.
+    let stack: Card[] = [];
+    for (const [id, kind] of ['1:a', '2:a', '3:a', '4:a', '5:a'].entries())
+      stack = receive(stack, card(kind), 0, id);
+    const off = { ...card('7:'), withdraws: true };
+    // The withdrawal is queued while the first answer is on its way, and
+    // another area goes on raising cards: asked twice and no more.
+    const answers = [[card('7:changed')], [off], [card('5:a')], [card('5:a')]];
+    const cards = await takeAll(async () => answers.shift());
+    expect(cards).toHaveLength(2);
+    expect(answers).toHaveLength(2);
+    const after = receiveAll(stack, cards, 1, 9, false).stack;
+    expect(kinds(after)).toEqual(kinds(stack));
+    // One queued after the withdrawal, switched back on, is drawn.
+    const again = receiveAll([], [off, card('7:changed')], 1, 9, false).stack;
+    expect(kinds(again)).toEqual(['7:changed']);
+  });
+  it('says which read is the second, so Rust can tell a skipped card', async () => {
+    const seen: boolean[] = [];
+    const answers = [[card('7:changed')], [{ ...card('7:'), withdraws: true }]];
+    await takeAll(async (second) => {
+      seen.push(second);
+      return answers.shift();
+    });
+    expect(seen).toEqual([false, true]);
+    // Nothing queued: one read, never marked second.
+    const lone: boolean[] = [];
+    await takeAll(async (second) => {
+      lone.push(second);
+      return [];
+    });
+    expect(lone).toEqual([false]);
+  });
+  it('ends a hold on its last card before the next one arrives', () => {
+    const stack = hold(receive([], card('7:changed'), 0, 1), 0);
+    const off = { ...card('7:'), withdraws: true };
+    const after = receiveAll(stack, [off, card('8:changed')], 1, 2, true);
+    expect(kinds(after.stack)).toEqual(['8:changed']);
+    expect(after.stack[0]?.remaining).toBeNull();
+    expect(after.held).toBe(false);
+    // With a card left under the pointer, the hold stays.
+    const both = hold(receive(stack, card('9:changed'), 0, 2), 0);
+    const still = receiveAll(both, [off, card('8:changed')], 1, 3, true);
+    expect(still.held).toBe(true);
+    expect(still.stack[0]?.remaining).not.toBeNull();
   });
 });
 

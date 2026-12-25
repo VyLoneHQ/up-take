@@ -10,6 +10,7 @@ describe('the area settings panel (roadmap 1.60)', () => {
     watch: 'changes',
     held: false,
     tuning: {
+      notifications: true,
       notify: 'each',
       calm_ms: 150,
       gap_ms: 0,
@@ -104,7 +105,7 @@ describe('the area settings panel (roadmap 1.60)', () => {
     expect(isPanelView({ ...watch, ocr: 'aloud' })).toBe(false);
     expect(isPanelView({ ...watch, on_resize: 'stretch' })).toBe(false);
     expect(
-      isPanelView({ ...watch, tuning: { ...watch.tuning, notify: 'always' } }),
+      isPanelView({ ...watch, tuning: { ...watch.tuning, notify: 'never' } }),
     ).toBe(false);
     expect(
       isPanelView({ ...watch, tuning: { ...watch.tuning, gap_ms: -1 } }),

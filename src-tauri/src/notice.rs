@@ -92,6 +92,11 @@ pub struct NoticePayload {
     pub size_percent: u8,
     /// How long the card stays after its last event, in ms, by the setting.
     pub linger_ms: u32,
+    /// Not a card: every card of the area goes, its notifications having been
+    /// switched off ([`withdraw`], roadmap `1.81`). `kind` is then the start
+    /// every kind of that area has. In the queue with the cards, so the page
+    /// meets it in the order things happened.
+    pub withdraws: bool,
 }
 
 /// What an area raises: everything a card needs, from whichever area type.
@@ -141,6 +146,9 @@ pub fn label_for(bounds: Rect) -> String {
 pub fn kind_of(area: u64, moment: &str) -> String {
     format!("{area}:{moment}")
 }
+
+/// The moment of the card that says a new snapshot was taken.
+pub const SNAPSHOT_TAKEN_MOMENT: &str = "snapshot-taken";
 
 /// How much wider (and larger) a card is than the normal one, for a size in
 /// percent: kept inside the slider's range, so a stale or hostile value from a
@@ -251,6 +259,7 @@ pub fn payload_of(raised: Raised) -> NoticePayload {
         theme: settings.notice_theme.name(),
         size_percent: settings.notice_size_percent,
         linger_ms: u32::from(settings.notice_seconds) * 1000,
+        withdraws: false,
     }
 }
 
@@ -366,7 +375,11 @@ fn wake_on_main(app: &AppHandle, label: String, monitor: Monitor) {
     }
 }
 
-/// Adds `card` to `label`'s queue, dropping the oldest past [`QUEUE_LIMIT`].
+/// Adds `card` to `label`'s queue, dropping the oldest card past
+/// [`QUEUE_LIMIT`]. A withdrawal is never dropped: the page would go on
+/// showing cards of an area whose notifications are off (review of `#224`,
+/// round 2). Nor does one take a card's place in the limit (round 3); there
+/// is at most one an area, so the queue stays bounded.
 fn enqueue(label: &str, card: NoticePayload) {
     let mut queues = QUEUES.lock().unwrap_or_else(PoisonError::into_inner);
     let queue = queues
@@ -374,9 +387,10 @@ fn enqueue(label: &str, card: NoticePayload) {
         .entry(label.to_string())
         .or_default();
     queue.push(card);
-    if queue.len() > QUEUE_LIMIT {
-        let excess = queue.len() - QUEUE_LIMIT;
-        queue.drain(..excess);
+    if queue.iter().filter(|card| !card.withdraws).count() > QUEUE_LIMIT
+        && let Some(oldest) = queue.iter().position(|card| !card.withdraws)
+    {
+        queue.remove(oldest);
     }
 }
 
@@ -397,6 +411,84 @@ pub fn show(app: &AppHandle, raised: Raised) {
     enqueue(&label, payload_of(raised));
     // The watcher calls from its own thread.
     wake_on_main(app, label, monitor);
+}
+
+/// Takes area `area`'s cards out of `queue`; when a page may be showing some
+/// (`on_page`), queues the word that they go. Says whether it took a card that
+/// was still waiting, which no page had drawn.
+fn withdraw_from(queue: &mut Vec<NoticePayload>, area: u64, on_page: bool) -> bool {
+    let kinds = kind_of(area, "");
+    // The confirmation of a new snapshot spent no burst's card (review of
+    // `#224`, round 16), so it is not one that was taken back.
+    let confirmation = kind_of(area, SNAPSHOT_TAKEN_MOMENT);
+    let waiting = queue
+        .iter()
+        .any(|card| !card.withdraws && card.kind.starts_with(&kinds) && card.kind != confirmation);
+    queue.retain(|card| !card.kind.starts_with(&kinds));
+    if on_page {
+        queue.push(NoticePayload {
+            kind: kinds,
+            name: None,
+            area_type: String::new(),
+            event: String::new(),
+            tone: "accent",
+            theme: "system",
+            size_percent: 100,
+            linger_ms: 1,
+            withdraws: true,
+        });
+    }
+    waiting
+}
+
+/// [`withdraw_from`] for every queue there is and every page in `pages`, by
+/// window label. Says whether any queue held a card that was still waiting.
+fn withdraw_everywhere(
+    queues: &mut HashMap<String, Vec<NoticePayload>>,
+    area: u64,
+    pages: &[String],
+) -> bool {
+    for label in pages {
+        queues.entry(label.clone()).or_default();
+    }
+    let mut waiting = false;
+    for (label, queue) in queues {
+        waiting |= withdraw_from(queue, area, pages.contains(label));
+    }
+    waiting
+}
+
+/// Takes every card of area `area` away, waiting or on screen: its
+/// notifications were switched off, and off is none at all (the founder,
+/// 2026-12-23, roadmap `1.81`). Every card window there is, not only those of
+/// the monitors as they are now: a window made before the monitors were
+/// rearranged keeps its label and its cards (review of `#224`, round 4).
+/// Says whether a card was still waiting in a queue: one that no page had
+/// drawn, which nobody saw.
+pub fn withdraw(app: &AppHandle, area: u64) -> bool {
+    let windows: Vec<_> = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(label, _)| label.starts_with(LABEL_PREFIX))
+        .collect();
+    let pages: Vec<String> = windows.iter().map(|(label, _)| label.clone()).collect();
+    let waiting = withdraw_everywhere(
+        QUEUES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(HashMap::new),
+        area,
+        &pages,
+    );
+    for (_, window) in windows {
+        if let Err(error) = window.emit(NOTICE_EVENT, ()) {
+            crate::diagnostics::trouble(
+                "notice: a page could not be told that cards go",
+                &error.to_string(),
+            );
+        }
+    }
+    waiting
 }
 
 /// Makes `label`'s window if it is not there yet (hidden: its page shows it
@@ -798,17 +890,78 @@ fn monitor_of(label: &str) -> Option<Monitor> {
         .find(|monitor| label_for(monitor.bounds) == label)
 }
 
+/// What each notice window's page was handed by its latest first read (kinds
+/// of cards, not the words that take them back): the page reads twice, and
+/// skips a card of the first that a withdrawal in the second takes, never
+/// drawing it.
+static FIRST_READ: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
+
+/// The areas whose card in `first` a withdrawal in `second` takes: the page
+/// read both answers together and skipped that card, so nobody saw it. The
+/// confirmation of a new snapshot spent no burst's card, so it is not one.
+fn skipped_areas(first: &[String], second: &[NoticePayload]) -> Vec<u64> {
+    let mut areas = Vec::new();
+    for word in second.iter().filter(|card| card.withdraws) {
+        let Some(area) = word
+            .kind
+            .strip_suffix(':')
+            .and_then(|digits| digits.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        let confirmation = kind_of(area, SNAPSHOT_TAKEN_MOMENT);
+        if first
+            .iter()
+            .any(|kind| kind.starts_with(&word.kind) && *kind != confirmation)
+            && !areas.contains(&area)
+        {
+            areas.push(area);
+        }
+    }
+    areas
+}
+
 /// IPC surface: the cards waiting for the calling window's page, oldest
-/// first. Taking them empties the queue.
+/// first. Taking them empties the queue. `second` is true for the page's
+/// second read of one batch, which is where a card it already holds can be
+/// skipped: that card is one nobody saw, and so gives back the burst's one
+/// card, like one withdrawn while it waited.
 #[tauri::command]
 #[must_use]
-pub fn notice_take(window: tauri::WebviewWindow) -> Vec<NoticePayload> {
-    QUEUES
+pub fn notice_take(window: tauri::WebviewWindow, second: Option<bool>) -> Vec<NoticePayload> {
+    let cards = QUEUES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_mut()
         .and_then(|queues| queues.remove(window.label()))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let skipped = {
+        let mut reads = FIRST_READ.lock().unwrap_or_else(PoisonError::into_inner);
+        let reads = reads.get_or_insert_with(HashMap::new);
+        if second == Some(true) {
+            let first = reads.remove(window.label()).unwrap_or_default();
+            skipped_areas(&first, &cards)
+        } else {
+            reads.insert(
+                window.label().to_string(),
+                cards
+                    .iter()
+                    .filter(|card| !card.withdraws)
+                    .map(|card| card.kind.clone())
+                    .collect(),
+            );
+            Vec::new()
+        }
+    };
+    if !skipped.is_empty() {
+        let app = window.app_handle();
+        let store = app.state::<Mutex<uptake_core::area::AreaStore>>();
+        let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+        for area in store.iter().filter(|area| skipped.contains(&area.id.get())) {
+            crate::watch::note_cards_withdrawn(area.id);
+        }
+    }
+    cards
 }
 
 /// IPC surface: the page's stack is `height` logical pixels tall now, drawn
@@ -956,6 +1109,116 @@ mod tests {
         assert!(code.contains("None if !has_queued(label) => return Ok(())"));
     }
 
+    /// Roadmap `1.81`: an area whose notifications are switched off leaves no
+    /// card waiting, another area's stays (area 17 is not area 7), and a page
+    /// that may show some is told after them.
+    #[test]
+    fn a_card_the_page_skipped_is_one_nobody_saw() {
+        let word = |area: u64| {
+            let mut card = payload_of(sample_raised(Rect::new(0, 0, 1, 1)));
+            card.kind = super::kind_of(area, "");
+            card.withdraws = true;
+            card
+        };
+        let first = vec![
+            super::kind_of(7, "changed"),
+            super::kind_of(9, super::SNAPSHOT_TAKEN_MOMENT),
+        ];
+        // The second read takes area 7's card from the first: skipped.
+        assert_eq!(super::skipped_areas(&first, &[word(7)]), vec![7]);
+        // Another area's word, or no word, skips nothing.
+        assert!(super::skipped_areas(&first, &[word(8)]).is_empty());
+        assert!(super::skipped_areas(&first, &[]).is_empty());
+        // A confirmation spent no card.
+        assert!(super::skipped_areas(&first, &[word(9)]).is_empty());
+        // Area 17 is not area 7 for a prefix.
+        assert!(super::skipped_areas(&[super::kind_of(17, "changed")], &[word(7)]).is_empty());
+    }
+
+    #[test]
+    fn withdrawing_an_area_takes_only_its_cards() {
+        let card = |area: u64| {
+            let mut raised = sample_raised(Rect::new(0, 0, 1, 1));
+            raised.area = area;
+            raised.moment = "changed".to_string();
+            payload_of(raised)
+        };
+        let mut queue = vec![card(7), card(17), card(7)];
+        assert!(super::withdraw_from(&mut queue, 7, false), "cards waited");
+        assert_eq!(queue, vec![card(17)]);
+        // None waiting: only the word to the page, which drew what it showed
+        // and so has had its card seen.
+        assert!(!super::withdraw_from(&mut queue, 7, true));
+        // A card that only says a snapshot was taken is not one an event spent
+        // the burst's card on.
+        let mut confirmation = sample_raised(Rect::new(0, 0, 1, 1));
+        confirmation.area = 9;
+        confirmation.moment = super::SNAPSHOT_TAKEN_MOMENT.to_string();
+        let mut lone = vec![payload_of(confirmation)];
+        assert!(!super::withdraw_from(&mut lone, 9, false));
+        assert!(lone.is_empty());
+        // The word for the page is queued already: it is no card that waited.
+        assert!(!super::withdraw_from(&mut queue, 7, true));
+        assert_eq!(
+            queue
+                .iter()
+                .map(|card| (card.kind.as_str(), card.withdraws))
+                .collect::<Vec<_>>(),
+            vec![("17:changed", false), ("7:", true)]
+        );
+    }
+
+    /// Review of `#224`, round 4: a window at a place no monitor is at any
+    /// more is told too, and cards waiting for a window never made go.
+    #[test]
+    fn a_withdrawal_reaches_every_queue_and_every_page() {
+        let mut raised = sample_raised(Rect::new(0, 0, 1, 1));
+        raised.area = 7;
+        let card = payload_of(raised);
+        let mut queues = std::collections::HashMap::from([
+            ("notice-waiting".to_string(), vec![card.clone()]),
+            ("notice-former".to_string(), vec![card]),
+        ]);
+        let pages = ["notice-former".to_string(), "notice-idle".to_string()];
+        assert!(super::withdraw_everywhere(&mut queues, 7, &pages));
+        assert!(queues["notice-waiting"].is_empty());
+        for page in pages {
+            let queue = &queues[&page];
+            assert!(queue.len() == 1 && queue[0].withdraws, "{page}");
+        }
+    }
+
+    /// Review of `#224`, round 2: a full queue drops its oldest card and
+    /// never a withdrawal, which stays before the cards queued after it.
+    /// Round 3: more withdrawals than the limit push out no card either.
+    #[test]
+    fn a_full_queue_keeps_its_withdrawals_and_its_cards() {
+        let label = "notice-test-withdrawal";
+        let card = payload_of(sample_raised(Rect::new(0, 0, 1, 1)));
+        super::enqueue(label, card.clone());
+        if let Some(queue) = super::QUEUES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+            .and_then(|queues| queues.get_mut(label))
+        {
+            for area in 100..140 {
+                let _ = super::withdraw_from(queue, area, true);
+            }
+        }
+        for number in 0..QUEUE_LIMIT + 5 {
+            let mut numbered = card.clone();
+            numbered.kind = format!("card {number}");
+            super::enqueue(label, numbered);
+        }
+        // The first card and the first five numbered ones went, no other.
+        let expected: Vec<String> = (100..140)
+            .map(|area| format!("{area}:"))
+            .chain((5..QUEUE_LIMIT + 5).map(|number| format!("card {number}")))
+            .collect();
+        assert_eq!(queued_kinds(label), expected);
+    }
+
     /// A sample still queued for a monitor it has left (its window not yet
     /// made) is removed, so it can never show there (review of `#198`, round 8).
     #[test]
@@ -986,6 +1249,7 @@ mod tests {
                 theme: "system",
                 size_percent: 100,
                 linger_ms: 6000,
+                withdraws: false,
             },
             &[
                 "kind",
@@ -996,6 +1260,7 @@ mod tests {
                 "theme",
                 "size_percent",
                 "linger_ms",
+                "withdraws",
             ],
         );
         assert_payload_coverage(
@@ -1245,6 +1510,7 @@ mod tests {
                     theme: "system",
                     size_percent: 100,
                     linger_ms: 6000,
+                    withdraws: false,
                 },
             );
         }
