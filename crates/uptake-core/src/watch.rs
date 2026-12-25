@@ -897,6 +897,22 @@ impl Reference {
         self.detail.as_ref().and_then(|detail| detail.picture())
     }
 
+    /// Whether this snapshot would still count as there with the largest part
+    /// of what stands out in it gone, by the area's own rule (`tuning`): the
+    /// area is then too full for a small mark in it to be told by (the
+    /// founder's hands-on pass of 2026-12-25, a small icon in a large area of
+    /// text was found in none of five returns). `false` for a reference taken
+    /// from cells, which has no pixels to ask.
+    #[must_use]
+    pub fn misses_its_largest_part(&self, tuning: Tuning) -> bool {
+        self.detail.as_ref().is_some_and(|detail| {
+            detail.holds_without_its_largest_part(
+                tuning.similarity_permille,
+                tuning.ignore_background,
+            )
+        })
+    }
+
     /// A reference of `known` cells (column, row, brightness, weight), put in
     /// the order the search tries them: the most distinctive first.
     fn ordered(columns: u32, rows: u32, known: Vec<(u32, u32, u8, u64)>) -> Self {
