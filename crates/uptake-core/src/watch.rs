@@ -1467,8 +1467,10 @@ pub struct Tuning {
     /// [`Self::colour`] to count, in thousandths of the largest possible
     /// distance (black to white), [`CLOSENESS_PERMILLE`]'s range.
     pub closeness_permille: u16,
-    /// For [`Watch::Snapshot`]: how much of the area must look as it did in
-    /// the snapshot, in thousandths, [`SIMILARITY_PERMILLE`]'s range.
+    /// For [`Watch::Snapshot`]: how much of the snapshot must look as it did,
+    /// in thousandths, [`SIMILARITY_PERMILLE`]'s range: of the snapshot's own
+    /// pixels (with *Ignore the background* on, of the mark's), which is the
+    /// area's inside as taken, though not the whole area once that has grown.
     pub similarity_permille: u16,
     /// For [`Watch::Snapshot`]: which snapshot this is. The page counts it up
     /// to ask for a new one, which is taken from the next reading; the
@@ -1547,7 +1549,7 @@ impl Default for Tuning {
 /// slider rule, as [`CLOSENESS_PERMILLE`].
 pub const SIMILARITY_PERMILLE: (u16, u16) = (10, 1_000);
 
-/// [`Tuning::similarity_permille`]'s first value: 95 % of the area looks as
+/// [`Tuning::similarity_permille`]'s first value: 95 % of the snapshot looks as
 /// it did, so a caret or a clock in a corner does not keep it from matching.
 pub const SIMILARITY_PERMILLE_DEFAULT: u16 = 950;
 
@@ -1774,8 +1776,9 @@ pub struct Detector {
 /// 2026-12-02).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SnapshotWatch {
-    /// The snapshot: a picture at a quarter of the area's size, brightness
-    /// and colour ([`Reference`]), `None` until taken.
+    /// The snapshot: the area's inside as it was taken, at full detail
+    /// (roadmap `1.77`; before it, a picture at a quarter of the size, 4 by 4
+    /// squares), brightness and colour ([`Reference`]), `None` until taken.
     reference: Option<Reference>,
     similarity_permille: u16,
     /// Which snapshot the area asked for ([`Tuning::snapshot`]).
