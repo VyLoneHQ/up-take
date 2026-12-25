@@ -1218,8 +1218,8 @@ fn stills() -> std::sync::MutexGuard<'static, Vec<Still>> {
 /// The URL a frozen still is served at. The only thing that builds one.
 ///
 /// Shares [`crate::captures::SCHEME`] rather than registering a second protocol:
-/// one scheme means one handler, one `img-src` entry for whoever adds the CSP
-/// this app still lacks, and one place the Windows `http://<scheme>.localhost`
+/// one scheme means one handler, one `img-src` entry in the content policy
+/// (`tauri.conf.json`), and one place the Windows `http://<scheme>.localhost`
 /// form is got right (see [`crate::captures::pin_url`], where getting it wrong
 /// cost a session).
 ///

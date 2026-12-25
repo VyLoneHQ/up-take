@@ -1,10 +1,28 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the overlay window. The label must match the window declared in tauri.conf.json — a capability naming a window that does not exist grants nothing, and the resulting failure is a generic 'not allowed by ACL' at the first plugin command.",
+  "description": "Capability for the overlay window. The label must match the window declared in tauri.conf.json: a capability naming a window that does not exist grants nothing, and the resulting failure is a generic 'not allowed by ACL' at the first command. The page listens for events and calls the UP-TAKE commands named below, and nothing else: no core:default and no opener permission, since it opens no address and no folder itself.",
   "windows": ["overlay"],
   "permissions": [
-    "core:default",
-    "opener:default"
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-overlay-active-monitor",
+    "allow-overlay-arm-type",
+    "allow-overlay-confirm-marks",
+    "allow-overlay-dismiss-focused",
+    "allow-overlay-escape",
+    "allow-overlay-freeze-hidden",
+    "allow-overlay-language",
+    "allow-overlay-ocr-copy-focused",
+    "allow-overlay-ocr-select-all-focused",
+    "allow-overlay-rename-area",
+    "allow-overlay-report-coach",
+    "allow-overlay-report-freeze-latency",
+    "allow-overlay-report-latency",
+    "allow-overlay-report-scale",
+    "allow-overlay-request-state",
+    "allow-overlay-toggle-freeze",
+    "allow-overlay-toggle-held-focused",
+    "allow-settings-read"
   ]
 }
