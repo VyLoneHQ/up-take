@@ -1218,8 +1218,8 @@ fn stills() -> std::sync::MutexGuard<'static, Vec<Still>> {
 /// The URL a frozen still is served at. The only thing that builds one.
 ///
 /// Shares [`crate::captures::SCHEME`] rather than registering a second protocol:
-/// one scheme means one handler, one `img-src` entry for whoever adds the CSP
-/// this app still lacks, and one place the Windows `http://<scheme>.localhost`
+/// one scheme means one handler, one `img-src` entry in the content policy
+/// (`tauri.conf.json`), and one place the Windows `http://<scheme>.localhost`
 /// form is got right (see [`crate::captures::pin_url`], where getting it wrong
 /// cost a session).
 ///
@@ -1824,10 +1824,12 @@ mod tests {
         if std::env::var("UPTAKE_FREEZE_ALL_MONITORS").is_ok() {
             return;
         }
-        set_freeze_scope(FreezeCovers::EveryMonitor);
-        assert!(freeze_all_monitors_enabled());
-        set_freeze_scope(FreezeCovers::ThisMonitor);
-        assert!(!freeze_all_monitors_enabled());
+        with_all_monitors(false, || {
+            set_freeze_scope(FreezeCovers::EveryMonitor);
+            assert!(freeze_all_monitors_enabled());
+            set_freeze_scope(FreezeCovers::ThisMonitor);
+            assert!(!freeze_all_monitors_enabled());
+        });
     }
 
     #[test]
@@ -2206,15 +2208,22 @@ mod tests {
         ]
     }
 
+    /// Held by a test for as long as it writes or reads the scope.
+    fn scope_lock() -> std::sync::MutexGuard<'static, ()> {
+        static SERIAL: Mutex<()> = Mutex::new(());
+        SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Sets the scope for one test and puts it back afterwards.
     ///
     /// `FREEZE_ALL_MONITORS` is process-global and libtest runs tests
     /// concurrently, which is `F-33` exactly: a test that mutates process-global
     /// state silently disabled another test, and the disabled test still passed.
-    /// The lock is what makes these serial with each other.
+    /// The lock is what makes these serial with each other, and it is held by
+    /// every test that writes or reads the scope: two that did not hold it made
+    /// the others fail at random.
     fn with_all_monitors<T>(all: bool, body: impl FnOnce() -> T) -> T {
-        static SERIAL: Mutex<()> = Mutex::new(());
-        let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        let _serial = scope_lock();
         let restore = FREEZE_ALL_MONITORS.swap(all, Ordering::SeqCst);
         let out = body();
         FREEZE_ALL_MONITORS.store(restore, Ordering::SeqCst);
@@ -2278,6 +2287,10 @@ mod tests {
         //
         // Deleting this test is the honest way to ship the flip. Editing the
         // measurement into it is not.
+        //
+        // The lock without a value: this reads the default itself, and another
+        // test may be holding the scope open at this moment.
+        let _serial = scope_lock();
         assert!(
             !warm_capture_enabled(),
             "the warm path is the default before the rig measured the narrowed              cost -- see ADR-0026's third amendment release condition"

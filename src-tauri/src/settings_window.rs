@@ -25,7 +25,9 @@
 //! here in [`settings_write`], because they need an `AppHandle` and because
 //! keeping them out of the store is what lets the store be tested without one.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 use tauri::utils::config::WindowEffectsConfig;
@@ -51,6 +53,18 @@ const SIZE: (f64, f64) = (900.0, 620.0);
 /// a value passed to the page, because the page asks for its facts on mount
 /// and the window is built before the page exists.
 static ACRYLIC: AtomicBool = AtomicBool::new(false);
+
+/// The folders the user picked in [`settings_choose_folder`]'s dialog during
+/// this run, which are the only new save folders [`settings_write`] accepts.
+///
+/// All of them and not the last one: a save already on its way may carry the
+/// folder picked before it.
+static PICKED_FOLDERS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Held from the folder check to the store, so two writes never overlap: a
+/// check made on settings that another write changes before this one is stored
+/// would let a folder back that the other write took away.
+static WRITING: Mutex<()> = Mutex::new(());
 
 /// The smallest the window may be dragged to.
 ///
@@ -258,8 +272,82 @@ pub fn settings_open_licence(app: AppHandle, which: &str) -> Result<(), String> 
     crate::licence_window::open(&app, which)
 }
 
+/// Remembers a folder the user picked in the dialog.
+fn remember_picked(folder: &Path) {
+    let mut picked = PICKED_FOLDERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if !picked.iter().any(|known| known == folder) {
+        picked.push(folder.to_path_buf());
+    }
+}
+
+/// Checks that the save folder in `wanted` is one the user chose: none (the
+/// default), the one in `stored`, or one picked in the dialog during this run.
+///
+/// The page is handed the folder as text so that it can show it, and sends it
+/// back with the rest of the settings. This is what makes the dialog, and not
+/// the page, the thing that decides where pictures are written.
+#[cfg(test)]
+fn check_save_folder(wanted: &Settings, stored: &Settings) -> Result<(), String> {
+    trusted_folder(wanted, stored).map(|_| ())
+}
+
+/// [`check_save_folder`], answering with the folder that is trusted: the
+/// stored one or the picked one that matched, exactly as it was stored or
+/// returned by the dialog, never the caller's spelling of it (`Path` equality
+/// compares components, so two different strings can be equal). `None` for no
+/// folder at all.
+fn trusted_folder(wanted: &Settings, stored: &Settings) -> Result<Option<PathBuf>, String> {
+    let Some(folder) = &wanted.save_directory else {
+        return Ok(None);
+    };
+    if let Some(known) = stored
+        .save_directory
+        .as_ref()
+        .filter(|known| *known == folder)
+    {
+        return Ok(Some(known.clone()));
+    }
+    if let Some(known) = PICKED_FOLDERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find(|known| *known == folder)
+    {
+        return Ok(Some(known.clone()));
+    }
+    Err(format!(
+        "nothing was changed: {} was not picked with Choose a folder",
+        folder.display()
+    ))
+}
+
+/// The folder check and the store as one step, the one at a time
+/// ([`WRITING`]): `current` reads the settings as they stand, `store` writes
+/// the new ones. Returns the settings that were replaced and what `store`
+/// said, or the refusal, in which case `store` was not called.
+fn check_and_store(
+    settings: &Settings,
+    current: impl FnOnce() -> Settings,
+    store: impl FnOnce(Settings) -> Result<(), String>,
+) -> Result<(Settings, Result<(), String>), String> {
+    let _one_at_a_time = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let previous = current();
+    let mut checked = settings.clone();
+    // The trusted value is what is stored, not the caller's spelling of it.
+    checked.save_directory = trusted_folder(settings, &previous)?;
+    let stored = store(checked);
+    Ok((previous, stored))
+}
+
 /// Stores `settings`, persists them, and applies the ones a running app can
 /// change without a restart.
+///
+/// # A save folder nobody picked is refused
+///
+/// Before anything else, and with the whole write ([`check_and_store`], which
+/// checks through [`trusted_folder`]).
 ///
 /// # The order is the contract
 ///
@@ -277,6 +365,11 @@ pub fn settings_open_licence(app: AppHandle, which: &str) -> Result<(), String> 
 ///
 /// # Errors
 ///
+/// When the save folder is not one the user chose, the whole write is
+/// rejected before any setting changes. Only three are accepted: the one
+/// already stored (also from an earlier run), one picked in the dialog during
+/// this run, and none (the default).
+///
 /// When the settings file could not be written, the Run key could not be
 /// changed, or the capture affinity could not be applied. The message names
 /// which, and the setting is in force for this run regardless.
@@ -286,7 +379,16 @@ pub fn settings_open_licence(app: AppHandle, which: &str) -> Result<(), String> 
 /// returned long before.
 #[tauri::command(async)]
 pub fn settings_write(app: AppHandle, settings: Settings) -> Result<(), String> {
-    let previous = crate::settings::current();
+    let (previous, stored) =
+        match check_and_store(&settings, crate::settings::current, crate::settings::save) {
+            Ok(done) => done,
+            Err(refusal) => {
+                // The log gets a fixed line: the refusal names the folder text the
+                // page sent, which is not the log's to hold.
+                crate::diagnostics::trouble("settings", &"a save folder nobody picked was refused");
+                return Err(refusal);
+            }
+        };
     let mut first_failure: Option<String> = None;
     let mut fail = |error: String| {
         crate::diagnostics::trouble("settings", &error);
@@ -295,7 +397,7 @@ pub fn settings_write(app: AppHandle, settings: Settings) -> Result<(), String> 
         }
     };
 
-    if let Err(error) = crate::settings::save(settings.clone()) {
+    if let Err(error) = stored {
         fail(error);
     }
 
@@ -359,6 +461,9 @@ pub fn settings_write(app: AppHandle, settings: Settings) -> Result<(), String> 
 
 /// Asks the user for a folder, and returns it.
 ///
+/// The folder is remembered here too, and [`settings_write`] takes no other
+/// new one.
+///
 /// # Why the dialog is opened here rather than in the WebView
 ///
 /// `lib.rs` registers `tauri-plugin-dialog` for Rust's use and notes that **no
@@ -378,11 +483,26 @@ pub fn settings_write(app: AppHandle, settings: Settings) -> Result<(), String> 
 pub fn settings_choose_folder(app: AppHandle) -> Option<String> {
     use tauri_plugin_dialog::DialogExt;
 
-    app.dialog()
-        .file()
-        .set_title(crate::strings::text(crate::strings::Text::SettingsTitle))
-        .blocking_pick_folder()
-        .map(|folder| folder.to_string())
+    answer(
+        app.dialog()
+            .file()
+            .set_title(crate::strings::text(crate::strings::Text::SettingsTitle))
+            .blocking_pick_folder()
+            .map(|folder| folder.to_string()),
+    )
+}
+
+/// What the command tells the page: the dialog's folder, remembered and given
+/// back; nothing when the dialog was cancelled.
+fn answer(folder: Option<String>) -> Option<String> {
+    folder.map(|folder| picked(&folder))
+}
+
+/// What the dialog answered: remembered, and handed back unchanged for the
+/// page to show and send with its next save.
+fn picked(folder: &str) -> String {
+    remember_picked(Path::new(folder));
+    folder.to_string()
 }
 
 /// Arms the first-run tour to run again (`ADR-0043` decision 5).
@@ -457,8 +577,212 @@ fn card_look(
 
 #[cfg(test)]
 mod tests {
-    use super::{Facts, MINIMUM_SIZE, SIZE, WINDOW_LABEL};
+    use super::{
+        Facts, MINIMUM_SIZE, SIZE, WINDOW_LABEL, answer, check_and_store, check_save_folder,
+        picked, remember_picked,
+    };
     use crate::payload_keys::{assert_keys, assert_payload_coverage};
+    use crate::settings::Settings;
+    use std::path::Path;
+
+    fn saving_to(folder: Option<&str>) -> Settings {
+        Settings {
+            save_directory: folder.map(Into::into),
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn a_save_folder_nobody_picked_is_refused() {
+        let stored = saving_to(Some(r"D:\Shots"));
+        for folder in [
+            r"D:\Never picked",
+            r"\\server\share",
+            r"\\server@SSL\share",
+            r"\\?\UNC\server\share",
+            r"D:\Shots\..\Elsewhere",
+            r"D:\Shots\Inside",
+            r"Shots",
+            "",
+        ] {
+            let refused = check_save_folder(&saving_to(Some(folder)), &stored);
+            assert!(
+                refused.is_err_and(|why| why.contains(folder)),
+                "{folder:?} was accepted, or refused without its name"
+            );
+            // And with nothing stored, which is how UP-TAKE ships.
+            assert!(check_save_folder(&saving_to(Some(folder)), &saving_to(None)).is_err());
+        }
+    }
+
+    /// Review of `#228`, round 5: path equality compares components, so a
+    /// spelling of the picked folder that is equal but not the same text passed
+    /// the check and was stored as the caller wrote it.
+    #[test]
+    fn what_is_stored_is_the_trusted_folder_not_the_callers_spelling() {
+        let picked_as = "pick5//dialog/folder";
+        remember_picked(Path::new(picked_as));
+        let spelled = "pick5/dialog//folder";
+        assert_eq!(Path::new(picked_as), Path::new(spelled));
+        assert_ne!(picked_as, spelled);
+        let mut seen = None;
+        let done = check_and_store(
+            &saving_to(Some(spelled)),
+            || saving_to(None),
+            |settings| {
+                seen = Some(settings.save_directory.clone());
+                Ok(())
+            },
+        );
+        assert!(done.is_ok());
+        let stored = seen.flatten().map(|folder| folder.into_os_string());
+        assert_eq!(
+            stored.as_deref().and_then(|folder| folder.to_str()),
+            Some(picked_as)
+        );
+    }
+
+    #[test]
+    fn the_stored_folder_and_the_default_are_accepted() {
+        let stored = saving_to(Some(r"\\nas\pictures"));
+        assert_eq!(check_save_folder(&stored, &stored), Ok(()));
+        assert_eq!(check_save_folder(&saving_to(None), &stored), Ok(()));
+        assert_eq!(
+            check_save_folder(&saving_to(None), &saving_to(None)),
+            Ok(())
+        );
+    }
+
+    /// Every folder picked in this run, not only the last: the save that
+    /// carries the first may still be on its way when the second is picked.
+    #[test]
+    fn each_folder_picked_in_the_dialog_is_accepted() {
+        let picked = [r"E:\First pick", r"\\nas\second pick"];
+        for folder in picked {
+            assert!(check_save_folder(&saving_to(Some(folder)), &saving_to(None)).is_err());
+            remember_picked(Path::new(folder));
+        }
+        for folder in picked {
+            assert_eq!(
+                check_save_folder(&saving_to(Some(folder)), &saving_to(None)),
+                Ok(())
+            );
+        }
+    }
+
+    /// The two commands need a running app, so what ties them to the check is
+    /// read from their source: the dialog's answer is remembered, and a refused
+    /// folder stops the write before the settings are stored.
+    #[test]
+    #[allow(clippy::expect_used, reason = "a failed expect is a failed test")]
+    fn the_commands_use_the_check() {
+        let source = include_str!("settings_window.rs");
+        let body = |name: &str| {
+            let start = source.find(name).expect("the command is in this file");
+            let rest = &source[start..];
+            &rest[..rest.find("\n}").expect("the command ends")]
+        };
+        let write = body("pub fn settings_write(");
+        assert!(write.contains("check_and_store("));
+        assert!(write.contains("crate::settings::save"));
+        assert!(body("fn check_and_store(").contains("trusted_folder("));
+        assert!(body("pub fn settings_choose_folder(").contains("answer("));
+    }
+
+    /// Review of `#228`, round 6: what the dialog answered reaches the page,
+    /// and a cancelled dialog reaches it as nothing.
+    #[test]
+    fn the_page_gets_the_folder_the_dialog_answered() {
+        let chosen = r"G:\Answered by the dialog";
+        assert_eq!(answer(Some(chosen.to_string())).as_deref(), Some(chosen));
+        assert!(answer(None).is_none());
+        let stored = saving_to(None);
+        assert!(check_save_folder(&saving_to(Some(chosen)), &stored).is_ok());
+    }
+
+    /// A refused folder stops the write before anything is stored, and the
+    /// folder the dialog returned is one that can be stored.
+    #[test]
+    fn a_refused_folder_stores_nothing_and_a_picked_one_is_stored() {
+        let stored = std::cell::RefCell::new(None::<Settings>);
+        let store = |settings: Settings| {
+            *stored.borrow_mut() = Some(settings);
+            Ok(())
+        };
+        let refused = check_and_store(
+            &saving_to(Some(r"\\server\share\never picked")),
+            || saving_to(None),
+            store,
+        );
+        assert!(refused.is_err());
+        assert!(stored.borrow().is_none(), "nothing was stored");
+        let chosen = picked(r"G:\Chosen in the dialog");
+        let done = check_and_store(&saving_to(Some(&chosen)), || saving_to(None), store);
+        assert!(done.is_ok_and(|(_, saved)| saved.is_ok()));
+        assert_eq!(
+            stored
+                .borrow()
+                .as_ref()
+                .and_then(|s| s.save_directory.clone()),
+            Some(chosen.into())
+        );
+    }
+
+    /// A write holds the lock from the check to the store, so a second one
+    /// cannot read the settings in between (review of `#228`, round 2). Seen
+    /// from inside the store step, on the production lock itself.
+    #[test]
+    fn a_write_holds_the_lock_from_the_check_to_the_store() {
+        // Both steps, the read of the settings the check compares with and the
+        // store, are seen from inside, on the production lock itself.
+        let held_at_read = std::cell::Cell::new(false);
+        let held_at_store = std::cell::Cell::new(false);
+        let done = check_and_store(
+            &saving_to(None),
+            || {
+                held_at_read.set(super::WRITING.try_lock().is_err());
+                saving_to(None)
+            },
+            |_| {
+                held_at_store.set(super::WRITING.try_lock().is_err());
+                Ok(())
+            },
+        );
+        assert!(done.is_ok());
+        assert!(
+            held_at_read.get(),
+            "the settings were read without the lock"
+        );
+        assert!(held_at_store.get(), "the store ran without the lock");
+    }
+
+    /// The log gets a fixed line for a refusal, not the folder text.
+    #[test]
+    #[allow(clippy::expect_used, reason = "a failed expect is a failed test")]
+    fn the_log_gets_no_folder_text() {
+        let source = include_str!("settings_window.rs");
+        let start = source.find("pub fn settings_write(").expect("it is here");
+        let rest = &source[start..];
+        let write = &rest[..rest.find("\n}").expect("it ends")];
+        let refusal = write.find("return Err(refusal)").expect("it refuses");
+        let logged = &write[..refusal];
+        let line = logged.rfind("diagnostics::trouble(").expect("and logs");
+        assert!(!logged[line..].contains("refusal"), "only a fixed line");
+    }
+
+    /// What the dialog answered is what the page gets back and what the
+    /// check then accepts, so a picker that returned something else, or
+    /// remembered something else, would break choosing a folder.
+    #[test]
+    fn the_folder_the_dialog_returns_is_the_folder_the_check_accepts() {
+        let folder = r"F:\Picked in the dialog";
+        assert!(check_save_folder(&saving_to(Some(folder)), &saving_to(None)).is_err());
+        assert_eq!(picked(folder), folder);
+        assert_eq!(
+            check_save_folder(&saving_to(Some(folder)), &saving_to(None)),
+            Ok(())
+        );
+    }
 
     /// Toggling *Show notifications* alone is a card change and shows the
     /// sample (review of `#198`, round 6, finding 1).

@@ -1,0 +1,26 @@
+/* What every window needs before its own page has loaded. It lives in a file
+   because the content policy (src-tauri/tauri.conf.json) refuses inline
+   styles, and that includes the one SvelteKit gives its own announcer, which
+   is given again below. */
+body {
+  background: transparent;
+}
+
+.app-root {
+  display: contents;
+}
+
+/* SvelteKit's route announcer, hidden from the eye and left to screen readers.
+   Its own element carries this as a style attribute, which the policy refuses;
+   src/lib/window-grants.test.ts fails if a declaration here goes missing. */
+#svelte-announcer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+  width: 1px;
+  height: 1px;
+}
