@@ -890,17 +890,78 @@ fn monitor_of(label: &str) -> Option<Monitor> {
         .find(|monitor| label_for(monitor.bounds) == label)
 }
 
+/// What each notice window's page was handed by its latest first read (kinds
+/// of cards, not the words that take them back): the page reads twice, and
+/// skips a card of the first that a withdrawal in the second takes, never
+/// drawing it.
+static FIRST_READ: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
+
+/// The areas whose card in `first` a withdrawal in `second` takes: the page
+/// read both answers together and skipped that card, so nobody saw it. The
+/// confirmation of a new snapshot spent no burst's card, so it is not one.
+fn skipped_areas(first: &[String], second: &[NoticePayload]) -> Vec<u64> {
+    let mut areas = Vec::new();
+    for word in second.iter().filter(|card| card.withdraws) {
+        let Some(area) = word
+            .kind
+            .strip_suffix(':')
+            .and_then(|digits| digits.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        let confirmation = kind_of(area, SNAPSHOT_TAKEN_MOMENT);
+        if first
+            .iter()
+            .any(|kind| kind.starts_with(&word.kind) && *kind != confirmation)
+            && !areas.contains(&area)
+        {
+            areas.push(area);
+        }
+    }
+    areas
+}
+
 /// IPC surface: the cards waiting for the calling window's page, oldest
-/// first. Taking them empties the queue.
+/// first. Taking them empties the queue. `second` is true for the page's
+/// second read of one batch, which is where a card it already holds can be
+/// skipped: that card is one nobody saw, and so gives back the burst's one
+/// card, like one withdrawn while it waited.
 #[tauri::command]
 #[must_use]
-pub fn notice_take(window: tauri::WebviewWindow) -> Vec<NoticePayload> {
-    QUEUES
+pub fn notice_take(window: tauri::WebviewWindow, second: Option<bool>) -> Vec<NoticePayload> {
+    let cards = QUEUES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_mut()
         .and_then(|queues| queues.remove(window.label()))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let skipped = {
+        let mut reads = FIRST_READ.lock().unwrap_or_else(PoisonError::into_inner);
+        let reads = reads.get_or_insert_with(HashMap::new);
+        if second == Some(true) {
+            let first = reads.remove(window.label()).unwrap_or_default();
+            skipped_areas(&first, &cards)
+        } else {
+            reads.insert(
+                window.label().to_string(),
+                cards
+                    .iter()
+                    .filter(|card| !card.withdraws)
+                    .map(|card| card.kind.clone())
+                    .collect(),
+            );
+            Vec::new()
+        }
+    };
+    if !skipped.is_empty() {
+        let app = window.app_handle();
+        let store = app.state::<Mutex<uptake_core::area::AreaStore>>();
+        let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+        for area in store.iter().filter(|area| skipped.contains(&area.id.get())) {
+            crate::watch::note_cards_withdrawn(area.id);
+        }
+    }
+    cards
 }
 
 /// IPC surface: the page's stack is `height` logical pixels tall now, drawn
@@ -1051,6 +1112,29 @@ mod tests {
     /// Roadmap `1.81`: an area whose notifications are switched off leaves no
     /// card waiting, another area's stays (area 17 is not area 7), and a page
     /// that may show some is told after them.
+    #[test]
+    fn a_card_the_page_skipped_is_one_nobody_saw() {
+        let word = |area: u64| {
+            let mut card = payload_of(sample_raised(Rect::new(0, 0, 1, 1)));
+            card.kind = super::kind_of(area, "");
+            card.withdraws = true;
+            card
+        };
+        let first = vec![
+            super::kind_of(7, "changed"),
+            super::kind_of(9, super::SNAPSHOT_TAKEN_MOMENT),
+        ];
+        // The second read takes area 7's card from the first: skipped.
+        assert_eq!(super::skipped_areas(&first, &[word(7)]), vec![7]);
+        // Another area's word, or no word, skips nothing.
+        assert!(super::skipped_areas(&first, &[word(8)]).is_empty());
+        assert!(super::skipped_areas(&first, &[]).is_empty());
+        // A confirmation spent no card.
+        assert!(super::skipped_areas(&first, &[word(9)]).is_empty());
+        // Area 17 is not area 7 for a prefix.
+        assert!(super::skipped_areas(&[super::kind_of(17, "changed")], &[word(7)]).is_empty());
+    }
+
     #[test]
     fn withdrawing_an_area_takes_only_its_cards() {
         let card = |area: u64| {

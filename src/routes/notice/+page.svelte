@@ -72,7 +72,9 @@ function take(): Promise<void> {
 }
 
 async function takeOnce(): Promise<void> {
-  const cards = await takeAll(() => invoke('notice_take').catch(() => null));
+  const cards = await takeAll((second) =>
+    invoke('notice_take', { second }).catch(() => null),
+  );
   if (cards.length === 0) return;
   // A hold from a pointer that was over cards now gone does not carry over to
   // these (the window hid under a still pointer, so no leave arrived).

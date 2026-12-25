@@ -219,6 +219,22 @@ describe('an area that withdraws its cards', () => {
     const again = receiveAll([], [off, card('7:changed')], 1, 9, false).stack;
     expect(kinds(again)).toEqual(['7:changed']);
   });
+  it('says which read is the second, so Rust can tell a skipped card', async () => {
+    const seen: boolean[] = [];
+    const answers = [[card('7:changed')], [{ ...card('7:'), withdraws: true }]];
+    await takeAll(async (second) => {
+      seen.push(second);
+      return answers.shift();
+    });
+    expect(seen).toEqual([false, true]);
+    // Nothing queued: one read, never marked second.
+    const lone: boolean[] = [];
+    await takeAll(async (second) => {
+      lone.push(second);
+      return [];
+    });
+    expect(lone).toEqual([false]);
+  });
   it('ends a hold on its last card before the next one arrives', () => {
     const stack = hold(receive([], card('7:changed'), 0, 1), 0);
     const off = { ...card('7:'), withdraws: true };

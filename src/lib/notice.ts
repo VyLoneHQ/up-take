@@ -306,11 +306,13 @@ function withdrawnAfter(
  * before the switch does: its withdrawal comes with the next batch (round 7).
  */
 export async function takeAll(
-  take: () => Promise<unknown>,
+  take: (second: boolean) => Promise<unknown>,
 ): Promise<unknown[]> {
-  const first = await take();
+  const first = await take(false);
   if (!Array.isArray(first) || first.length === 0) return [];
-  const second = await take();
+  // Told it is the second read, so Rust knows a card of the first that this
+  // one withdraws is one the page skips (review of #224, round 18).
+  const second = await take(true);
   return Array.isArray(second) ? [...first, ...second] : first;
 }
 
