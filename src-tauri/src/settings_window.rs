@@ -61,6 +61,11 @@ static ACRYLIC: AtomicBool = AtomicBool::new(false);
 /// folder picked before it.
 static PICKED_FOLDERS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
+/// Held from the folder check to the store, so two writes never overlap: a
+/// check made on settings that another write changes before this one is stored
+/// would let a folder back that the other write took away.
+static WRITING: Mutex<()> = Mutex::new(());
+
 /// The smallest the window may be dragged to.
 ///
 /// Not the same as [`SIZE`], and not absent: the sidebar is a fixed 196 px and
@@ -301,6 +306,22 @@ fn check_save_folder(wanted: &Settings, stored: &Settings) -> Result<(), String>
     ))
 }
 
+/// The folder check and the store as one step, the one at a time
+/// ([`WRITING`]): `current` reads the settings as they stand, `store` writes
+/// the new ones. Returns the settings that were replaced and what `store`
+/// said, or the refusal, in which case `store` was not called.
+fn check_and_store(
+    settings: &Settings,
+    current: impl FnOnce() -> Settings,
+    store: impl FnOnce(Settings) -> Result<(), String>,
+) -> Result<(Settings, Result<(), String>), String> {
+    let _one_at_a_time = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let previous = current();
+    check_save_folder(settings, &previous)?;
+    let stored = store(settings.clone());
+    Ok((previous, stored))
+}
+
 /// Stores `settings`, persists them, and applies the ones a running app can
 /// change without a restart.
 ///
@@ -335,11 +356,16 @@ fn check_save_folder(wanted: &Settings, stored: &Settings) -> Result<(), String>
 /// returned long before.
 #[tauri::command(async)]
 pub fn settings_write(app: AppHandle, settings: Settings) -> Result<(), String> {
-    let previous = crate::settings::current();
-    if let Err(error) = check_save_folder(&settings, &previous) {
-        crate::diagnostics::trouble("settings", &error);
-        return Err(error);
-    }
+    let (previous, stored) =
+        match check_and_store(&settings, crate::settings::current, crate::settings::save) {
+            Ok(done) => done,
+            Err(refusal) => {
+                // The log gets a fixed line: the refusal names the folder text the
+                // page sent, which is not the log's to hold.
+                crate::diagnostics::trouble("settings", &"a save folder nobody picked was refused");
+                return Err(refusal);
+            }
+        };
     let mut first_failure: Option<String> = None;
     let mut fail = |error: String| {
         crate::diagnostics::trouble("settings", &error);
@@ -348,7 +374,7 @@ pub fn settings_write(app: AppHandle, settings: Settings) -> Result<(), String> 
         }
     };
 
-    if let Err(error) = crate::settings::save(settings.clone()) {
+    if let Err(error) = stored {
         fail(error);
     }
 
@@ -521,7 +547,8 @@ fn card_look(
 #[cfg(test)]
 mod tests {
     use super::{
-        Facts, MINIMUM_SIZE, SIZE, WINDOW_LABEL, check_save_folder, picked, remember_picked,
+        Facts, MINIMUM_SIZE, SIZE, WINDOW_LABEL, check_and_store, check_save_folder, picked,
+        remember_picked,
     };
     use crate::payload_keys::{assert_keys, assert_payload_coverage};
     use crate::settings::Settings;
@@ -598,13 +625,111 @@ mod tests {
             &rest[..rest.find("\n}").expect("the command ends")]
         };
         let write = body("pub fn settings_write(");
-        let check = write
-            .find("check_save_folder(&settings, &previous)")
-            .expect("settings_write checks the folder");
-        let refusal = write.find("return Err(error)").expect("and refuses");
-        let save = write.find("settings::save(").expect("and saves");
-        assert!(check < refusal && refusal < save);
+        assert!(write.contains("check_and_store("));
+        assert!(write.contains("crate::settings::save"));
+        assert!(body("fn check_and_store(").contains("check_save_folder("));
         assert!(body("pub fn settings_choose_folder(").contains("picked("));
+    }
+
+    /// A refused folder stops the write before anything is stored, and the
+    /// folder the dialog returned is one that can be stored.
+    #[test]
+    fn a_refused_folder_stores_nothing_and_a_picked_one_is_stored() {
+        let stored = std::cell::RefCell::new(None::<Settings>);
+        let store = |settings: Settings| {
+            *stored.borrow_mut() = Some(settings);
+            Ok(())
+        };
+        let refused = check_and_store(
+            &saving_to(Some(r"\\server\share\never picked")),
+            || saving_to(None),
+            store,
+        );
+        assert!(refused.is_err());
+        assert!(stored.borrow().is_none(), "nothing was stored");
+        let chosen = picked(r"G:\Chosen in the dialog");
+        let done = check_and_store(&saving_to(Some(&chosen)), || saving_to(None), store);
+        assert!(done.is_ok_and(|(_, saved)| saved.is_ok()));
+        assert_eq!(
+            stored
+                .borrow()
+                .as_ref()
+                .and_then(|s| s.save_directory.clone()),
+            Some(chosen.into())
+        );
+    }
+
+    /// Two writes do not overlap: the second reads the settings as they stand
+    /// only once the first has stored its own, so a check never runs on
+    /// settings that are about to change (review of `#228`, round 2).
+    #[test]
+    fn two_writes_do_not_overlap() {
+        use std::sync::mpsc;
+        use std::sync::{Arc, Mutex as Lock};
+        use std::time::Duration;
+        let events = Arc::new(Lock::new(Vec::<&'static str>::new()));
+        let (in_store, first_is_storing) = mpsc::channel::<()>();
+        let (release, held) = mpsc::channel::<()>();
+        let first = {
+            let events = Arc::clone(&events);
+            std::thread::spawn(move || {
+                let _ = check_and_store(
+                    &saving_to(None),
+                    || {
+                        events.lock().unwrap().push("first reads");
+                        saving_to(None)
+                    },
+                    |_| {
+                        events.lock().unwrap().push("first stores");
+                        in_store.send(()).unwrap();
+                        held.recv().unwrap();
+                        events.lock().unwrap().push("first done");
+                        Ok(())
+                    },
+                );
+            })
+        };
+        first_is_storing.recv().unwrap();
+        let second = {
+            let events = Arc::clone(&events);
+            std::thread::spawn(move || {
+                let _ = check_and_store(
+                    &saving_to(None),
+                    || {
+                        events.lock().unwrap().push("second reads");
+                        saving_to(None)
+                    },
+                    |_| Ok(()),
+                );
+            })
+        };
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["first reads", "first stores"],
+            "the second write waits"
+        );
+        release.send(()).unwrap();
+        first.join().unwrap();
+        second.join().unwrap();
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["first reads", "first stores", "first done", "second reads"]
+        );
+    }
+
+    /// The log gets a fixed line for a refusal, not the folder text.
+    #[test]
+    #[allow(clippy::expect_used, reason = "a failed expect is a failed test")]
+    fn the_log_gets_no_folder_text() {
+        let source = include_str!("settings_window.rs");
+        let start = source.find("pub fn settings_write(").expect("it is here");
+        let rest = &source[start..];
+        let write = &rest[..rest.find("\n}").expect("it ends")];
+        let refusal = write.find("return Err(refusal)").expect("it refuses");
+        let logged = &write[..refusal];
+        let line = logged.rfind("diagnostics::trouble(").expect("and logs");
+        assert!(!logged[line..].contains("refusal"), "only a fixed line");
     }
 
     /// What the dialog answered is what the page gets back and what the
