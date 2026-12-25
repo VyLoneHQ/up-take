@@ -392,6 +392,17 @@ describe('the commands each window may call', () => {
     },
   );
 
+  it('gives the licence capability exactly the licence windows', () => {
+    // Its label is built from the file's name, so the pattern is the one
+    // `licence_window.rs` builds every label with, and nothing else.
+    expect(rust('src/licence_window.rs')).toContain(
+      'format!("licence-{which}")',
+    );
+    expect(
+      CAPABILITIES['../../src-tauri/capabilities/licence.json'].windows,
+    ).toEqual(['licence-*']);
+  });
+
   it('grants no default set, and nothing to a remote page', () => {
     for (const [path, file] of Object.entries(CAPABILITIES)) {
       expect(file.remote, path).toBeUndefined();
@@ -504,6 +515,10 @@ describe('the content policy', () => {
       shellCss.match(new RegExp(`${selector}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
     expect(rule('body')).toMatch(/background:\s*transparent;/);
     expect(rule('\\.app-root')).toMatch(/display:\s*contents;/);
+    // And the element that wraps the page carries the class (review round 6).
+    expect(appHtml).toMatch(
+      /<div class="app-root">\s*%sveltekit\.body%\s*<\/div>/,
+    );
   });
 
   it('has the pages load only the kinds of resource the policy allows', () => {
