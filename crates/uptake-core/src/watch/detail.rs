@@ -66,7 +66,7 @@
 //!   of it differing.
 
 use std::cell::RefCell;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
@@ -173,6 +173,9 @@ pub(super) struct Detail {
     /// The snapshot's transforms for a reading of a given size, kept from the
     /// last search: an area that keeps its size transforms the snapshot once.
     spectra: Mutex<Option<Arc<Spectra>>>,
+    /// The snapshot's colours with the largest part of its mark gone
+    /// ([`Self::holds_without_its_largest_part`]), made when first asked for.
+    without_part: OnceLock<Vec<[u8; 3]>>,
 }
 
 /// A snapshot's known pixels by index ([`Detail::listed`]): the mark's
@@ -245,6 +248,37 @@ fn stops(sample: usize, lost_permille: u64) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// How far apart two pixels of the mark may lie and still be of one part of
+/// it ([`Detail::largest_part`]): the letters of a word are, two words of
+/// ordinary text are not.
+const TOGETHER: i64 = 2;
+
+/// A snapshot's own picture with other colours.
+struct Without<'a> {
+    detail: &'a Detail,
+    colour: &'a [[u8; 3]],
+}
+
+impl Picture for Without<'_> {
+    fn size(&self) -> (u32, u32) {
+        (self.detail.width, self.detail.height)
+    }
+
+    fn luma_at(&self, x: u32, y: u32) -> u8 {
+        luma_of(self.colour_of(x, y))
+    }
+
+    fn colour_of(&self, x: u32, y: u32) -> [u8; 3] {
+        self.colour[(y * self.detail.width + x) as usize]
+    }
+
+    fn hidden_at(&self, x: u32, y: u32) -> bool {
+        // A cut-out picture's clear pixels are compared nowhere, but its edge
+        // is judged by them.
+        self.detail.alpha.is_none() && !self.detail.mask[(y * self.detail.width + x) as usize]
+    }
+}
+
 /// Two neighbouring places, from the snapshot's top left.
 type Pair = ((i64, i64), (i64, i64));
 
@@ -261,6 +295,7 @@ impl Clone for Detail {
             mark_box: self.mark_box,
             alpha: self.alpha.clone(),
             spectra: Mutex::new(None),
+            without_part: OnceLock::new(),
         }
     }
 }
@@ -356,6 +391,7 @@ impl Detail {
             mark_box: (0, 0, 0, 0),
             alpha: None,
             spectra: Mutex::new(None),
+            without_part: OnceLock::new(),
         };
         detail.order = detail.listed();
         detail.mark_box = detail.mark_extents();
@@ -375,7 +411,75 @@ impl Detail {
         self.order = self.listed();
         self.mark_box = self.mark_extents();
         self.spectra = Mutex::new(None);
+        self.without_part = OnceLock::new();
         self
+    }
+
+    /// Whether the snapshot would still count as there with the largest part
+    /// of its mark gone from the screen and nothing else changed: the area
+    /// then never sees that part go, and does not tell of its return. Asked of
+    /// the comparison rule itself ([`Self::matches_at`]) on the snapshot's own
+    /// picture, so it follows the similarity, *Ignore the background* and
+    /// whatever else the area was drawn around.
+    pub(super) fn holds_without_its_largest_part(
+        &self,
+        needed_permille: u16,
+        only_mark: bool,
+    ) -> bool {
+        let without = Without {
+            detail: self,
+            colour: self.without_part.get_or_init(|| {
+                let mut colour = self.colour.clone();
+                let page = self.background_colour();
+                for at in self.largest_part() {
+                    let at = at as usize;
+                    colour[at] = if self.alpha.is_some() {
+                        // What is behind a cut-out picture is not known, only
+                        // that it is not the mark.
+                        self.colour[at].map(|channel| channel ^ 0x80)
+                    } else {
+                        page
+                    };
+                }
+                colour
+            }),
+        };
+        let only_mark = only_mark || self.alpha.is_some();
+        self.matches_at(&without, 0, 0, needed_permille, only_mark)
+    }
+
+    /// The most of the mark's pixels that lie together, no more than
+    /// [`TOGETHER`] pixels from one to the next: an icon, a word, a button.
+    fn largest_part(&self) -> Vec<u32> {
+        let (w, h) = (i64::from(self.width), i64::from(self.height));
+        let mut left: Vec<bool> = vec![false; self.mark.len()];
+        for &at in &self.order.marks {
+            left[at as usize] = true;
+        }
+        let mut largest = Vec::new();
+        for &start in &self.order.marks {
+            if !std::mem::take(&mut left[start as usize]) {
+                continue;
+            }
+            let mut part = vec![start];
+            let mut next = 0;
+            while let Some(&at) = part.get(next) {
+                next += 1;
+                let (x, y) = (i64::from(at) % w, i64::from(at) / w);
+                for ny in (y - TOGETHER).max(0)..=(y + TOGETHER).min(h - 1) {
+                    for nx in (x - TOGETHER).max(0)..=(x + TOGETHER).min(w - 1) {
+                        let near = (ny * w + nx) as usize;
+                        if std::mem::take(&mut left[near]) {
+                            part.push(near as u32);
+                        }
+                    }
+                }
+            }
+            if part.len() > largest.len() {
+                largest = part;
+            }
+        }
+        largest
     }
 
     /// See [`Self::mark_box`].
@@ -1622,6 +1726,70 @@ mod tests {
 
     const PAGE: [u8; 3] = [240, 240, 240];
     const GREEN: [u8; 3] = [20, 160, 60];
+
+    /// Lines of words, each a run of bars, on a page of `width` by `height`,
+    /// and a solid mark of `side` at `at` where the words leave room.
+    fn page_with_a_mark(width: u32, height: u32, at: (u32, u32), side: u32) -> Plain {
+        let mut taken = Plain::filled(width, height, PAGE);
+        for y in (2..height.saturating_sub(8)).step_by(16) {
+            for x in (2..width.saturating_sub(2)).filter(|x| x % 30 < 24 && x % 3 == 0) {
+                let near =
+                    x + 6 > at.0 && x < at.0 + side + 6 && y + 14 > at.1 && y < at.1 + side + 6;
+                for dy in (0..8).filter(|_| !near) {
+                    taken.set(x, y + dy, [30, 30, 30]);
+                }
+            }
+        }
+        for y in at.1..at.1 + side {
+            for x in at.0..at.0 + side {
+                taken.set(x, y, GREEN);
+            }
+        }
+        taken
+    }
+
+    /// The founder's hands-on pass of 2026-12-25: a small icon in a large area
+    /// of text was never told of. Its area says so, by the rule itself: not
+    /// once it is drawn close, nor at a similarity that sees the icon go.
+    #[test]
+    fn a_small_mark_in_a_large_area_could_go_unnoticed() {
+        // 144 of some 6,500 pixels that stand out: one in forty-five.
+        let large = page_with_a_mark(300, 160, (120, 60), 12);
+        let large = Detail::of(&large, (0, 0), (300, 160));
+        for only_mark in [false, true] {
+            assert!(large.holds_without_its_largest_part(950, only_mark));
+            assert!(!large.holds_without_its_largest_part(990, only_mark));
+        }
+        let close = page_with_a_mark(30, 30, (5, 5), 20);
+        let close = Detail::of(&close, (0, 0), (30, 30));
+        assert!(!close.holds_without_its_largest_part(950, false));
+        assert!(!close.holds_without_its_largest_part(950, true));
+    }
+
+    /// What the hint says is what the search does: the same page with the
+    /// mark gone is found exactly when the hint is shown.
+    #[test]
+    fn the_hint_agrees_with_the_search() {
+        for side in [6, 12, 20, 40, 60] {
+            let taken = page_with_a_mark(200, 120, (70, 30), side);
+            let detail = Detail::of(&taken, (0, 0), (200, 120));
+            let mut gone = taken;
+            for y in 30..30 + side {
+                for x in 70..70 + side {
+                    gone.set(x, y, PAGE);
+                }
+            }
+            for needed in [500, 800, 900, 950, 990, 1000] {
+                for only_mark in [false, true] {
+                    assert_eq!(
+                        detail.holds_without_its_largest_part(needed, only_mark),
+                        detail.matches_at(&gone, 0, 0, needed, only_mark),
+                        "{side} px, {needed}, {only_mark}"
+                    );
+                }
+            }
+        }
+    }
 
     fn snapshot_of_a_checkmark() -> Detail {
         let mut taken = Plain::filled(24, 18, PAGE);

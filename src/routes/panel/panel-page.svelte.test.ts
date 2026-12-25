@@ -112,6 +112,7 @@ const WATCH = {
   click_through: false,
   capture: false,
   snapshot: null,
+  snapshot_small: false,
 };
 
 /** The last command the page sent other than its height. */
@@ -578,6 +579,16 @@ test('a snapshot area shows its own stored snapshot', async () => {
     await show(area(3, 14));
     await land(14);
     expect(shown()).toBe('blob:14');
+    // A snapshot whose largest part could go unnoticed says so under its
+    // picture, for as long as that is so.
+    const small = 'Without its largest part, this snapshot';
+    expect(document.body.textContent).not.toContain(small);
+    await show({ ...area(3, 14), snapshot_small: true });
+    expect(
+      document.querySelector('img.snapshot + .label')?.textContent,
+    ).toContain(small);
+    await show(area(3, 14));
+    expect(document.body.textContent).not.toContain(small);
     await show(null);
     expect(live.size).toBe(0);
     // Answered with nothing, asked when another area was open: asked again,

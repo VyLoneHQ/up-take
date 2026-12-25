@@ -661,6 +661,11 @@ onMount(() => {
             src={snapshotUrl}
             alt={text(language, 'panel.watch.snapshot.stored')}
           />
+          {#if view.snapshot_small}
+            <span class="label"
+              >{text(language, 'panel.watch.snapshot.small')}</span
+            >
+          {/if}
         {/if}
         <!-- Roadmap 1.77, the founder's choice of 2026-12-17: a switch per
              area; on, only the mark must look as it did. -->

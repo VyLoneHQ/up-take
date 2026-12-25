@@ -34,6 +34,7 @@ describe('the area settings panel (roadmap 1.60)', () => {
     click_through: false,
     capture: false,
     snapshot: null,
+    snapshot_small: false,
   };
 
   it('reads a well-formed view and drops anything else', () => {
@@ -57,6 +58,9 @@ describe('the area settings panel (roadmap 1.60)', () => {
     expect(isPanelView({ ...watch, snapshot: 3 })).toBe(true);
     expect(isPanelView({ ...watch, snapshot: '3' })).toBe(false);
     expect(isPanelView({ ...watch, snapshot: -1 })).toBe(false);
+    // And whether its largest part could go unnoticed.
+    expect(isPanelView({ ...watch, snapshot_small: true })).toBe(true);
+    expect(isPanelView({ ...watch, snapshot_small: null })).toBe(false);
     // Roadmap 1.61: the bar mode, its direction and its percentages.
     expect(isPanelView({ ...watch, watch: 'fills' })).toBe(true);
     // Roadmap 1.61: the colour mode, its colour and closeness.

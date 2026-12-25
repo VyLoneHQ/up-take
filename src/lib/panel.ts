@@ -343,6 +343,9 @@ export interface PanelView {
    * capture has, whose picture `panel_snapshot` gives; `null` while it has
    * none (roadmap 1.77). */
   snapshot: number | null;
+  /** Whether that snapshot would still count as there with the largest part of
+   * what stands out in it gone. */
+  snapshot_small: boolean;
 }
 
 /** The event that tells the page its area changed. */
@@ -374,6 +377,7 @@ export function isPanelView(value: unknown): value is PanelView {
     (view.on_resize === null || oneOf(ON_RESIZE, view.on_resize)) &&
     typeof view.click_through === 'boolean' &&
     typeof view.capture === 'boolean' &&
-    (view.snapshot === null || isCount(view.snapshot))
+    (view.snapshot === null || isCount(view.snapshot)) &&
+    typeof view.snapshot_small === 'boolean'
   );
 }

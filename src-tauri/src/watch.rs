@@ -1296,6 +1296,22 @@ pub(crate) fn stored_snapshot(id: AreaId, number: u32) -> Option<u32> {
     (stored.number == number).then_some(stored.serial)
 }
 
+/// Whether area `id`'s stored snapshot, if it is the one `tuning` names, would
+/// still count as there with the largest part of what stands out in it gone
+/// ([`uptake_core::watch::Reference::misses_its_largest_part`]).
+pub(crate) fn stored_snapshot_misses_its_largest_part(id: AreaId, tuning: Tuning) -> bool {
+    let reference = {
+        let stored = STORED.lock().unwrap_or_else(PoisonError::into_inner);
+        stored
+            .as_ref()
+            .and_then(|stored| stored.get(&id))
+            .filter(|stored| stored.number == tuning.snapshot)
+            .map(|stored| stored.reference.clone())
+    };
+    // Asked with the lock let go: it reads the whole snapshot.
+    reference.is_some_and(|reference| reference.misses_its_largest_part(tuning))
+}
+
 /// The stored snapshot with this serial as a picture, if an area still has it
 /// and it has pixels.
 pub(crate) fn stored_snapshot_picture(serial: u32) -> Option<uptake_core::bitmap::RgbaBitmap> {
@@ -2628,6 +2644,45 @@ mod tests {
             // Also when a capture under way then finishes.
             crate::watch::keep_stored(id, 1, &reference);
             assert_eq!(crate::watch::stored_snapshot(id, 1), None);
+        }
+
+        /// The panel is told that the largest part of a snapshot could go
+        /// unnoticed by the area's own settings, and of the snapshot it looks
+        /// for only.
+        #[test]
+        fn a_snapshot_too_full_for_its_largest_part_is_told_of() {
+            // Forty marks of 4 by 4 px, each on its own, on a plain page.
+            let pixels = (0..80 * 50)
+                .flat_map(|at| {
+                    let mark = at % 80 % 10 < 4 && at / 80 % 10 < 4;
+                    let grey = if mark { 40 } else { 200 };
+                    [grey, grey, grey, 255]
+                })
+                .collect();
+            let picture = uptake_core::bitmap::RgbaBitmap::from_pixels(
+                uptake_core::geometry::Size::new(80, 50),
+                pixels,
+            )
+            .unwrap_or_else(|| unreachable!("a picture"));
+            let reference = uptake_core::watch::Reference::from_picture(&picture)
+                .unwrap_or_else(|| unreachable!("a snapshot"));
+            let id: AreaId =
+                serde_json::from_str("9177041").unwrap_or_else(|_| unreachable!("an id"));
+            let told = |snapshot, similarity_permille| {
+                crate::watch::stored_snapshot_misses_its_largest_part(
+                    id,
+                    uptake_core::watch::Tuning {
+                        snapshot,
+                        similarity_permille,
+                        ..uptake_core::watch::Tuning::default()
+                    },
+                )
+            };
+            assert!(!told(1, 950), "none stored");
+            crate::watch::keep_stored(id, 1, &reference);
+            assert!(told(1, 950), "one in forty can go");
+            assert!(!told(1, 990), "a stricter setting sees it go");
+            assert!(!told(2, 950), "a new one was asked for");
         }
 
         /// Roadmap `1.77`, *Choose an image...*: a picture from a file is what

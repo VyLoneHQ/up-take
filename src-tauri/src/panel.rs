@@ -215,6 +215,11 @@ pub struct PanelView {
     /// picture ([`panel_snapshot`]); `null` while it has none (roadmap
     /// `1.77`).
     pub snapshot: Option<u32>,
+    /// Whether that snapshot would still count as there with the largest part
+    /// of what stands out in it gone, by the area's own settings: the page
+    /// then says so under the picture
+    /// ([`crate::watch::stored_snapshot_misses_its_largest_part`]).
+    pub snapshot_small: bool,
 }
 
 /// A depth tier's wire name, as the page names it.
@@ -269,6 +274,7 @@ fn view(store: &AreaStore, id: AreaId, can_stick: bool, on_resize: OnResize) -> 
         click_through: area.input == Input::PassThrough,
         capture: area.kind == AreaType::Screenshot,
         snapshot: None,
+        snapshot_small: false,
     })
 }
 
@@ -559,12 +565,17 @@ pub fn panel_view(app: AppHandle) -> Option<PanelView> {
         crate::overlay::area_bounds(&app, open.area).is_some_and(crate::sticky::can_stick);
     let on_resize = crate::sticky::on_resize_of(open.area);
     let store = app.state::<Mutex<AreaStore>>();
-    let store = store.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut view = view(&store, open.area, can_stick, on_resize)?;
+    let mut view = {
+        let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+        view(&store, open.area, can_stick, on_resize)?
+    };
     if view.watch == Some(Watch::Snapshot) {
         view.snapshot = view
             .tuning
             .and_then(|tuning| crate::watch::stored_snapshot(open.area, tuning.snapshot));
+        view.snapshot_small = view.tuning.is_some_and(|tuning| {
+            crate::watch::stored_snapshot_misses_its_largest_part(open.area, tuning)
+        });
     }
     Some(view)
 }
@@ -907,6 +918,7 @@ mod tests {
                 click_through: false,
                 capture: false,
                 snapshot: Some(3),
+                snapshot_small: true,
             },
             &[
                 "id",
@@ -924,6 +936,7 @@ mod tests {
                 "click_through",
                 "capture",
                 "snapshot",
+                "snapshot_small",
             ],
         );
         assert_keys(
