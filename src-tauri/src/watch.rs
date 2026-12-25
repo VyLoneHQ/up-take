@@ -145,9 +145,11 @@
 //! averaged down there to a small picture (`warm::watch_capture_small`), and
 //! read whole (`warm::watch_capture_region`) when UP-TAKE's own drawing is
 //! painted out of it, when the area spans monitors, or when the small read
-//! fails. After each pass
-//! the thread rests in proportion to what the pass cost, so it spends at most
-//! [`BUDGET`] of one core however busy the screen ([`rest_after`]).
+//! fails. After each reading
+//! its area rests in proportion to what it cost, the areas sharing one
+//! budget, so the thread spends at most [`BUDGET`] of one core however busy
+//! the screen, and an area that costs much does not hold up the others
+//! ([`paced`]).
 //!
 //! - **A still screen sends no frames and costs nothing**; the thread looks
 //!   again every [`IDLE`] in case a change was missed. The exception is a
@@ -252,8 +254,9 @@ const _: () = assert!(
 );
 
 /// The share of one core the watcher's own thread may spend: `quality-bars.md`
-/// §1's 2 % per live area, for all of them together. After each pass it rests
-/// until its own time is no more than this share ([`rest_after`]). The held
+/// §1's 2 % per live area, for all of them together. After each reading its
+/// area rests until their time together is no more than this share
+/// ([`paced`]). The held
 /// sessions' frames cost on top of it, outside the governor: about 0.3 to
 /// 0.4 % of a core measured at 30 frames a second, the sessions alone and no
 /// reads (the private planning workspace's `evidence/1.58-watch-events/`;
@@ -268,6 +271,72 @@ pub const BUDGET: f64 = 0.02;
 pub fn rest_after(spent: Duration) -> Duration {
     let share = spent.mul_f64(1.0 / BUDGET - 1.0);
     share.max(uptake_capture::warm::WATCH_FRAME_INTERVAL)
+}
+
+/// When an area may be read again ([`paced`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Pace {
+    /// What its last reading cost, the rest of that pass included.
+    cost: Duration,
+    /// Not before this, on the host's clock ([`Host::clock`]).
+    due: Duration,
+}
+
+/// Gives every area read in the pass that just ended (`read`, each with what
+/// its own reading cost) the time it may be read again, and returns how long
+/// the loop rests now. `spent` is what the whole pass cost, `now` the host's
+/// clock.
+///
+/// **Each area rests for itself.** Until 2026-12-25 the whole loop rested 49
+/// times what the pass had cost, so one area searching for a snapshot kept
+/// every other from being read for seconds (the founder's hands-on pass:
+/// missing cards). [`BUDGET`] still holds for all areas together: it is
+/// shared out by the square root of what each costs, which is the split that
+/// keeps the areas' waits, added up, the shortest. With areas that cost the
+/// same, each is read as often as before.
+///
+/// What the pass spent outside the readings is counted to each area read,
+/// so at least once. A pass that read none is followed by the plain rest
+/// ([`rest_after`]).
+fn paced(
+    paces: &mut HashMap<AreaId, Pace>,
+    read: &[(AreaId, Duration)],
+    watching: &[AreaId],
+    spent: Duration,
+    now: Duration,
+) -> Duration {
+    paces.retain(|id, _| watching.contains(id));
+    let readings: Duration = read.iter().map(|(_, cost)| *cost).sum();
+    let other = spent.saturating_sub(readings);
+    for (id, cost) in read {
+        let cost = *cost + other;
+        paces.insert(*id, Pace { cost, due: now });
+    }
+    let root = |pace: &Pace| pace.cost.as_secs_f64().sqrt();
+    let roots: f64 = paces.values().map(root).sum();
+    for (id, _) in read {
+        if let Some(pace) = paces.get_mut(id) {
+            // One reading each `cost / share`, the reading itself included.
+            let every = root(pace) * roots / BUDGET;
+            pace.due = now + Duration::from_secs_f64(every).saturating_sub(pace.cost);
+        }
+    }
+    // Nothing to do before the first of them may be read, when all rest.
+    let resting = watching
+        .iter()
+        .map(|id| {
+            paces
+                .get(id)
+                .map_or(Duration::ZERO, |pace| pace.due.saturating_sub(now))
+        })
+        .min()
+        .unwrap_or_default();
+    let least = if read.is_empty() {
+        rest_after(spent)
+    } else {
+        uptake_capture::warm::WATCH_FRAME_INTERVAL
+    };
+    resting.max(least)
 }
 
 /// How wide a band along each edge of the area is left out of a reading, in
@@ -930,6 +999,8 @@ trait Host {
     /// The time a reading is made at, on a clock that only moves forward, for
     /// the detector's calm (`Detector::observe_at`). Asked once a pass.
     fn now(&mut self) -> Duration;
+    /// The clock readings are timed by, and an area's rest ([`Pace`]).
+    fn clock(&mut self) -> Duration;
     /// Where UP-TAKE's own windows outside the overlay are, or were a moment
     /// ago (`crate::notice::own_windows`), desktop pixels.
     fn own_windows(&mut self) -> Vec<Rect>;
@@ -1015,6 +1086,9 @@ impl Host for AppHost<'_> {
     }
     fn end_pass(&mut self) {}
     fn now(&mut self) -> Duration {
+        self.started.elapsed()
+    }
+    fn clock(&mut self) -> Duration {
         self.started.elapsed()
     }
     fn state(&mut self) -> (OverlayState, bool) {
@@ -1103,6 +1177,12 @@ impl Host for AppHost<'_> {
 /// What the loop remembers between passes.
 #[derive(Default)]
 struct Memory {
+    /// When each area may be read again ([`paced`]).
+    paces: HashMap<AreaId, Pace>,
+    /// The areas read in this pass and what each reading cost.
+    read: Vec<(AreaId, Duration)>,
+    /// The areas watching in this pass.
+    watching: Vec<AreaId>,
     /// Each area's watcher, with the target it was made for: an area that
     /// moved, was resized or was given another choice starts again from a
     /// fresh baseline rather than reporting its own move as a change.
@@ -1385,14 +1465,29 @@ fn run(app: &AppHandle) {
     let mut memory = Memory::default();
     uptake_capture::warm::on_watch_frame(ring);
     loop {
-        let began = Instant::now();
-        let timeout = pass(&mut host, &mut memory);
-        // The governor: rest in proportion to what the pass cost, and let the
-        // frames that arrive meanwhile ring once for all of them.
-        let rest = rest_after(began.elapsed());
+        let (rest, timeout) = turn(&mut host, &mut memory);
         std::thread::sleep(rest);
         wait(timeout.map(|timeout| timeout.saturating_sub(rest)));
     }
+}
+
+/// One turn of the loop: a pass, then how long to rest, and how long to wait
+/// from the pass's end at most ([`pass`]). The governor: areas rest in
+/// proportion to what their readings cost ([`paced`]), and the frames that
+/// arrive while the loop rests ring once for all of them.
+fn turn(host: &mut impl Host, memory: &mut Memory) -> (Duration, Option<Duration>) {
+    let began = host.clock();
+    let timeout = pass(host, memory);
+    let now = host.clock();
+    let spent = now.saturating_sub(began);
+    let rest = paced(
+        &mut memory.paces,
+        &std::mem::take(&mut memory.read),
+        &memory.watching,
+        spent,
+        now,
+    );
+    (rest, timeout)
 }
 
 /// One pass over the watching areas. Returns how long to wait before the
@@ -1403,6 +1498,8 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
     let snapshots = &mut memory.snapshots;
     let asked = &mut memory.asked;
     let (targets, switched_on) = host.look();
+    memory.read.clear();
+    memory.watching = targets.iter().map(|target| target.id).collect();
     // Before anything returns early: a paused area's snapshot is settled
     // here too, whether anything reads or not (review of `#211`, round 3).
     // A snapshot is kept while its area is a snapshot area, whether it reads
@@ -1640,11 +1737,23 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
             soon = Some(soon.map_or(wait, |sooner| sooner.min(wait)));
             continue;
         }
+        // Its own rest ([`paced`]). The pass was rung for, perhaps by a change
+        // in this very area, so it is read as soon as it may be.
+        let reading_from = host.clock();
+        if let Some(pace) = memory.paces.get(&target.id)
+            && reading_from < pace.due
+        {
+            let wait = pace.due.saturating_sub(reading_from);
+            soon = Some(soon.map_or(wait, |sooner| sooner.min(wait)));
+            continue;
+        }
         watcher.read_at = Some(at);
         let reading = match host.capture(target.bounds, state.1 || target.watch == Watch::Snapshot)
         {
             Ok(None) => {
                 // No frame held yet for a monitor it covers: try again soon.
+                let cost = host.clock().saturating_sub(reading_from);
+                memory.read.push((target.id, cost));
                 soon = Some(FRESH_WAIT);
                 continue;
             }
@@ -1743,6 +1852,8 @@ fn pass(host: &mut impl Host, memory: &mut Memory) -> Option<Duration> {
                 .restore_snapshot(kept.number, kept.reference.clone(), kept.showing);
         }
         let event = reading.and_then(|reading| watcher.detector.observe_at(reading, at));
+        let cost = host.clock().saturating_sub(reading_from);
+        memory.read.push((target.id, cost));
         if let Some((number, taken)) = watcher.detector.snapshot() {
             let showing = watcher.detector.snapshot_showing();
             match snapshots.get_mut(&target.id) {
@@ -1974,6 +2085,10 @@ mod tests {
             notes: Notes,
             /// The areas `snapshot_changed` was told of, in order.
             changed: Vec<AreaId>,
+            /// What [`Host::clock`] answers, and how far a capture of an area
+            /// at these bounds moves it on.
+            ticks: Duration,
+            costs: Vec<(Rect, Duration)>,
         }
 
         impl Fake {
@@ -2007,6 +2122,8 @@ mod tests {
                     resting: Vec::new(),
                     notes: Notes::default(),
                     changed: Vec::new(),
+                    ticks: Duration::ZERO,
+                    costs: Vec::new(),
                 }
             }
         }
@@ -2064,11 +2181,16 @@ mod tests {
                 self.clock += uptake_core::watch::READING_STEP;
                 self.clock
             }
+            fn clock(&mut self) -> Duration {
+                self.ticks
+            }
             fn capture(
                 &mut self,
                 bounds: Rect,
                 whole: bool,
             ) -> Result<Option<CapturedRegion>, String> {
+                let cost = self.costs.iter().find(|(at, _)| *at == bounds);
+                self.ticks += cost.map_or(Duration::ZERO, |(_, cost)| *cost);
                 self.captured.push(bounds);
                 self.whole.push(whole);
                 if self.unready > 0 {
@@ -3179,6 +3301,79 @@ mod tests {
             fake.state = (OverlayState::Placement, false);
             let _ = pass(&mut fake, &mut memory);
             assert_eq!(fake.captured.len(), 1, "started again: waits a pass");
+        }
+
+        /// Runs the loop's own turns for `time` on a screen that never
+        /// rests, resting as the loop does, and says how often each of the
+        /// two areas was read.
+        fn readings(fake: &mut Fake, time: Duration) -> [usize; 2] {
+            let mut memory = Memory::default();
+            let (began, asked) = (fake.ticks, fake.captured.len());
+            while fake.ticks < began + time {
+                let (rest, _) = crate::watch::turn(fake, &mut memory);
+                fake.ticks += rest;
+            }
+            let read = &fake.captured[asked..];
+            let of = |area: Rect| read.iter().filter(|&&at| at == area).count();
+            [of(fake.targets[0].bounds), of(fake.targets[1].bounds)]
+        }
+
+        /// The founder's hands-on pass of 2026-12-25, *"missing cards"*: one
+        /// area whose readings cost much no longer keeps the others from
+        /// being read, and all of them together stay within the budget.
+        #[test]
+        fn an_expensive_area_does_not_hold_up_a_cheap_one() {
+            let (dear, cheap) = (Rect::new(0, 0, 600, 400), Rect::new(700, 0, 90, 60));
+            let mut fake = Fake::new(targets_for(&[dear, cheap], Watch::Changes));
+            let (dear_cost, cheap_cost) = (Duration::from_millis(300), Duration::from_millis(1));
+            fake.costs = vec![(dear, dear_cost), (cheap, cheap_cost)];
+            let time = Duration::from_secs(600);
+            let [dears, cheaps] = readings(&mut fake, time);
+            // Together, before: once each 15 seconds, 40 times.
+            assert!(cheaps > 400, "the cheap one was read {cheaps} times");
+            assert!(dears >= 35, "the dear one was read {dears} times");
+            let spent = dear_cost * dears as u32 + cheap_cost * cheaps as u32;
+            let most = time.mul_f64(crate::watch::BUDGET) + dear_cost;
+            assert!(spent <= most, "{spent:?} spent of {most:?}");
+        }
+
+        /// Areas that cost the same are read as often as when the whole loop
+        /// rested for all of them.
+        #[test]
+        fn equal_areas_are_read_as_often_as_before() {
+            let (one, two) = (Rect::new(0, 0, 90, 60), Rect::new(700, 0, 90, 60));
+            let mut fake = Fake::new(targets_for(&[one, two], Watch::Changes));
+            let cost = Duration::from_millis(5);
+            fake.costs = vec![(one, cost), (two, cost)];
+            let read = readings(&mut fake, Duration::from_secs(50));
+            // A pass of 10 ms and its rest: half a second.
+            assert!(
+                read.iter().all(|times| (95..=101).contains(times)),
+                "{read:?}"
+            );
+        }
+
+        /// A change in an area that rests is read as soon as it may be, also
+        /// when nothing rings again.
+        #[test]
+        fn an_area_that_rests_is_read_when_its_rest_ends() {
+            let (dear, cheap) = (Rect::new(0, 0, 600, 400), Rect::new(700, 0, 90, 60));
+            let mut fake = Fake::new(targets_for(&[dear, cheap], Watch::Changes));
+            fake.costs = vec![(dear, Duration::from_millis(20))];
+            let mut memory = Memory::default();
+            let mut due = None;
+            for _ in 0..4 {
+                let (rest, timeout) = crate::watch::turn(&mut fake, &mut memory);
+                fake.ticks += rest;
+                let left = memory.paces.get(&fake.targets[0].id).map(|pace| pace.due);
+                if let Some(at) = left.filter(|at| *at > fake.ticks) {
+                    due = Some((at, timeout));
+                }
+            }
+            let Some((at, Some(timeout))) = due else {
+                panic!("the dear area never rested: {due:?}");
+            };
+            assert!(timeout < crate::watch::IDLE, "{timeout:?} until {at:?}");
         }
 
         /// Review of `#194`, round 8: renaming a colour watch area does not

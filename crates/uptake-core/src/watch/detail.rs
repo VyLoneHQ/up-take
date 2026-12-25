@@ -11,57 +11,59 @@
 //!
 //! # How the search works
 //!
-//! Two steps:
+//! **Every position is looked at, cheapest question first** ([`Detail::scan`];
+//! 2026-12-25, after the founder's hands-on pass: ranking every position
+//! through the Fourier transform before comparing any cost 4 to 10 times the
+//! squares' search, and the watch rests 49 times what a search costs).
 //!
-//! 1. **Where it could be.** The normalized cross-correlation of the snapshot
-//!    with the reading at every position, in colour: the three channels'
-//!    covariances summed over the product of their summed spreads, so a mark
-//!    told from its page only by colour still ranks (review of `#219`,
-//!    finding 2). The products with the snapshot come from the Fourier
-//!    transform, two channels to a transform; the reading's window sums from
-//!    summed-area tables. Its cost depends on the reading's size, not the
-//!    snapshot's: 120 to 305 ms a repeat search for a full-HD area
-//!    (measured, see `snapshot_search_cost`). The best [`CANDIDATES`]
-//!    positions are kept, each at least [`APART`] pixels from the others.
-//!    Pixels hidden when the snapshot was taken are filled with its
-//!    background colour for this step only. With *Ignore the background*
-//!    on, the ranking is the mark's colours alone and every position that
-//!    could match is checked by the rule, nearest first
-//!    (`Detail::found_by_rule`), wherever the mark itself fits in the
-//!    reading, whether or not the rest of the snapshot would.
-//! 2. **Whether it is there.** Each candidate is compared pixel by pixel with
-//!    the rule the squares had ([`Detail::matches_at`]): a pixel misses when
-//!    its brightness is more than [`CELL_DELTA`](super::CELL_DELTA) off or a
-//!    channel of its colour more than [`COLOUR_DELTA`](super::COLOUR_DELTA).
-//!    Correlation alone ignores brightness and contrast; this step keeps a
-//!    match meaning *looks the same*, not *has the same shape*.
+//! 1. A fixed, scattered sample of the mark's pixels is compared by
+//!    brightness, a row of positions at a time. A position where more of the
+//!    sample misses than a match could show is given up ([`too_many`]: a
+//!    position that matches is given up so once in a million million).
+//! 2. What is left is compared with more of the sample, colour included, in
+//!    the same way.
+//! 3. What is still left is compared pixel by pixel with the rule the squares
+//!    had ([`Detail::matches_at`]): a pixel misses when its brightness is more
+//!    than [`CELL_DELTA`](super::CELL_DELTA) off or a channel of its colour
+//!    more than [`COLOUR_DELTA`](super::COLOUR_DELTA). Only this step says that
+//!    the snapshot is there.
 //!
-//! # The limit, stated
+//! Steps 2 and 3 are capped ([`READ_BUDGET`], [`SCAN_BUDGET`]). A page of very
+//! many near-copies of the snapshot gets there, and only then are the
+//! positions ranked by the Fourier transform, whose cost depends on the
+//! reading's size and not on the snapshot's:
 //!
-//! The old search compared every position and never gave up one the full
-//! comparison would accept. This one compares only the candidates the
-//! correlation ranks best. A position that matches by the rule but ranks
-//! below [`CANDIDATES`] others is not found. Correlation ranks a true match
-//! near the top unless the misses it allows are large and many; the tests
-//! below pin the cases this repository cares about. With *Ignore the
-//! background* on there is no such limit, and these instead:
+//! - *Ignore the background* off: the normalized cross-correlation in colour
+//!   (the three channels' covariances summed over the product of their summed
+//!   spreads; review of `#219`, finding 2), the best [`CANDIDATES`] positions,
+//!   each at least [`APART`] pixels from the others, are compared, and the
+//!   walk over every position goes on at the next reading.
+//! - On: the mark's colours alone, and every position that could match is
+//!   checked by the rule, nearest first (`Detail::found_by_rule`), wherever
+//!   the mark itself fits in the reading, whether or not the rest of the
+//!   snapshot would.
+//!
+//! # The limits, stated
 //!
 //! - A search that reaches its cap ([`READ_BUDGET`]) goes on at later
 //!   readings, and the watch rests between readings in proportion to what one
-//!   costs. Only a page with very many near-copies of the mark, each with
-//!   edges of its own, gets there; on one, a mark can be reported late, and
-//!   one that goes and comes back while an older search is under way can be
-//!   missed. How late depends on the page. The worst measured, a fine
-//!   pattern of nearly the mark's colour all over a full-HD area, takes some
-//!   900 goes of 0.37 s, each with a rest of some 18 s after it: hours. The
-//!   rest is the whole watch's, so every other area is read that rarely too
-//!   while the search goes on.
-//! - A mark on a background of nearly its own colour (by the comparison rule
-//!   the two do not differ) has nothing to be told by, and is not found. Nor
-//!   is one that blends in along more of its outline than the similarity
-//!   allows to be missing (half of a two-coloured bar on a page of one of its
-//!   colours, at 95%; a lower similarity finds it), nor one whose outline
-//!   only ever fades, no two neighbouring pixels of it differing.
+//!   costs. Only a page with very many near-copies of the snapshot gets
+//!   there; on one, a mark can be reported late, and one that goes and comes
+//!   back while an older search is under way can be missed. How late depends
+//!   on the page: with *Ignore the background* on, a fine pattern of nearly
+//!   the mark's colour all over a full-HD area takes some 900 goes, each with
+//!   its rest after it: hours.
+//! - The comparison is pixel for pixel. The same icon drawn a fraction of a
+//!   pixel further along has other pixels all along its lines, and is not
+//!   found; nor is one under noise of more than the rule's tolerance, as in a
+//!   compressed video.
+//! - With *Ignore the background* on, a mark on a background of nearly its
+//!   own colour (by the comparison rule the two do not differ) has nothing to
+//!   be told by, and is not found. Nor is one that blends in along more of its
+//!   outline than the similarity allows to be missing (half of a two-coloured
+//!   bar on a page of one of its colours, at 95%; a lower similarity finds
+//!   it), nor one whose outline only ever fades, no two neighbouring pixels
+//!   of it differing.
 
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
@@ -71,7 +73,8 @@ use rustfft::{Fft, FftPlanner};
 
 use super::{CELL_DELTA, COLOUR_DELTA, luma};
 
-/// How many of the best-correlated positions are compared pixel by pixel.
+/// How many of the best-correlated positions are compared first once a walk
+/// over every position has reached its cap (*Ignore the background* off).
 pub(super) const CANDIDATES: usize = 32;
 
 /// How far apart two candidates must be, in pixels on each axis, so the
@@ -102,6 +105,28 @@ const BATCH: usize = 4096;
 /// before it counts: a few pixels each where the mark is not, at most three
 /// reads or so for every pixel of the snapshot where it is.
 const READ_BUDGET: u64 = 20_000_000;
+
+/// With *Ignore the background*, the most pixels the walk over every position
+/// ([`Detail::scan`]) reads before the positions are ranked instead and
+/// checked nearest first ([`Detail::found_by_rule`]): less than a ranking
+/// costs, so a page of look-alikes is not paid for twice.
+const SCAN_BUDGET: u64 = 4_000_000;
+
+/// How many of the mark's scattered pixels every position is compared with, a
+/// row of positions at a time, before any is looked at on its own.
+const FIRST: usize = 24;
+
+/// How many scattered pixels a position is compared with at most before the
+/// whole comparison ([`Detail::sampled`]). Enough to tell 7 % of misses from
+/// the 5 % a match at 95 % may have: beside a large mark's own place lie
+/// hundreds where few of its pixels miss, and each compared whole made a
+/// find in a full-HD area cost 300 ms.
+const SAMPLE: usize = 8192;
+
+/// With *Ignore the background*, after how many positions looked at on their
+/// own the reading's contrast is summed ([`Contrast`]), to give up a flat
+/// stretch of the mark's colour without reading it.
+const FLAT_AFTER: u32 = 256;
 
 /// How many pixels a cut-out picture's soft edge may take to fade out, for
 /// what lies beyond it to be found ([`Detail::beyond`]). A smooth icon's takes
@@ -163,6 +188,61 @@ struct Order {
     edge: Vec<(u32, u32)>,
     inner: Vec<(u32, u32)>,
     beyond: Vec<((i64, i64), u32)>,
+    /// At most [`SAMPLE`] of [`Self::marks`], and of the marks and the rest
+    /// together, scattered ([`scattered`]).
+    marks_sample: Vec<u32>,
+    all_sample: Vec<u32>,
+}
+
+/// At most [`SAMPLE`] of `places`, in an order that has nothing to do with
+/// where they lie, the same for the same places: what a page does to one
+/// part of the snapshot then says nothing about which of them it hits.
+fn scattered(places: &[u32]) -> Vec<u32> {
+    let mut left = places.to_vec();
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let wanted = SAMPLE.min(left.len());
+    for at in 0..wanted {
+        // A step of xorshift, then one place from those left.
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let from = at + (state % (left.len() - at) as u64) as usize;
+        left.swap(at, from);
+    }
+    left.truncate(wanted);
+    left
+}
+
+/// How many misses among `sampled` scattered pixels show that more than
+/// `lost_permille` of all of them miss: a place where no more do has that
+/// many in fewer than one of a million million samples (Chernoff's bound).
+/// More than `sampled` when no count shows it.
+fn too_many(sampled: usize, lost_permille: u64) -> usize {
+    let lost = lost_permille.min(1000) as f64 / 1000.0;
+    let n = sampled as f64;
+    let least = 1e12_f64.ln();
+    (1..=sampled)
+        .find(|&missed| {
+            let share = missed as f64 / n;
+            if share <= lost {
+                return false;
+            }
+            let part = |a: f64, b: f64| if a > 0.0 { a * (a / b).ln() } else { 0.0 };
+            n * (part(share, lost) + part(1.0 - share, 1.0 - lost)) >= least
+        })
+        .unwrap_or(sampled + 1)
+}
+
+/// The counts at which a position is looked at while it is compared with a
+/// sample, each with the misses that give it up ([`too_many`]).
+fn stops(sample: usize, lost_permille: u64) -> Vec<(usize, usize)> {
+    [8, 12, 16, FIRST, 32, 48, 64, 96, 128, 192, 256, 384, 512]
+        .into_iter()
+        .chain([768, 1024, 1536, 2048, 3072, 4096, 6144])
+        .filter(|&count| count < sample)
+        .chain([sample])
+        .map(|count| (count, too_many(count, lost_permille)))
+        .collect()
 }
 
 /// Two neighbouring places, from the snapshot's top left.
@@ -198,6 +278,11 @@ impl PartialEq for Detail {
 }
 
 impl Eq for Detail {}
+
+/// Those of `stops` at `count` pixels or fewer.
+fn up_to(stops: &[(usize, usize)], count: usize) -> &[(usize, usize)] {
+    &stops[..stops.partition_point(|&(at, _)| at <= count)]
+}
 
 /// The snapshot's transforms for one reading size, and its sums.
 ///
@@ -355,6 +440,8 @@ impl Detail {
                 }
             }
         }
+        order.marks_sample = scattered(&order.marks);
+        order.all_sample = scattered(&[&order.marks[..], &order.rest[..]].concat());
         order
     }
 
@@ -602,6 +689,15 @@ impl Detail {
         self.search(picture, first, needed_permille, only_mark, 0) == Search::Found
     }
 
+    /// What ranking the positions and checking them nearest first answers,
+    /// without the walk over every position before it (*Ignore the
+    /// background* on): also places where the snapshot's top left lies
+    /// outside the reading.
+    #[cfg(test)]
+    fn found_in_by_rank(&self, picture: &impl Picture, needed_permille: u16) -> bool {
+        self.found_by_rule(picture, needed_permille, 0, u64::MAX) == Search::Found
+    }
+
     /// [`Self::found_in`], told how far an unfinished search of the same
     /// reading got (`from`, see [`Self::found_by_rule`]), and saying when it
     /// did not finish.
@@ -643,13 +739,168 @@ impl Detail {
             return Search::Found;
         }
         if only_mark {
+            // One that goes on was ranked already.
+            if from == 0 {
+                let scanned = self.scan(picture, needed_permille, true, 0, budget.min(SCAN_BUDGET));
+                if !matches!(scanned, Search::Unfinished(_)) {
+                    return scanned;
+                }
+            }
             return self.found_by_rule(picture, needed_permille, from, budget);
         }
-        let found = self
-            .candidates(picture)
-            .into_iter()
-            .any(|(x, y)| self.matches_at(picture, x, y, needed_permille, false));
-        if found { Search::Found } else { Search::Absent }
+        let scanned = self.scan(picture, needed_permille, false, from, budget);
+        // Past the cap: the likeliest places at once, the others in turn at
+        // the next readings.
+        if from == 0
+            && matches!(scanned, Search::Unfinished(_))
+            && self
+                .candidates(picture)
+                .into_iter()
+                .any(|(x, y)| self.matches_at(picture, x, y, needed_permille, false))
+        {
+            return Search::Found;
+        }
+        scanned
+    }
+
+    /// Whether the snapshot is anywhere in `picture`, looking at every
+    /// position in turn from position `from` on (module docs). The answer is
+    /// the comparison rule's; [`Search::Unfinished`] with the position to go
+    /// on from once `budget` pixels were read.
+    fn scan(
+        &self,
+        picture: &impl Picture,
+        needed_permille: u16,
+        only_mark: bool,
+        from: usize,
+        budget: u64,
+    ) -> Search {
+        let (pw, ph) = picture.size();
+        let (w, h) = (pw as usize, ph as usize);
+        let (left, top, width, height) = self.needed_part(only_mark);
+        let lost = 1000 - u64::from(needed_permille.min(1000));
+        let mark_stops = stops(self.order.marks_sample.len(), lost);
+        let all_stops = stops(self.order.all_sample.len(), lost);
+        let first = &self.order.marks_sample[..FIRST.min(self.order.marks_sample.len())];
+        let given_up = too_many(first.len(), lost) as u8;
+        // The reading's brightness, and where UP-TAKE's windows hide it, as
+        // planes: a row of positions is then compared sixteen at a time.
+        let mut luma = Vec::with_capacity(w * h);
+        let mut shows = Vec::with_capacity(w * h);
+        let mut any_hidden = false;
+        for y in 0..ph {
+            for x in 0..pw {
+                let gone = picture.hidden_at(x, y);
+                any_hidden |= gone;
+                luma.push(picture.luma_at(x, y));
+                shows.push(u8::from(!gone));
+            }
+        }
+        let across = (pw - width + 1) as usize;
+        let down = (ph - height + 1) as usize;
+        let mut missed = vec![0_u8; across];
+        let mut reads = 0_u64;
+        let mut looked = 0_u32;
+        let mut contrast: Option<Contrast> = None;
+        for y in from / across..down {
+            missed.fill(0);
+            for &at in first {
+                let (tx, ty) = (
+                    (at % self.width - left) as usize,
+                    (at / self.width - top) as usize,
+                );
+                let start = (y + ty) * w + tx;
+                let level = self.luma[at as usize];
+                let row = &luma[start..start + across];
+                if any_hidden {
+                    let seen = &shows[start..start + across];
+                    for ((count, &here), &seen) in missed.iter_mut().zip(row).zip(seen) {
+                        *count += u8::from(here.abs_diff(level) > CELL_DELTA) & seen;
+                    }
+                } else {
+                    for (count, &here) in missed.iter_mut().zip(row) {
+                        *count += u8::from(here.abs_diff(level) > CELL_DELTA);
+                    }
+                }
+            }
+            for (x, &count) in missed.iter().enumerate() {
+                if count >= given_up {
+                    continue;
+                }
+                let place = y * across + x;
+                if place < from {
+                    continue;
+                }
+                if reads > budget {
+                    return Search::Unfinished(place);
+                }
+                if only_mark {
+                    // Most of a flat stretch of the mark's colour, once it is
+                    // clear that the page has one: four reads of a table.
+                    looked += 1;
+                    if looked > FLAT_AFTER {
+                        let contrast =
+                            contrast.get_or_insert_with(|| Contrast::of(picture, self.reach()));
+                        if !self.may_stand_out(contrast, x as u32, y as u32, needed_permille) {
+                            continue;
+                        }
+                    }
+                }
+                let origin = (x as i64 - i64::from(left), y as i64 - i64::from(top));
+                let (all, marks) = (&self.order.all_sample, &self.order.marks_sample);
+                let mut could = |sample: &[u32], stops: &[(usize, usize)]| {
+                    self.sampled(picture, origin, sample, stops, &mut reads)
+                };
+                // Turn about, a few pixels at first: a flat stretch of the
+                // mark's colour has all of the mark and little of what was
+                // round it, a page of the background's the other way round,
+                // and beside a large mark's own place the whole hardly
+                // misses and the mark does.
+                let could_be = (only_mark || could(all, up_to(&all_stops, 32)))
+                    && could(marks, up_to(&mark_stops, 64))
+                    && (only_mark || could(all, up_to(&all_stops, 512)))
+                    && could(marks, &mark_stops)
+                    && (only_mark || could(all, &all_stops));
+                if could_be && self.check(picture, origin, needed_permille, only_mark, &mut reads) {
+                    return Search::Found;
+                }
+            }
+        }
+        Search::Absent
+    }
+
+    /// Whether the snapshot could be at `x, y` by `sample` of its pixels:
+    /// `false` only where so many of them miss that it is not there
+    /// ([`too_many`]). The place must hold the part that is compared. A hidden
+    /// pixel is no miss.
+    fn sampled(
+        &self,
+        picture: &impl Picture,
+        (x, y): (i64, i64),
+        sample: &[u32],
+        stops: &[(usize, usize)],
+        reads: &mut u64,
+    ) -> bool {
+        let (mut done, mut missed) = (0, 0);
+        for &(count, given_up) in stops {
+            for &at in &sample[done..count] {
+                let (px, py) = (
+                    (x + i64::from(at % self.width)) as u32,
+                    (y + i64::from(at / self.width)) as u32,
+                );
+                let at = at as usize;
+                missed += usize::from(
+                    differs(picture, px, py, self.luma[at], self.colour[at])
+                        && !picture.hidden_at(px, py),
+                );
+            }
+            *reads += (count - done) as u64;
+            done = count;
+            if missed >= given_up {
+                return false;
+            }
+        }
+        true
     }
 
     /// The best-correlated positions, best first, at most [`CANDIDATES`],
@@ -1911,11 +2162,11 @@ mod tests {
     }
 
     #[test]
-    fn with_the_switch_off_only_the_candidates_are_compared() {
+    fn with_the_switch_off_a_place_no_candidate_has_is_found() {
         // Review of #220, round 7, finding 4, its case: the place one to the
         // right of the best-ranked one matches by the rule, but is no
-        // candidate, being next to it. Off, a snapshot is searched for as it
-        // was before *Ignore the background*, which does not find it.
+        // candidate, being next to it. Compared with the candidates alone
+        // the snapshot was not found; since every place is looked at, it is.
         let level = |x: u32| [(20 + 8 * x) as u8; 3];
         let mut taken = Plain::filled(21, 10, PAGE);
         let mut reading = Plain::filled(22, 10, PAGE);
@@ -1930,7 +2181,199 @@ mod tests {
         let snapshot = Detail::of(&taken, (0, 0), (21, 10));
         assert!(snapshot.matches_at(&reading, 1, 0, 950, false));
         assert_eq!(snapshot.candidates(&reading), [(0, 0)]);
-        assert!(!snapshot.found_in(&reading, (0, 0), 950, false));
+        assert!(snapshot.found_in(&reading, (0, 0), 950, false));
+    }
+
+    /// Numbers with no pattern the search could lean on.
+    fn numbers(seed: u32) -> impl FnMut(u32) -> u32 {
+        let mut state = seed;
+        move |below| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) % below
+        }
+    }
+
+    /// The search answers what comparing every place by the rule answers,
+    /// switch on and off: also for a snapshot worn by exactly what its
+    /// similarity allows, in one corner or all over, and with part of the
+    /// reading hidden.
+    #[test]
+    fn the_search_finds_what_the_rule_finds() {
+        let (mut found, mut absent) = (0, 0);
+        for seed in 0..120 {
+            let mut next = numbers(seed);
+            let (w, h) = (24 + next(20), 20 + next(16));
+            let mut taken = Plain::filled(w, h, PAGE);
+            for y in 5..h - 5 {
+                for x in 5..w - 5 {
+                    if next(3) > 0 {
+                        let grey = 20 + next(120) as u8;
+                        taken.set(x, y, [grey, grey / 2, 200 - grey]);
+                    }
+                }
+            }
+            let snapshot = Detail::of(&taken, (0, 0), (w, h));
+            let needed = [950, 900, 700][next(3) as usize];
+            let mut reading = Plain::filled(130, 90, PAGE);
+            for _ in 0..600 {
+                let grey = next(255) as u8;
+                reading.set(next(130), next(90), [grey; 3]);
+            }
+            let (left, top) = (next(130 - w), next(90 - h));
+            for y in 0..h {
+                for x in 0..w {
+                    let at = (y * w + x) as usize;
+                    reading.set(left + x, top + y, taken.colour[at]);
+                }
+            }
+            // Of the mark's pixels, as many as may miss, or one more.
+            let marks = snapshot.order.marks.clone();
+            let may = marks.len() * (1000 - usize::from(needed)) / 1000;
+            let gone = may + usize::from(seed % 2 == 1);
+            let step = if seed % 4 < 2 {
+                1
+            } else {
+                marks.len() / gone.max(1)
+            };
+            for &at in marks.iter().step_by(step.max(1)).take(gone) {
+                reading.set(left + at % w, top + at / w, [255, 0, 255]);
+            }
+            if seed % 5 == 0 {
+                for x in 0..130 {
+                    reading.hidden[(40 * 130 + x) as usize] = true;
+                }
+            }
+            for only_mark in [false, true] {
+                let by_rule = (0..=90 - h).any(|y| {
+                    (0..=130 - w).any(|x| snapshot.matches_at(&reading, x, y, needed, only_mark))
+                });
+                assert_eq!(
+                    snapshot.found_in(&reading, (0, 0), needed, only_mark),
+                    by_rule || (only_mark && snapshot.found_in_by_rank(&reading, needed)),
+                    "seed {seed}, only the mark: {only_mark}"
+                );
+                if by_rule {
+                    found += 1;
+                } else {
+                    absent += 1;
+                }
+            }
+        }
+        assert!(found > 40 && absent > 40, "{found} found, {absent} not");
+    }
+
+    #[test]
+    fn a_mark_mostly_under_a_window_is_found_by_what_shows() {
+        // What a window hides is no miss in the sample either.
+        let snapshot = snapshot_of_a_checkmark();
+        let mut reading = Plain::filled(300, 200, PAGE);
+        reading.checkmark(150, 90, GREEN);
+        // The window, dark, over all but the mark's last columns.
+        for y in 80..120 {
+            for x in 140..163 {
+                reading.set(x, y, [0, 0, 255]);
+                reading.hidden[(y * 300 + x) as usize] = true;
+            }
+        }
+        let by_rule = (0..180).any(|y| {
+            (0..280)
+                .filter(|x| x + snapshot.width <= 300 && y + snapshot.height <= 200)
+                .any(|x| snapshot.matches_at(&reading, x, y, 950, false))
+        });
+        assert!(by_rule);
+        assert!(snapshot.found_in(&reading, (0, 0), 950, false));
+    }
+
+    #[test]
+    fn an_ordinary_page_is_searched_without_ranking_it() {
+        // What made a search cost several times what the squares' did.
+        let ranked = || super::TEST_RANKINGS.with(std::cell::Cell::get);
+        let snapshot = snapshot_of_a_checkmark();
+        let mut next = numbers(3);
+        let mut page = Plain::filled(400, 300, PAGE);
+        for _ in 0..9_000 {
+            let grey = next(255) as u8;
+            page.set(next(400), next(300), [grey; 3]);
+        }
+        let before = ranked();
+        assert!(!snapshot.found_in(&page, (0, 0), 950, false));
+        assert!(!snapshot.found_in(&page, (0, 0), 950, true));
+        assert_eq!(ranked(), before);
+    }
+
+    #[test]
+    fn with_the_switch_off_a_search_past_its_cap_goes_on() {
+        // A page of pictures that differ from the snapshot by a little more
+        // than it may, and the snapshot itself last, in worse shape by the
+        // ranking than all of them.
+        let mut taken = Plain::filled(20, 20, PAGE);
+        for y in 5..15 {
+            for x in 5..15 {
+                taken.set(x, y, [100; 3]);
+            }
+        }
+        let snapshot = Detail::of(&taken, (0, 0), (20, 20));
+        let mut reading = Plain::filled(400, 200, PAGE);
+        for at in 0..120_u32 {
+            let (left, top) = (at % 15 * 26, at / 15 * 24);
+            for y in 5..15 {
+                for x in 5..15 {
+                    reading.set(left + x, top + y, [100; 3]);
+                }
+            }
+            // Six of its hundred pixels a little off; the last one has five
+            // of them far off instead.
+            let last = at == 119;
+            for x in 5..if last { 10 } else { 11 } {
+                let grey = if last { 0 } else { 109 };
+                reading.set(left + x, top + 5, [grey; 3]);
+            }
+        }
+        assert!(snapshot.matches_at(&reading, 14 * 26, 7 * 24, 950, false));
+        let mut from = 0;
+        let mut goes = 0;
+        loop {
+            let found = snapshot.search_capped(&reading, (0, 0), 950, false, from, 2_000);
+            goes += 1;
+            match found {
+                super::Search::Unfinished(place) => {
+                    assert!(place > from, "go {goes} got no further than {from}");
+                    from = place;
+                }
+                found => {
+                    assert_eq!(found, super::Search::Found);
+                    break;
+                }
+            }
+        }
+        assert!(goes > 1, "the cap was never reached");
+    }
+
+    #[test]
+    fn a_sample_gives_up_only_what_cannot_match() {
+        use super::too_many;
+        // None may miss: one does.
+        assert_eq!(too_many(24, 0), 1);
+        // Everything may miss: no count gives up.
+        assert_eq!(too_many(24, 1000), 25);
+        // Too few to tell anything at 5%.
+        assert_eq!(too_many(4, 50), 5);
+        // The chance that a place with exactly 5% of misses is given up at
+        // each count looked at, by the binomial itself.
+        for (count, given_up) in super::stops(1024, 50) {
+            let mut term = 0.95_f64.powi(count as i32);
+            let mut below = 0.0;
+            let mut above = 0.0;
+            for k in 0..=count {
+                if k < given_up {
+                    below += term;
+                } else {
+                    above += term;
+                }
+                term *= (count - k) as f64 / (k + 1) as f64 * 0.05 / 0.95;
+            }
+            assert!(above <= 1e-12, "{count}: {above} (and {below})");
+        }
     }
 
     #[test]
