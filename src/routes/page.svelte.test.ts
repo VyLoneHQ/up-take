@@ -1818,6 +1818,30 @@ describe('the monitor frame while UP-TAKE is shown in screen recordings', () => 
     });
   });
 
+  // Review of `#229`, round 1: no frame is drawn blue and then red.
+  test('no frame is drawn before the stored setting is known', async () => {
+    const reply = deferred<unknown>();
+    invokeReplies.set('settings_read', reply.promise);
+    const { container } = await mount();
+    await emit('overlay://state', state());
+    expect(frames(container)).toEqual([]);
+    reply.settle(settings(true));
+    await vi.waitFor(() =>
+      expect(frames(container)).toEqual([true, true, true]),
+    );
+  });
+
+  test('a change heard before the stored copy arrives is not undone', async () => {
+    const reply = deferred<unknown>();
+    invokeReplies.set('settings_read', reply.promise);
+    const { container } = await mount();
+    await emit('overlay://state', state());
+    await emit('settings://changed', settings(true));
+    reply.settle(settings(false));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(frames(container)).toEqual([true, true, true]);
+  });
+
   test('it follows a change', async () => {
     const { container } = await mount();
     await emit('overlay://state', state());

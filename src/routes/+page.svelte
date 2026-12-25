@@ -86,6 +86,10 @@ let filterStrengthPercent = $state(16);
 // *Show UP-TAKE in screen recordings*: while it is on, the frame around each
 // monitor is red (roadmap 1.78). The areas keep their colours.
 let inRecordings = $state(false);
+// Whether that setting has been heard yet, from the stored copy or from a
+// change: the frames are drawn once it has, so none appears blue and then red,
+// and an older stored copy that arrives after a change does not undo it.
+let recordingKnown = $state(false);
 const appearance = $derived(
   appearanceStyle(areaOpacityPercent, filterStrengthPercent),
 );
@@ -613,6 +617,7 @@ onMount(() => {
       areaOpacityPercent = event.payload.area_opacity_percent;
       filterStrengthPercent = event.payload.filter_strength_percent;
       inRecordings = event.payload.show_in_screen_recordings;
+      recordingKnown = true;
     }),
     // A freeze asking the page to take its drawing on the covered monitors out
     // of the shot (ADR-0019 decision 6, I-426). Rust waits for the answer and
@@ -674,11 +679,12 @@ onMount(() => {
       const stored = await invoke<Settings>('settings_read');
       areaOpacityPercent = stored.area_opacity_percent;
       filterStrengthPercent = stored.filter_strength_percent;
-      inRecordings = stored.show_in_screen_recordings;
+      if (!recordingKnown) inRecordings = stored.show_in_screen_recordings;
     } catch {
       // The shipped defaults stay. An unreadable setting is never a reason
       // not to draw, which is the same rule the language above follows.
     }
+    recordingKnown = true;
     await invoke('overlay_request_state');
     // Which monitor the placement chrome belongs on (`I-405`).
     //
@@ -857,7 +863,7 @@ $effect(() => {
   {/each}
 
   {#if showsTint(overlayState)}
-    {#each frames as frame, i (`${frame.x},${frame.y},${frame.width},${frame.height}`)}
+    {#each recordingKnown ? frames : [] as frame, i (`${frame.x},${frame.y},${frame.width},${frame.height}`)}
       <div
         class="monitor-frame"
         class:recording={inRecordings}

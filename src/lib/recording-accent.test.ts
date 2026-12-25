@@ -23,6 +23,22 @@ test.each([
   );
 });
 
+// The colours themselves, and that the frame is drawn with its variable and
+// the settings window with its own: two reds that agree but are not red, or a
+// border that ignores the variable, would pass the comparison above.
+test('the blue and the red are the founder-approved ones, and are used', () => {
+  expect(value(overlay, '.monitor-frame', '--frame')).toBe('120, 180, 255');
+  expect(value(overlay, '.monitor-frame.recording', '--frame')).toBe(
+    '255, 108, 104',
+  );
+  expect(value(settings, '.window', '--accent-rgb')).toBe('120, 180, 255');
+  expect(value(settings, '.window.recording', '--accent-rgb')).toBe(
+    '255, 108, 104',
+  );
+  expect(value(overlay, '.monitor-frame', 'border')).toContain('var(--frame)');
+  expect(value(settings, '.window', '--accent')).toContain('var(--accent-rgb)');
+});
+
 test('the red is not the blue', () => {
   expect(value(overlay, '.monitor-frame.recording', '--frame')).not.toBe(
     value(overlay, '.monitor-frame', '--frame'),
