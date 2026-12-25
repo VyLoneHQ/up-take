@@ -439,7 +439,7 @@ onMount(() => {
       {#if view.watch === 'fills'}
         <div class="field">
           <span class="label">{text(language, 'panel.watch.direction')}</span>
-          <div class="choice" role="radiogroup">
+          <div class="choice row" role="radiogroup">
             {#each DIRECTIONS as direction}
               <button
                 type="button"
@@ -729,7 +729,7 @@ onMount(() => {
 
     <div class="field">
       <span class="label">{text(language, 'menu.depth')}</span>
-      <div class="choice" role="radiogroup">
+      <div class="choice depth" role="radiogroup">
         {#each DEPTHS as depth (depth)}
           <button
             type="button"
@@ -1060,6 +1060,12 @@ input[type='range']:focus-visible::-webkit-slider-thumb {
   flex: 1 1 auto;
   padding: 5px 4px;
   white-space: nowrap;
+}
+
+/* Three long German words beside each other: at the usual padding they reach
+   past the edge of the panel (I-522). */
+.choice.depth button {
+  padding: 5px 4px;
 }
 
 .rule {
