@@ -130,6 +130,18 @@ describe('the catalogue', () => {
     }
   });
 
+  // ADR-0045 point 4: German addresses the reader with the formal Sie.
+  // It sees the pronouns and the short commands this file has used, not every
+  // possible informal verb.
+  it('never addresses the reader as du in German', () => {
+    const informal =
+      /(?<!\p{L})(?:du|dich|dir|dein(?:e[mnrs]?)?|zieh|scrolle|schalte|klicke|drücke|wähle)(?!\p{L})/iu;
+    const found = entries
+      .filter(([, entry]) => informal.test(entry.de))
+      .map(([key]) => key);
+    expect(found).toEqual([]);
+  });
+
   it('holds every key Rust names', () => {
     for (const key of rustKeys()) {
       expect(key in catalogue.strings, `${key} is named in strings.rs`).toBe(

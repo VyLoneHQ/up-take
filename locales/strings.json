@@ -292,7 +292,7 @@
     },
     "panel.watch.snapshot.small": {
       "en": "This snapshot would still match without its main part. Draw the area closer around it.",
-      "de": "Dieser Schnappschuss würde auch ohne seinen wichtigsten Teil noch passen. Zieh den Bereich enger darum.",
+      "de": "Dieser Schnappschuss würde auch ohne seinen wichtigsten Teil noch passen. Ziehen Sie den Bereich enger darum.",
       "de_from": "6f946f21"
     },
     "panel.watch.share.percent": {
@@ -1092,17 +1092,17 @@
     },
     "settings.start_with_windows.about": {
       "en": "UP-TAKE starts when you sign in and waits in the notification area. Off by default, because a tool that can read your screen should be something you switch on.",
-      "de": "UP-TAKE startet beim Anmelden und wartet im Infobereich. Standardmäßig aus – ein Werkzeug, das deinen Bildschirm lesen kann, sollte man bewusst einschalten.",
+      "de": "UP-TAKE startet beim Anmelden und wartet im Infobereich. Standardmäßig aus – ein Werkzeug, das Ihren Bildschirm lesen kann, sollte man bewusst einschalten.",
       "de_from": "fbc457a1"
     },
     "settings.start_with_windows.missing": {
       "en": "UP-TAKE is set to start with Windows, but the entry is not on this machine. Switch it off and on again to write it.",
-      "de": "UP-TAKE soll mit Windows starten, aber der Eintrag fehlt auf diesem Rechner. Schalte die Option aus und wieder ein, um ihn neu zu schreiben.",
+      "de": "UP-TAKE soll mit Windows starten, aber der Eintrag fehlt auf diesem Rechner. Schalten Sie die Option aus und wieder ein, um ihn neu zu schreiben.",
       "de_from": "5640254c"
     },
     "settings.hand_launch.name": {
       "en": "When you open UP-TAKE yourself",
-      "de": "Wenn du UP-TAKE selbst öffnest",
+      "de": "Wenn Sie UP-TAKE selbst öffnen",
       "de_from": "79bf307e"
     },
     "settings.hand_launch.about": {
@@ -1132,7 +1132,7 @@
     },
     "settings.save_to.about": {
       "en": "Where Save writes. Left empty, UP-TAKE uses your Pictures folder, and follows it if it ever moves.",
-      "de": "Wohin Speichern schreibt. Bleibt das Feld leer, verwendet UP-TAKE deinen Bilder-Ordner – auch dann noch, wenn er später umzieht.",
+      "de": "Wohin Speichern schreibt. Bleibt das Feld leer, verwendet UP-TAKE Ihren Bilder-Ordner – auch dann noch, wenn er später umzieht.",
       "de_from": "ad63274e"
     },
     "settings.save_to.choose": {
@@ -1162,7 +1162,7 @@
     },
     "settings.freeze_covers.about": {
       "en": "A freeze holds a picture of the screen so you can select something that will not sit still. Covering every monitor holds a picture of screens you were not looking at.",
-      "de": "Beim Einfrieren hält UP-TAKE ein Bild des Bildschirms fest, damit du etwas auswählen kannst, das nicht stillsteht. Alle Bildschirme zu umfassen hält auch Bilder von Schirmen fest, auf die du nicht geschaut hast.",
+      "de": "Beim Einfrieren hält UP-TAKE ein Bild des Bildschirms fest, damit Sie etwas auswählen können, das nicht stillsteht. Alle Bildschirme zu umfassen hält auch Bilder von Schirmen fest, auf die Sie nicht geschaut haben.",
       "de_from": "93c651f7"
     },
     "settings.freeze_covers.this": {
@@ -1182,7 +1182,7 @@
     },
     "settings.quality.about": {
       "en": "Only what you see while the screen is held. What you copy or save is cut from the original either way, so this never costs you quality in the result.",
-      "de": "Betrifft nur das, was du siehst, solange der Bildschirm gehalten wird. Was du kopierst oder speicherst, wird ohnehin aus dem Original geschnitten – hier geht also nie Qualität im Ergebnis verloren.",
+      "de": "Betrifft nur das, was Sie sehen, solange der Bildschirm gehalten wird. Was Sie kopieren oder speichern, wird ohnehin aus dem Original geschnitten – hier geht also nie Qualität im Ergebnis verloren.",
       "de_from": "f82a46bb"
     },
     "settings.quality.fast": {
@@ -1202,7 +1202,7 @@
     },
     "settings.recordings.about": {
       "en": "Off by default, so UP-TAKE stays out of what you share and cannot record itself. Turn it on to show someone what you are doing with it.",
-      "de": "Standardmäßig aus, damit UP-TAKE nicht in dem auftaucht, was du teilst, und sich nicht selbst aufnimmt. Schalte es ein, um jemandem zu zeigen, wie du damit arbeitest.",
+      "de": "Standardmäßig aus, damit UP-TAKE nicht in dem auftaucht, was Sie teilen, und sich nicht selbst aufnimmt. Schalten Sie es ein, um jemandem zu zeigen, wie Sie damit arbeiten.",
       "de_from": "8da3213c"
     },
     "settings.opacity.name": {
@@ -1212,7 +1212,7 @@
     },
     "settings.opacity.about": {
       "en": "The border and fill of every area you draw.",
-      "de": "Rahmen und Füllung jedes Bereichs, den du zeichnest.",
+      "de": "Rahmen und Füllung jedes Bereichs, den Sie zeichnen.",
       "de_from": "b8e680b0"
     },
     "settings.filter.name": {
@@ -1222,7 +1222,7 @@
     },
     "settings.filter.about": {
       "en": "The warm wash a Filter area lays over what is underneath. You go on working under it either way.",
-      "de": "Der warme Schleier, den ein Filterbereich über das darunter legt. Du arbeitest in jedem Fall darunter weiter.",
+      "de": "Der warme Schleier, den ein Filterbereich über das darunter legt. Sie arbeiten in jedem Fall darunter weiter.",
       "de_from": "0bf5c0d1"
     },
     "settings.language.name": {
@@ -1292,7 +1292,7 @@
     },
     "settings.auto_save.about": {
       "en": "Writes the picture to the folder above the moment you draw the area, so you do not have to choose Save. It still goes to the clipboard either way.",
-      "de": "Schreibt das Bild in den Ordner oben, sobald du den Bereich ziehst, ohne dass du Speichern wählen musst. In die Zwischenablage kommt es ohnehin.",
+      "de": "Schreibt das Bild in den Ordner oben, sobald Sie den Bereich ziehen, ohne dass Sie Speichern wählen müssen. In die Zwischenablage kommt es ohnehin.",
       "de_from": "0f6471ee"
     },
     "settings.reset.name": {
@@ -1302,7 +1302,7 @@
     },
     "settings.reset.about": {
       "en": "Puts every setting on every pane back the way UP-TAKE ships. Your areas and your pictures are not touched.",
-      "de": "Setzt alle Einstellungen auf allen Seiten auf den Auslieferungszustand zurück. Deine Bereiche und deine Bilder bleiben unberührt.",
+      "de": "Setzt alle Einstellungen auf allen Seiten auf den Auslieferungszustand zurück. Ihre Bereiche und Ihre Bilder bleiben unberührt.",
       "de_from": "11fad6b4"
     },
     "settings.reset.action": {
@@ -1337,7 +1337,7 @@
     },
     "settings.licence.own.about": {
       "en": "UP-TAKE is free software under the GNU General Public License, version 3: you may use it, study it, share it and change it.",
-      "de": "UP-TAKE ist freie Software unter der GNU General Public License, Version 3: Du darfst es nutzen, untersuchen, weitergeben und verändern.",
+      "de": "UP-TAKE ist freie Software unter der GNU General Public License, Version 3: Sie dürfen sie nutzen, untersuchen, weitergeben und verändern.",
       "de_from": "3f4ab55f"
     },
     "settings.licence.notices.name": {
@@ -1377,12 +1377,12 @@
     },
     "settings.help.types.about": {
       "en": "Press the key, then drag. Press nothing and you get a Default area. The colour of an area tells you which type it is.",
-      "de": "Taste drücken, dann ziehen. Drückst du nichts, bekommst du einen Standardbereich. Die Farbe eines Bereichs zeigt dir seinen Typ.",
+      "de": "Taste drücken, dann ziehen. Drücken Sie nichts, bekommen Sie einen Standardbereich. Die Farbe eines Bereichs zeigt Ihnen seinen Typ.",
       "de_from": "95d2c1e7"
     },
     "settings.help.types.default": {
       "en": "A plain area. Scroll over it to magnify what is underneath.",
-      "de": "Ein einfacher Bereich. Scrolle darüber, um das Darunterliegende zu vergrößern.",
+      "de": "Ein einfacher Bereich. Scrollen Sie darüber, um das Darunterliegende zu vergrößern.",
       "de_from": "2e75ecc7"
     },
     "settings.help.types.nokey": {
@@ -1407,7 +1407,7 @@
     },
     "settings.ocr_behaviour.about": {
       "en": "How a new OCR area shows what it read. In place keeps the screen visible and marks each word, and you can drag across the text to select it. Rendered covers the area and shows the text in UP-TAKE's own style. Each area can change its own in its settings, which a right-click opens.",
-      "de": "Wie ein neuer OCR-Bereich zeigt, was er gelesen hat. Direkt lässt den Bildschirm sichtbar und markiert jedes Wort, und du kannst den Text mit der Maus auswählen. Als Text deckt den Bereich ab und zeigt den Text in der Darstellung von UP-TAKE. Jeder Bereich kann das in seinen Einstellungen selbst ändern, die ein Rechtsklick öffnet.",
+      "de": "Wie ein neuer OCR-Bereich zeigt, was er gelesen hat. Direkt lässt den Bildschirm sichtbar und markiert jedes Wort, und Sie können den Text mit der Maus auswählen. Als Text deckt den Bereich ab und zeigt den Text in der Darstellung von UP-TAKE. Jeder Bereich kann das in seinen Einstellungen selbst ändern, die ein Rechtsklick öffnet.",
       "de_from": "6293da75"
     },
     "settings.ocr_behaviour.in_place": {
