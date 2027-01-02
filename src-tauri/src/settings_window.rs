@@ -485,11 +485,13 @@ pub fn settings_write(app: AppHandle, settings: Settings) -> Result<(), String> 
 ///
 /// `diagnostics::report_failure` documents the house rule -- dialogs never
 /// block -- and the reason is the event loop: a modal opened during `setup`
-/// deadlocks the startup it is reporting on. **A command does not run on the
-/// event-loop thread**, it runs on Tauri's async runtime, so waiting here
-/// blocks only the invocation. It must never be called from `setup` or from a
-/// window event, and nothing does.
-#[tauri::command]
+/// deadlocks the startup it is reporting on. This command is declared `async`,
+/// so it runs off the event-loop thread and waiting here blocks only the
+/// invocation. **A plain `#[tauri::command]` runs ON that thread**: until
+/// 2027-01-02 this was one, and the rest of UP-TAKE stood still for as long as
+/// the dialog was open. It must never be called from `setup` or from a window
+/// event, and nothing does.
+#[tauri::command(async)]
 pub fn settings_choose_folder(app: AppHandle) -> Option<String> {
     use tauri_plugin_dialog::DialogExt;
 
@@ -826,22 +828,23 @@ mod tests {
         );
     }
 
-    /// The same for a licence window, which this command makes. It was missed
-    /// when `settings_write` was fixed: on the founder's rig, 2027-01-02, one
-    /// press of *Open* in Help froze the whole app, *Quit* included.
+    /// The same for the other two commands here that make a window or wait for
+    /// one: a licence window (on the founder's rig, 2027-01-02, one press of
+    /// *Open* in Help froze the whole app, *Quit* included) and the folder
+    /// dialog.
     #[test]
-    fn settings_open_licence_does_not_run_on_the_event_loop_thread() {
+    fn commands_that_open_something_do_not_run_on_the_event_loop_thread() {
         let code = include_str!("settings_window.rs");
-        let at = code
-            .find("pub fn settings_open_licence(")
-            .unwrap_or(usize::MAX);
-        assert!(at < usize::MAX, "`settings_open_licence` is in this file");
-        let before = &code[..at];
-        let attribute = before.rfind("#[tauri::command").map(|from| &before[from..]);
-        assert!(
-            attribute.is_some_and(|text| text.starts_with("#[tauri::command(async)]")),
-            "`settings_open_licence` must be `#[tauri::command(async)]`"
-        );
+        for name in ["settings_open_licence", "settings_choose_folder"] {
+            let (before, _) = code
+                .split_once(&format!("pub fn {name}("))
+                .unwrap_or_else(|| panic!("`{name}` is in this file"));
+            let attribute = before.rfind("#[tauri::command").map(|from| &before[from..]);
+            assert!(
+                attribute.is_some_and(|text| text.starts_with("#[tauri::command(async)]")),
+                "`{name}` must be `#[tauri::command(async)]`"
+            );
+        }
     }
 
     /// The same for the card page's own window work: sizing and hiding a

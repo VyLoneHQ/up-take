@@ -18,12 +18,18 @@
 //! arbitrary file through [`licence_text`].
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 /// The window's size: wide enough for the notices' 80-column text at the page's
 /// font, tall enough to read a screenful.
 const SIZE: (f64, f64) = (760.0, 680.0);
+
+/// Held while a licence window is looked up and made, so that two quick presses
+/// of *Open* cannot both find none and make it twice (review of `#241`). Never
+/// taken on the event-loop thread, which has to stay free to make the window.
+static OPENING: Mutex<()> = Mutex::new(());
 
 /// The smallest the window may be dragged to.
 const MINIMUM_SIZE: (f64, f64) = (420.0, 320.0);
@@ -79,6 +85,8 @@ fn read_from(folder: &Path, which: &str) -> Result<String, String> {
 }
 
 /// Opens the window for `which`, or brings it forward if it is already open.
+/// Call it off the event-loop thread: making a window inside a synchronous
+/// command freezes the app on Windows.
 ///
 /// **A development build has neither file**, because
 /// `scripts/write-third-party-notices.py` writes them for the release bundle
@@ -96,6 +104,7 @@ pub fn open(app: &AppHandle, which: &str) -> Result<(), String> {
         let name = file_name(which).unwrap_or(which);
         return Err(format!("{name} is not in this build"));
     }
+    let _one_at_a_time = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(window) = app.get_webview_window(&label) {
         let _ = window.show();
         let _ = window.unminimize();
