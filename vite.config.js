@@ -58,6 +58,9 @@ export default defineConfig(async () => ({
   // component tests, not heavy E2E.
   test: {
     include: ['src/**/*.{test,spec}.{js,ts}'],
+    // Vitest turns a stylesheet into nothing unless told otherwise; one test
+    // reads the shell stylesheet as text.
+    css: { include: [/static\/shell\.css/] },
   },
 
   // **Resolve Svelte's BROWSER build under vitest, and only under vitest**

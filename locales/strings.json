@@ -140,15 +140,15 @@
       "de": "Melden, wenn der Balken voll ist",
       "de_from": "28808aa7"
     },
-    "panel.watch.notify": {
+    "panel.notifications": {
       "en": "Notifications",
       "de": "Benachrichtigungen",
       "de_from": "381d190f"
     },
-    "panel.watch.notify.never": {
-      "en": "None",
-      "de": "Keine",
-      "de_from": "304ff7fb"
+    "panel.watch.notify": {
+      "en": "Event behaviour",
+      "de": "Verhalten bei Ereignissen",
+      "de_from": "1d54c9fc"
     },
     "panel.watch.notify.once": {
       "en": "Once",

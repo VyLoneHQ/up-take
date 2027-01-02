@@ -13,12 +13,12 @@ import {
   expire,
   hold,
   holdFor,
-  isNotice,
   NOTICE_EVENT,
   nextExpiry,
-  receive,
+  receiveAll,
   release,
   stackLook,
+  takeAll,
 } from '#lib/notice';
 import { TONES } from '#lib/tones';
 
@@ -63,24 +63,25 @@ let nextId = 1;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let list: HTMLDivElement | undefined = $state();
 
-async function take(): Promise<void> {
-  let cards: unknown;
-  try {
-    cards = await invoke('notice_take');
-  } catch {
-    return;
-  }
-  if (!Array.isArray(cards)) return;
+// One take at a time, so cards and withdrawals are met in the order Rust
+// queued them (roadmap 1.81).
+let taking: Promise<void> = Promise.resolve();
+function take(): Promise<void> {
+  taking = taking.then(takeOnce);
+  return taking;
+}
+
+async function takeOnce(): Promise<void> {
+  const cards = await takeAll((second) =>
+    invoke('notice_take', { second }).catch(() => null),
+  );
+  if (cards.length === 0) return;
   // A hold from a pointer that was over cards now gone does not carry over to
   // these (the window hid under a still pointer, so no leave arrived).
-  if (!holdFor(stack, held)) held = false;
-  let next = stack;
-  for (const card of cards) {
-    if (!isNotice(card)) continue;
-    next = receive(next, card, Date.now(), nextId, held);
-    nextId += 1;
-  }
-  stack = next;
+  const after = receiveAll(stack, cards, Date.now(), nextId, held);
+  nextId += cards.length;
+  held = after.held;
+  stack = after.stack;
 }
 
 // The window hides or empties under a pointer that has not moved, and then

@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "picker",
+  "description": "Capability for the colour picker's windows (roadmap 1.61, src-tauri/src/picker.rs), one per monitor, labelled colour-picker-<index>, which the pattern covers. The page calls the UP-TAKE commands named below and needs nothing of Tauri's own: Rust shows, places and destroys the window.",
+  "windows": ["colour-picker-*"],
+  "permissions": [
+    "allow-overlay-language",
+    "allow-picker-cancel",
+    "allow-picker-focus",
+    "allow-picker-pick",
+    "allow-picker-ready",
+    "allow-picker-still"
+  ]
+}
