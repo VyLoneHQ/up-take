@@ -83,6 +83,13 @@ import { fill, isLanguage, type Language, text } from '#lib/strings';
 // so a build with no settings file draws correctly.
 let areaOpacityPercent = $state(40);
 let filterStrengthPercent = $state(16);
+// *Show UP-TAKE in screen recordings*: while it is on, the frame around each
+// monitor is red (roadmap 1.78). The areas keep their colours.
+let inRecordings = $state(false);
+// Whether that setting has been heard yet, from the stored copy or from a
+// change: the frames are drawn once it has, so none appears blue and then red,
+// and an older stored copy that arrives after a change does not undo it.
+let recordingKnown = $state(false);
 const appearance = $derived(
   appearanceStyle(areaOpacityPercent, filterStrengthPercent),
 );
@@ -604,11 +611,13 @@ onMount(() => {
     unlistenCoach,
     // Saved settings, so an appearance change is visible while the user is
     // still looking at the slider (roadmap 1.14). The payload is the whole
-    // settings object; only the two appearance fields are read here, because
+    // settings object; only the fields this page draws by are read here, because
     // the rest are Rust's to act on and it already has.
     listen<Settings>('settings://changed', (event) => {
       areaOpacityPercent = event.payload.area_opacity_percent;
       filterStrengthPercent = event.payload.filter_strength_percent;
+      inRecordings = event.payload.show_in_screen_recordings;
+      recordingKnown = true;
     }),
     // A freeze asking the page to take its drawing on the covered monitors out
     // of the shot (ADR-0019 decision 6, I-426). Rust waits for the answer and
@@ -670,10 +679,12 @@ onMount(() => {
       const stored = await invoke<Settings>('settings_read');
       areaOpacityPercent = stored.area_opacity_percent;
       filterStrengthPercent = stored.filter_strength_percent;
+      if (!recordingKnown) inRecordings = stored.show_in_screen_recordings;
     } catch {
       // The shipped defaults stay. An unreadable setting is never a reason
       // not to draw, which is the same rule the language above follows.
     }
+    recordingKnown = true;
     await invoke('overlay_request_state');
     // Which monitor the placement chrome belongs on (`I-405`).
     //
@@ -852,9 +863,10 @@ $effect(() => {
   {/each}
 
   {#if showsTint(overlayState)}
-    {#each frames as frame, i (`${frame.x},${frame.y},${frame.width},${frame.height}`)}
+    {#each recordingKnown ? frames : [] as frame, i (`${frame.x},${frame.y},${frame.width},${frame.height}`)}
       <div
         class="monitor-frame"
+        class:recording={inRecordings}
         style="left: {frame.x}px; top: {frame.y}px; width: {frame.width}px; height: {frame.height}px"
       >
         <!-- What the next drag will make (ADR-0018 §3). Nothing is shown when
@@ -1291,15 +1303,22 @@ $effect(() => {
    desktop so it never lands in a dead zone between monitors (F-13). Purely an
    indicator — never intercepts input. */
 .monitor-frame {
+  --frame: 120, 180, 255;
   position: absolute;
   box-sizing: border-box;
-  border: 1.5px solid rgba(120, 180, 255, 0.55);
+  border: 1.5px solid rgba(var(--frame), 0.55);
   border-radius: 6px;
   box-shadow:
-    0 0 8px rgba(120, 180, 255, 0.35),
-    inset 0 0 2px rgba(120, 180, 255, 0.35),
+    0 0 8px rgba(var(--frame), 0.35),
+    inset 0 0 2px rgba(var(--frame), 0.35),
     inset 0 0 110px rgba(0, 0, 0, 0.32);
   pointer-events: none;
+}
+
+/* While UP-TAKE is shown in screen recordings: the red the settings window
+   turns too (roadmap 1.78). `recording-accent.test.ts` holds the two alike. */
+.monitor-frame.recording {
+  --frame: 255, 108, 104;
 }
 
 /* A persistent area (ADR-0009): a solid accent border over live content, with a

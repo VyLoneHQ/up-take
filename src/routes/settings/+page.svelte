@@ -221,7 +221,11 @@ onMount(() => {
      complaint from the rig, so the window makes itself solid instead of
      betting on an effect it cannot see. `facts` is null for the first frame,
      and the safe reading of "not known yet" is opaque. -->
-<div class="window" class:opaque={!facts?.acrylic}>
+<div
+  class="window"
+  class:opaque={!facts?.acrylic}
+  class:recording={settings?.show_in_screen_recordings}
+>
   <!-- A slim title bar of our own (UI-UX.md §3.2), so the window belongs to the
        same product as the overlay rather than to Windows. `data-tauri-drag-region`
        is what makes an undecorated window movable. -->
@@ -469,8 +473,9 @@ onMount(() => {
 }
 
 .window {
-  --accent: rgba(120, 180, 255, 0.9);
-  --accent-bright: rgba(160, 210, 255, 1);
+  --accent-rgb: 120, 180, 255;
+  --accent: rgba(var(--accent-rgb), 0.9);
+  --accent-bright: rgb(160, 210, 255);
   --panel: rgba(24, 28, 36, 0.76);
   --deep: rgb(12, 14, 18);
   --text: rgba(235, 240, 250, 0.95);
@@ -489,6 +494,14 @@ onMount(() => {
      2026-08-25 and recorded in UI-UX.md §2. */
   font: 13px/1.4 system-ui, sans-serif;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+}
+
+/* While UP-TAKE is shown in screen recordings the accent is red, here and on
+   the overlay's frame around each monitor (roadmap 1.78). The type legend in
+   Help keeps its colours, as the areas do. */
+.window.recording {
+  --accent-rgb: 255, 108, 104;
+  --accent-bright: rgb(255, 160, 154);
 }
 
 /* Acrylic blurs what is behind the window, so the panel can be translucent
@@ -573,7 +586,7 @@ onMount(() => {
 }
 .tab.current {
   color: var(--accent-bright);
-  background: rgba(120, 180, 255, 0.12);
+  background: rgba(var(--accent-rgb), 0.12);
 }
 
 .pane {
@@ -690,7 +703,7 @@ onMount(() => {
   color: var(--text);
 }
 .segment.on {
-  background: rgba(120, 180, 255, 0.18);
+  background: rgba(var(--accent-rgb), 0.18);
   color: var(--accent-bright);
 }
 
@@ -715,7 +728,7 @@ onMount(() => {
   border-color: var(--muted);
 }
 .cell.on {
-  background: rgba(120, 180, 255, 0.45);
+  background: rgba(var(--accent-rgb), 0.45);
   border-color: var(--accent-bright);
 }
 
@@ -726,7 +739,7 @@ onMount(() => {
 }
 .slider input {
   width: 160px;
-  accent-color: #78b4ff;
+  accent-color: rgb(var(--accent-rgb));
 }
 .reading {
   width: 34px;
