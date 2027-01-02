@@ -264,13 +264,16 @@ pub fn settings_open_save_folder(app: AppHandle) -> Result<(), String> {
 /// Licence section (`I-443`, `LEGAL-AND-COMMERCE.md` section 3), in a window
 /// that shows the text and cannot change it ([`crate::licence_window`]).
 ///
+/// `async` because it makes a window: in a synchronous command that freezes
+/// the whole app on Windows, as [`settings_write`] found first.
+///
 /// # Errors
 ///
 /// When `which` names no licence file, when the file is not in this build, or
 /// when the window cannot be created. The page shows each in words.
-#[tauri::command]
-pub fn settings_open_licence(app: AppHandle, which: &str) -> Result<(), String> {
-    crate::licence_window::open(&app, which)
+#[tauri::command(async)]
+pub fn settings_open_licence(app: AppHandle, which: String) -> Result<(), String> {
+    crate::licence_window::open(&app, &which)
 }
 
 /// Remembers a folder the user picked in the dialog.
@@ -820,6 +823,24 @@ mod tests {
         assert!(
             attribute.is_some_and(|text| text.starts_with("#[tauri::command(async)]")),
             "`settings_write` must be `#[tauri::command(async)]`"
+        );
+    }
+
+    /// The same for a licence window, which this command makes. It was missed
+    /// when `settings_write` was fixed: on the founder's rig, 2027-01-02, one
+    /// press of *Open* in Help froze the whole app, *Quit* included.
+    #[test]
+    fn settings_open_licence_does_not_run_on_the_event_loop_thread() {
+        let code = include_str!("settings_window.rs");
+        let at = code
+            .find("pub fn settings_open_licence(")
+            .unwrap_or(usize::MAX);
+        assert!(at < usize::MAX, "`settings_open_licence` is in this file");
+        let before = &code[..at];
+        let attribute = before.rfind("#[tauri::command").map(|from| &before[from..]);
+        assert!(
+            attribute.is_some_and(|text| text.starts_with("#[tauri::command(async)]")),
+            "`settings_open_licence` must be `#[tauri::command(async)]`"
         );
     }
 
