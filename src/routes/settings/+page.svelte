@@ -1,7 +1,7 @@
 <script lang="ts">
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { onMount } from 'svelte';
+import { onMount, tick } from 'svelte';
 import { createSaveQueue } from '#lib/save-queue';
 import {
   coarseValue,
@@ -28,6 +28,13 @@ let pane = $state<PaneId>('general');
 let problem = $state('');
 let tourArmed = $state(false);
 let wasReset = $state(false);
+// Reset was pressed and waits for its second press: one press must never
+// undo every setting (the founder, 2026-12-25).
+let resetAsks = $state(false);
+/** A reset is under way: its confirmation is waiting for the defaults. */
+let resetting = $state(false);
+let resetButton = $state<HTMLButtonElement | null>(null);
+let cancelButton = $state<HTMLButtonElement | null>(null);
 // The licence files a development build does not have (I-443), and the ones
 // whose licence window could not be opened: each button says which in words. Not `problem`, which
 // is rendered as a settings save that failed, and opening a file saves nothing
@@ -192,9 +199,33 @@ async function openSaveFolder() {
  * that was never shipped.
  */
 async function resetDefaults() {
-  const defaults = await invoke<Settings>('settings_defaults');
-  commit(defaults);
-  wasReset = true;
+  // One reset at a time: the question stays up, its button off, until the
+  // defaults are in, so a second press cannot be answered by a stale question
+  // (review of `#231`, round 1).
+  if (resetting) return;
+  resetting = true;
+  try {
+    const defaults = await invoke<Settings>('settings_defaults');
+    commit(defaults);
+    wasReset = true;
+  } finally {
+    resetting = false;
+    resetAsks = false;
+  }
+}
+
+/** Asks before resetting. The keyboard goes to Cancel, so a second Enter by
+ * reflex changes nothing. */
+async function askReset() {
+  resetAsks = true;
+  await tick();
+  cancelButton?.focus();
+}
+
+async function cancelReset() {
+  resetAsks = false;
+  await tick();
+  resetButton?.focus();
 }
 
 onMount(() => {
@@ -221,7 +252,11 @@ onMount(() => {
      complaint from the rig, so the window makes itself solid instead of
      betting on an effect it cannot see. `facts` is null for the first frame,
      and the safe reading of "not known yet" is opaque. -->
-<div class="window" class:opaque={!facts?.acrylic}>
+<div
+  class="window"
+  class:opaque={!facts?.acrylic}
+  class:recording={settings?.show_in_screen_recordings}
+>
   <!-- A slim title bar of our own (UI-UX.md §3.2), so the window belongs to the
        same product as the overlay rather than to Windows. `data-tauri-drag-region`
        is what makes an undecorated window movable. -->
@@ -247,6 +282,9 @@ onMount(() => {
           aria-current={each.id === pane ? 'page' : undefined}
           onclick={() => {
             pane = each.id;
+            // Not while the defaults are on their way: that reset is under
+            // way and the question closes itself when it is done.
+            if (!resetting) resetAsks = false;
           }}>{each.name}</button
         >
       {/each}
@@ -400,12 +438,29 @@ onMount(() => {
                           ? text(language, 'settings.licence.failed')
                           : row.label}</button
                     >
+                  {:else if row.shape === 'action' && resetAsks}
+                    <button
+                      type="button"
+                      class="quiet"
+                      disabled={resetting}
+                      onclick={resetDefaults}
+                      >{text(language, 'settings.reset.confirm')}</button
+                    >
+                    <button
+                      type="button"
+                      class="quiet"
+                      bind:this={cancelButton}
+                      disabled={resetting}
+                      onclick={cancelReset}
+                      >{text(language, 'settings.reset.cancel')}</button
+                    >
                   {:else if row.shape === 'action'}
                     <button
                       type="button"
                       class="quiet"
+                      bind:this={resetButton}
                       disabled={wasReset}
-                      onclick={resetDefaults}
+                      onclick={askReset}
                       >{wasReset
                         ? text(language, 'settings.reset.done')
                         : row.label}</button
@@ -469,8 +524,9 @@ onMount(() => {
 }
 
 .window {
-  --accent: rgba(120, 180, 255, 0.9);
-  --accent-bright: rgba(160, 210, 255, 1);
+  --accent-rgb: 120, 180, 255;
+  --accent: rgba(var(--accent-rgb), 0.9);
+  --accent-bright: rgb(160, 210, 255);
   --panel: rgba(24, 28, 36, 0.76);
   --deep: rgb(12, 14, 18);
   --text: rgba(235, 240, 250, 0.95);
@@ -489,6 +545,14 @@ onMount(() => {
      2026-08-25 and recorded in UI-UX.md §2. */
   font: 13px/1.4 system-ui, sans-serif;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+}
+
+/* While UP-TAKE is shown in screen recordings the accent is red, here and on
+   the overlay's frame around each monitor (roadmap 1.78). The type legend in
+   Help keeps its colours, as the areas do. */
+.window.recording {
+  --accent-rgb: 255, 108, 104;
+  --accent-bright: rgb(255, 160, 154);
 }
 
 /* Acrylic blurs what is behind the window, so the panel can be translucent
@@ -573,7 +637,7 @@ onMount(() => {
 }
 .tab.current {
   color: var(--accent-bright);
-  background: rgba(120, 180, 255, 0.12);
+  background: rgba(var(--accent-rgb), 0.12);
 }
 
 .pane {
@@ -635,6 +699,7 @@ onMount(() => {
 
 .control {
   display: flex;
+  gap: 8px;
   align-items: center;
   flex: none;
 }
@@ -690,7 +755,7 @@ onMount(() => {
   color: var(--text);
 }
 .segment.on {
-  background: rgba(120, 180, 255, 0.18);
+  background: rgba(var(--accent-rgb), 0.18);
   color: var(--accent-bright);
 }
 
@@ -715,7 +780,7 @@ onMount(() => {
   border-color: var(--muted);
 }
 .cell.on {
-  background: rgba(120, 180, 255, 0.45);
+  background: rgba(var(--accent-rgb), 0.45);
   border-color: var(--accent-bright);
 }
 
@@ -726,7 +791,7 @@ onMount(() => {
 }
 .slider input {
   width: 160px;
-  accent-color: #78b4ff;
+  accent-color: rgb(var(--accent-rgb));
 }
 .reading {
   width: 34px;

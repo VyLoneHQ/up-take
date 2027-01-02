@@ -18,12 +18,11 @@
 //! dismissed area (see [`Pinned`] for why both are held), which the 8-hour soak
 //! (M-20) would find and nothing else would.
 //!
-//! # A trap for whoever adds a CSP
+//! # The content policy names this scheme
 //!
-//! `tauri.conf.json` currently sets `"csp": null`, so nothing restricts
-//! `img-src` and a pin loads. **The first CSP added to this app must include
-//! this scheme in `img-src`**, or every pin silently becomes a blank area with
-//! only a console message to say why.
+//! `img-src` in `tauri.conf.json` lists it in both of [`pin_url`]'s forms. A
+//! policy without it turns every pin into a blank area, with only a console
+//! message to say why; `src/lib/window-grants.test.ts` holds the two together.
 //!
 //! # Cache-busting
 //!
