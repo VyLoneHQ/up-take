@@ -24,6 +24,8 @@ describe('the area settings panel (roadmap 1.60)', () => {
       similarity_permille: 950,
       snapshot: 0,
       colour_from_area: false,
+      ignore_background: false,
+      small_differences: false,
     },
     kinds: ['default', 'screenshot', 'watch'],
     ocr: null,
@@ -33,6 +35,8 @@ describe('the area settings panel (roadmap 1.60)', () => {
     on_resize: null,
     click_through: false,
     capture: false,
+    snapshot: null,
+    snapshot_small: false,
   };
 
   it('reads a well-formed view and drops anything else', () => {
@@ -52,6 +56,13 @@ describe('the area settings panel (roadmap 1.60)', () => {
       }),
     ).toBe(true);
     expect(isPanelView({ ...watch, watch: 'off' })).toBe(false);
+    // Roadmap 1.77: the stored snapshot's number, or none.
+    expect(isPanelView({ ...watch, snapshot: 3 })).toBe(true);
+    expect(isPanelView({ ...watch, snapshot: '3' })).toBe(false);
+    expect(isPanelView({ ...watch, snapshot: -1 })).toBe(false);
+    // And whether its largest part could go unnoticed.
+    expect(isPanelView({ ...watch, snapshot_small: true })).toBe(true);
+    expect(isPanelView({ ...watch, snapshot_small: null })).toBe(false);
     // Roadmap 1.61: the bar mode, its direction and its percentages.
     expect(isPanelView({ ...watch, watch: 'fills' })).toBe(true);
     // Roadmap 1.61: the colour mode, its colour and closeness.
@@ -75,6 +86,10 @@ describe('the area settings panel (roadmap 1.60)', () => {
       { ...watch.tuning, snapshot: -1 },
       { ...watch.tuning, colour_from_area: undefined },
       { ...watch.tuning, colour_from_area: 1 },
+      { ...watch.tuning, ignore_background: undefined },
+      { ...watch.tuning, ignore_background: 'yes' },
+      { ...watch.tuning, small_differences: undefined },
+      { ...watch.tuning, small_differences: 1 },
     ]) {
       expect(isPanelView({ ...watch, tuning }), JSON.stringify(tuning)).toBe(
         false,

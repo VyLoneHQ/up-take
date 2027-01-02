@@ -46,7 +46,13 @@ Until then it is written by hand.
   that shows a notification card when the screen under it starts changing, or stops, or, placed
   over a progress bar, when the bar is full, and at any percentages you set on the way; set to
   look for a colour, when that colour appears; or, set to a snapshot of what it shows, when that
-  snapshot appears anywhere inside it. Taking a snapshot, with *Take a new snapshot* or by
+  snapshot appears anywhere inside it, or, with *Ignore the background* on (off by default), when
+  what stands out in the snapshot does, on any background it still stands out from. The snapshot
+  can also be a PNG or JPEG file, found at exactly its own size. With *Allow small differences* on
+  (off by default, turned on when a JPEG is chosen) the snapshot is also found when compression or
+  noise has changed its pixels a little. When a snapshot would still match
+  without its main part, the area's settings say so and advise drawing the area closer.
+  Taking a snapshot, with *Take a new snapshot* or by
   choosing the snapshot setting, flashes the area and, with the area's notifications on, shows a card
   saying the snapshot was taken. *Notifications* in its settings switches all of an area's cards off. A watch
   area starts watching the moment it is made, and `P` or *Pause* in its settings pauses and resumes it. The

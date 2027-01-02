@@ -210,6 +210,16 @@ pub struct PanelView {
     pub click_through: bool,
     /// Whether it holds a capture to copy or save (a screenshot area).
     pub capture: bool,
+    /// For a snapshot area: which stored snapshot is its own
+    /// ([`crate::watch::stored_snapshot`]), by which the page asks for its
+    /// picture ([`panel_snapshot`]); `null` while it has none (roadmap
+    /// `1.77`).
+    pub snapshot: Option<u32>,
+    /// Whether that snapshot would still count as there with the largest part
+    /// of what stands out in it gone, by the area's own settings: the page
+    /// then says so under the picture
+    /// ([`crate::watch::stored_snapshot_misses_its_largest_part`]).
+    pub snapshot_small: bool,
 }
 
 /// A depth tier's wire name, as the page names it.
@@ -263,6 +273,8 @@ fn view(store: &AreaStore, id: AreaId, can_stick: bool, on_resize: OnResize) -> 
         on_resize: sticky.then_some(on_resize),
         click_through: area.input == Input::PassThrough,
         capture: area.kind == AreaType::Screenshot,
+        snapshot: None,
+        snapshot_small: false,
     })
 }
 
@@ -327,6 +339,14 @@ pub fn close(app: &AppHandle) {
             // Shown by a raw `ShowWindow`, so hidden by one (`I-478`).
             if let Err(error) = crate::notice::hide_shown(&window) {
                 crate::diagnostics::trouble("panel: could not close", &error);
+            }
+            // The page outlives the panel: told, it lets go of what it showed,
+            // a snapshot's picture above all (review of `#221`, round 1).
+            if let Err(error) = window.emit(PANEL_EVENT, ()) {
+                crate::diagnostics::trouble(
+                    "panel: its page was not told it closed",
+                    &error.to_string(),
+                );
             }
             if had_keyboard
                 && crate::placement::is_placing()
@@ -515,7 +535,7 @@ pub fn raise(app: &AppHandle) {
 pub fn close_on_press(app: &AppHandle, point: Point) -> bool {
     // Picking a colour from the screen is a press anywhere, and the panel
     // is waiting behind it.
-    if crate::picker::is_active() {
+    if crate::picker::is_active() || is_choosing() {
         return false;
     }
     match open_now() {
@@ -545,8 +565,106 @@ pub fn panel_view(app: AppHandle) -> Option<PanelView> {
         crate::overlay::area_bounds(&app, open.area).is_some_and(crate::sticky::can_stick);
     let on_resize = crate::sticky::on_resize_of(open.area);
     let store = app.state::<Mutex<AreaStore>>();
-    let store = store.lock().unwrap_or_else(PoisonError::into_inner);
-    view(&store, open.area, can_stick, on_resize)
+    let mut view = {
+        let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+        view(&store, open.area, can_stick, on_resize)?
+    };
+    if view.watch == Some(Watch::Snapshot) {
+        view.snapshot = view
+            .tuning
+            .and_then(|tuning| crate::watch::stored_snapshot(open.area, tuning.snapshot));
+        view.snapshot_small = view.tuning.is_some_and(|tuning| {
+            crate::watch::stored_snapshot_misses_its_largest_part(open.area, tuning)
+        });
+    }
+    Some(view)
+}
+
+/// IPC surface: the stored snapshot [`PanelView::snapshot`] named, as PNG, as
+/// it is kept, pixel for pixel (roadmap `1.77`, the founder's choice of
+/// 2026-12-17, *"Stored picture"*); no bytes once the open area's is another,
+/// or none: the panel can have moved on before this is read (review of
+/// `#221`, rounds 1 and 3).
+#[tauri::command]
+pub fn panel_snapshot(app: AppHandle, snapshot: u32) -> Result<tauri::ipc::Response, String> {
+    let current = panel_view(app).and_then(|view| view.snapshot);
+    let png = png_shown(current, snapshot)?;
+    Ok(tauri::ipc::Response::new(png))
+}
+
+/// Whether the file dialog of [`panel_choose_snapshot`] is open.
+static CHOOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether an image file is being chosen: the dialog has the keyboard, and
+/// presses outside the panel are the dialog's.
+#[must_use]
+pub fn is_choosing() -> bool {
+    CHOOSING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// IPC surface: asks for a PNG or JPEG file and makes it the snapshot the open
+/// area looks for, pixel for pixel (roadmap `1.77`). A file that cannot be
+/// used is said in a dialog, and the area keeps the snapshot it has.
+#[tauri::command(async)]
+pub fn panel_choose_snapshot(app: AppHandle) -> Result<(), String> {
+    use crate::picture_file::Refused;
+    use crate::strings::{Text, text};
+    use std::sync::atomic::Ordering;
+    use tauri_plugin_dialog::DialogExt;
+
+    let Some(area) = open_area() else {
+        return Ok(());
+    };
+    // One dialog at a time, whatever the page sends.
+    if CHOOSING.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let mut dialog = app
+        .dialog()
+        .file()
+        .add_filter(text(Text::ImageFilter), &["png", "jpg", "jpeg"]);
+    // Owned by the panel, so it opens above it and the overlay.
+    if let Some(window) = app.get_webview_window(LABEL) {
+        dialog = dialog.set_parent(&window);
+    }
+    let picked = dialog.blocking_pick_file();
+    CHOOSING.store(false, Ordering::SeqCst);
+    let Some(path) = picked.and_then(|file| file.into_path().ok()) else {
+        return Ok(());
+    };
+    let why = match crate::picture_file::read(&path) {
+        Ok((picture, jpeg)) => match uptake_core::watch::Reference::from_picture(&picture) {
+            Some(reference) => {
+                return if crate::watch::choose_snapshot(&app, area, reference, jpeg) {
+                    changed(&app)
+                } else {
+                    Ok(())
+                };
+            }
+            None => Text::ImageBlank,
+        },
+        Err(Refused::TooLarge) => Text::ImageTooLarge,
+        Err(Refused::Unreadable(_)) => Text::ImageUnreadable,
+    };
+    crate::diagnostics::report_failure(
+        &app,
+        "panel: the chosen image was not used",
+        text(Text::ImageTitle),
+        text(why),
+    );
+    Ok(())
+}
+
+/// The stored picture `asked` names, as PNG, only while it is the open
+/// area's, `current`; else no bytes.
+pub(crate) fn png_shown(current: Option<u32>, asked: u32) -> Result<Vec<u8>, String> {
+    let picture = (current == Some(asked))
+        .then(|| crate::watch::stored_snapshot_picture(asked))
+        .flatten();
+    picture.map_or_else(
+        || Ok(Vec::new()),
+        |picture| crate::output::encode_png(&picture),
+    )
 }
 
 /// Applies `act` to the open area and, when it changed something, tells
@@ -953,6 +1071,8 @@ mod tests {
                 on_resize: Some(uptake_core::sticky::OnResize::Corner),
                 click_through: false,
                 capture: false,
+                snapshot: Some(3),
+                snapshot_small: true,
             },
             &[
                 "id",
@@ -969,6 +1089,8 @@ mod tests {
                 "on_resize",
                 "click_through",
                 "capture",
+                "snapshot",
+                "snapshot_small",
             ],
         );
         assert_keys(
@@ -989,6 +1111,8 @@ mod tests {
                 "similarity_permille",
                 "snapshot",
                 "colour_from_area",
+                "ignore_background",
+                "small_differences",
             ],
         );
         assert_payload_coverage("panel.rs", include_str!("panel.rs"), &["PanelView"], &[]);

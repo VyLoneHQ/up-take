@@ -1234,6 +1234,12 @@ pub(crate) fn encode_for_display(bitmap: &RgbaBitmap) -> Result<Vec<u8>, String>
     encode_as(bitmap, format, name)
 }
 
+/// JPEG bytes, for the tests of what reads them ([`crate::picture_file`]).
+#[cfg(test)]
+pub(crate) fn encode_jpeg(bitmap: &RgbaBitmap) -> Result<Vec<u8>, String> {
+    encode_as(bitmap, ImageFormat::Jpeg, "JPEG")
+}
+
 fn encode_as(bitmap: &RgbaBitmap, format: ImageFormat, name: &str) -> Result<Vec<u8>, String> {
     ImageEncoder::new(format, ImageEncoderPixelFormat::Rgba8)
         .map_err(|error| format!("could not create the {name} encoder: {error}"))?

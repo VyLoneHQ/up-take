@@ -53,6 +53,10 @@ toml = "1"
 # `anyhow` is the other half of that section and is deliberately NOT added
 # here: nothing in this change uses it, and a dependency added ahead of its
 # first caller is one nobody can tell is still needed.
+# Roadmap 1.77: the snapshot search at full detail correlates through the
+# Fourier transform (`uptake-core/src/watch/detail.rs`). Pure Rust, MIT or
+# Apache-2.0; measured in `Projects/UP-TAKE/evidence/1.77-search/`.
+rustfft = "6"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Rolling file appender. Kept separate from the subscriber so the retention

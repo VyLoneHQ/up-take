@@ -300,6 +300,11 @@ static LEFT_PENDING: AtomicBool = AtomicBool::new(false);
 /// underneath or steal focus).
 static RIGHT_PENDING: AtomicBool = AtomicBool::new(false);
 
+/// Whether the right press taken began behind the dialog an image file is
+/// chosen in: its release opens nothing, also when the dialog has closed by
+/// then (review of `#225`, round 3).
+static RIGHT_INERT: AtomicBool = AtomicBool::new(false);
+
 /// Set by [`exit`] when it runs while a button is still pending: the hook and
 /// cursor override are kept alive past the state transition until the pending
 /// release is observed, at which point [`maybe_finish_teardown`] performs the
@@ -2410,6 +2415,8 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 // Picking a colour from the screen has the keyboard: `Esc` is
                 // the picker's, and no key is placing's while it is up.
                 _ if crate::picker::is_active() => None,
+                // So does the dialog an image file is chosen in.
+                _ if crate::panel::is_choosing() => None,
                 Mode::Placement => {
                     let (ctrl, alt, win) = modifiers();
                     // Only a bare key can arm, so only a bare key needs the layout.
@@ -2993,6 +3000,17 @@ fn handle_mouse(wparam: WPARAM, lparam: LPARAM) -> bool {
             return false;
         }
     }
+    // While an image file is chosen for the panel's area, a press outside the
+    // dialog does nothing to any area. In Living it goes on to what is below;
+    // while placing, where the overlay has the whole screen, it is taken
+    // ([`classify_press`], and `RIGHT_INERT`).
+    let choosing = crate::panel::is_choosing();
+    if choosing
+        && mode() == Mode::Living
+        && matches!(wparam as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN)
+    {
+        return false;
+    }
     match wparam as u32 {
         WM_LBUTTONDOWN => match mode() {
             // The hook's mode has already been left (most likely: the brief
@@ -3053,6 +3071,7 @@ fn handle_mouse(wparam: WPARAM, lparam: LPARAM) -> bool {
             // neither pop a context menu underneath nor steal focus (which
             // would take the `Esc` dismiss path with it).
             Mode::Placement => {
+                RIGHT_INERT.store(choosing, Ordering::SeqCst);
                 RIGHT_PENDING.store(true, Ordering::SeqCst);
                 true
             }
@@ -3137,7 +3156,12 @@ fn handle_mouse(wparam: WPARAM, lparam: LPARAM) -> bool {
             // still-held button is one the same gesture can dismiss by accident.
             // Not over the first-run coach: the menu would open for whatever
             // area sits under the panel, which the user cannot see.
+            // Nor for a press behind the dialog an image file is chosen in, or
+            // while it is open: neither the menu nor another area's panel.
+            let inert = RIGHT_INERT.swap(false, Ordering::SeqCst);
             if mode() != Mode::Hidden
+                && !inert
+                && !choosing
                 && crate::first_run::hit(point).is_none()
                 && let Some(app) = APP.get()
             {
@@ -3725,6 +3749,10 @@ fn classify_press(point: Point) -> Gesture {
         // A press outside an open settings panel closes it, the way a press
         // outside the menu closes the menu, and does nothing else (1.60).
         if crate::panel::close_on_press(app, point) {
+            return Gesture::Inert;
+        }
+        // Behind the dialog an image file is chosen in, nothing is placed.
+        if crate::panel::is_choosing() {
             return Gesture::Inert;
         }
         // The first-run coach (roadmap 1.18) is above every area and all empty
@@ -7055,6 +7083,25 @@ mod tests {
         assert!(body.contains("pointer_target(app, point)"));
         assert!(body.contains("Some(area) => crate::panel::open(app, area.id, point)"));
         assert!(body.contains("None => crate::panel::close(app)"));
+        // Neither opens while a file is chosen (review of `#225`).
+        let release = source
+            .split("WM_RBUTTONUP if RIGHT_PENDING.swap(false, Ordering::SeqCst) => {")
+            .nth(1)
+            .and_then(|rest| rest.split("match right_click_opens(ctrl_held()) {").next())
+            .unwrap_or_default();
+        assert!(release.contains("&& !inert\n") && release.contains("&& !choosing\n"));
+        assert!(release.contains("let inert = RIGHT_INERT.swap(false, Ordering::SeqCst);"));
+        assert!(
+            source.contains("\n                RIGHT_INERT.store(choosing, Ordering::SeqCst);")
+        );
+        // And in Living no press acts on an area then, asked before either
+        // mode begins anything.
+        let hook = source
+            .split("let choosing = crate::panel::is_choosing();")
+            .nth(1)
+            .and_then(|rest| rest.split("    match wparam as u32 {").next())
+            .unwrap_or_default();
+        assert!(hook.contains("&& mode() == Mode::Living") && hook.contains("return false;"));
     }
 
     /// `open_menu` needs an `AppHandle`, so this reads its source, with the
