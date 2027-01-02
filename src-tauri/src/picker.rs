@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
-use uptake_core::area::{AreaId, AreaStore};
+use uptake_core::area::AreaId;
 use uptake_core::bitmap::RgbaBitmap;
 use uptake_core::geometry::Rect;
 
@@ -92,17 +92,11 @@ fn on_main<T: Send + 'static>(
 /// Sets the colour of the open area and tells every page. `from_area` is
 /// [`uptake_core::watch::Tuning::colour_from_area`].
 fn apply(app: &AppHandle, area: AreaId, colour: [u8; 3], from_area: bool) {
-    let tuning = {
-        let store = app.state::<Mutex<AreaStore>>();
-        let store = store.lock().unwrap_or_else(PoisonError::into_inner);
-        store.get(area).map(|area| area.tuning)
-    };
-    let Some(mut tuning) = tuning else { return };
-    tuning.colour = colour;
-    tuning.colour_from_area = from_area;
-    if crate::overlay::set_area_tuning(app, area, tuning)
-        && let Err(error) = crate::overlay::emit_areas(app)
-    {
+    let changed = crate::overlay::update_area_tuning(app, area, |tuning| {
+        tuning.colour = colour;
+        tuning.colour_from_area = from_area;
+    });
+    if changed && let Err(error) = crate::overlay::emit_areas(app) {
         crate::diagnostics::trouble("picker: could not tell the pages", &error);
     }
 }

@@ -52,6 +52,9 @@ export interface NoticePayload {
   size_percent: number;
   /** How long the card stays after its last event, in ms, by the setting. */
   linger_ms: number;
+  /** Not a card: every card whose kind starts with `kind` goes, its area's
+   * notifications having been switched off (roadmap 1.81). */
+  withdraws: boolean;
 }
 
 /** A card's line, in its three parts, for the page to set in type. */
@@ -195,6 +198,7 @@ export function isNotice(value: unknown): value is NoticePayload {
     typeof card.theme === 'string' &&
     typeof card.size_percent === 'number' &&
     typeof card.linger_ms === 'number' &&
+    typeof card.withdraws === 'boolean' &&
     Number.isFinite(card.linger_ms) &&
     card.linger_ms > 0
   );
@@ -212,6 +216,8 @@ export function receive(
   id: number,
   held = false,
 ): Card[] {
+  if (payload.withdraws)
+    return stack.filter((card) => !card.kind.startsWith(payload.kind));
   const existing = stack.findIndex((card) => card.kind === payload.kind);
   if (existing !== -1) {
     return stack.map((card, index) =>
@@ -244,6 +250,70 @@ export function receive(
     triggeredAt: id,
   };
   return [card, ...stack].slice(0, MAX_CARDS);
+}
+
+/**
+ * The stack after everything Rust had queued arrives at `now`, in order, and
+ * whether the pointer still holds it. A hold ends the moment the stack is
+ * empty, before the next card of the same batch arrives: a withdrawal can
+ * take the last card from under the pointer, and the card after it would
+ * otherwise be held with no pointer leave to let it go (review of #224,
+ * round 3). A card withdrawn later in the same batch is never drawn, nor
+ * does it push another area's off the stack (round 5). The cards' ids count up from `firstId`.
+ */
+export function receiveAll(
+  stack: readonly Card[],
+  cards: readonly unknown[],
+  now: number,
+  firstId: number,
+  held: boolean,
+): { stack: Card[]; held: boolean } {
+  let next = [...stack];
+  let holds = holdFor(next, held);
+  cards.forEach((card, index) => {
+    if (!isNotice(card)) return;
+    if (!card.withdraws && withdrawnAfter(cards, index, card.kind)) return;
+    next = receive(next, card, now, firstId + index, holds);
+    holds = holdFor(next, holds);
+  });
+  return { stack: next, held: holds };
+}
+
+/** Whether a withdrawal after `index` in `cards` takes cards of `kind`. */
+function withdrawnAfter(
+  cards: readonly unknown[],
+  index: number,
+  kind: string,
+): boolean {
+  return cards
+    .slice(index + 1)
+    .some(
+      (later) =>
+        isNotice(later) && later.withdraws && kind.startsWith(later.kind),
+    );
+}
+
+/**
+ * Everything queued, asked for twice: a withdrawal queued while the first
+ * answer was on its way is met together with the cards it takes, not after
+ * they are drawn (review of #224, round 5). Asked whatever the page has been
+ * told by then, since word of the withdrawal can arrive after the answer; and
+ * only once more, so areas that keep raising cards cannot hold it up (round
+ * 6). Nothing queued, nothing asked again.
+ *
+ * An area switched off after the second answer was read has its card drawn
+ * and then faded, taking a place in the stack meanwhile, as one drawn just
+ * before the switch does: its withdrawal comes with the next batch (round 7).
+ */
+export async function takeAll(
+  take: (second: boolean) => Promise<unknown>,
+): Promise<unknown[]> {
+  const first = await take(false);
+  if (!Array.isArray(first) || first.length === 0) return [];
+  // Told it is the second read, so Rust knows a card of the first that this
+  // one withdraws is one the page skips (review of #224, round 18).
+  const second = await take(true);
+  return Array.isArray(second) ? [...first, ...second] : first;
 }
 
 /** What a card shows, from what arrived; the latest name wins on a repeat. */
