@@ -31,6 +31,7 @@ Until then it is written by hand.
 - System tray icon and menu, and a single-instance guard.
 - While *Show UP-TAKE in screen recordings* is on, the settings window and the frame around each
   monitor are red instead of blue. The areas keep their colours.
+- *Reset* in the settings asks before it puts every setting back.
 - Areas: drag to create, then move, resize and dismiss them. Areas live until dismissed or until the
   app exits, and do not survive a restart.
 - Six area types, chosen in the area's own settings, which a right-click opens beside it
