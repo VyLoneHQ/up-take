@@ -88,6 +88,7 @@ const WATCH = {
   watch: 'changes',
   held: false,
   tuning: {
+    notifications: true,
     notify: 'each',
     calm_ms: 150,
     gap_ms: 0,
@@ -161,24 +162,98 @@ test('each of the menu rows sends its own command', async () => {
   ).toBe(false);
 });
 
-// Roadmap 1.65, his choices of 2026-11-07: notifications (none, once, every
-// time), a quiet time for "once", a minimum gap, and a sampling slider.
-test("a watch area's tuning is sent whole with the one value changed", async () => {
+// Review of #224, round 11: a read asked for before the click and answered
+// after it put the switch back, and the next click then said "off" again.
+test('a read from before a change does not put the switch back', async () => {
+  const others = vi.mocked(invoke).getMockImplementation();
   render(Page);
   await settle();
-  const base = WATCH.tuning;
+  const waiting: ((view: unknown) => void)[] = [];
+  vi.mocked(invoke).mockImplementation((command, args) =>
+    command === 'panel_view'
+      ? new Promise((resolve) => waiting.push(resolve))
+      : (others?.(command, args) ?? Promise.resolve(null)),
+  );
+  const state = () => switchNamed('Notifications').getAttribute('aria-checked');
+  try {
+    handlers.get('panel://changed')?.();
+    switchNamed('Notifications').click();
+    waiting[0]?.(WATCH);
+    await settle();
+    expect(state()).toBe('false');
+    // The read Rust asks for after the change is taken.
+    handlers.get('panel://changed')?.();
+    waiting[1]?.(WATCH);
+    await settle();
+    expect(state()).toBe('true');
+  } finally {
+    if (others) vi.mocked(invoke).mockImplementation(others);
+  }
+});
+
+// Roadmap 1.81, his decisions of 2026-12-23: a switch for all of the area's
+// cards, and the event behaviour beside it offers no "none" of its own.
+// The founder, 2026-12-25: the Notifications switch sits at the bottom of the
+// panel, with the other switches, and not above Event behaviour. The order in
+// the page is the keyboard's order.
+test('the notifications switch is the last of the switches, below the event behaviour', async () => {
+  render(Page);
+  await settle();
+  const all = [...document.querySelectorAll('[role="switch"]')];
+  const notifications = switchNamed('Notifications');
+  expect(all.at(-1)).toBe(notifications);
+  expect(all.length).toBeGreaterThan(1);
+  const behaviour = [...document.querySelectorAll('.label')].find(
+    (candidate) => candidate.textContent?.trim() === 'Event behaviour',
+  );
+  expect(behaviour).toBeTruthy();
+  expect(
+    (behaviour as Element).compareDocumentPosition(notifications) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
+test("a watch area's notifications are one switch, and the event behaviour has no none", async () => {
+  render(Page);
+  await settle();
+  expect(switchNamed('Notifications').getAttribute('aria-checked')).toBe(
+    'true',
+  );
+  switchNamed('Notifications').click();
+  expect(lastSet()).toEqual([
+    'panel_set_tuning',
+    { id: 1, change: { notifications: false } },
+  ]);
+  await settle();
+  expect(switchNamed('Notifications').getAttribute('aria-checked')).toBe(
+    'false',
+  );
+  const label = [...document.querySelectorAll('.label')].find(
+    (candidate) => candidate.textContent?.trim() === 'Event behaviour',
+  );
+  const choices = [
+    ...(label?.parentElement?.querySelectorAll('[role="radio"]') ?? []),
+  ].map((choice) => choice.textContent?.trim());
+  expect(choices).toEqual(['Once', 'Every time']);
+});
+
+// Roadmap 1.65, his choices of 2026-11-07: which events become a card (once,
+// every time), a quiet time for "once", a minimum gap, and a sampling slider.
+test("of a watch area's tuning only the changed value is sent", async () => {
+  render(Page);
+  await settle();
   expect(document.body.textContent).not.toContain('Quiet time before the next');
   button('Once').click();
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { tuning: { ...base, notify: 'once' } },
+    { id: 1, change: { notify: 'once' } },
   ]);
   await settle();
   expect(document.body.textContent).toContain('Quiet time before the next');
   button('1 s').click();
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { tuning: { ...base, notify: 'once', gap_ms: 1_000 } },
+    { id: 1, change: { gap_ms: 1_000 } },
   ]);
   const sliders = document.querySelectorAll<HTMLInputElement>(
     'input[type="range"]',
@@ -190,7 +265,8 @@ test("a watch area's tuning is sent whole with the one value changed", async () 
   expect(lastSet()).toEqual([
     'panel_set_tuning',
     {
-      tuning: { ...base, notify: 'once', gap_ms: 1_000, sample_ms: 5_000 },
+      id: 1,
+      change: { sample_ms: 5_000 },
     },
   ]);
   await settle();
@@ -200,7 +276,6 @@ test("a watch area's tuning is sent whole with the one value changed", async () 
 test("a watch area's tolerance runs from any change to the whole area (1.61)", async () => {
   render(Page);
   await settle();
-  const base = WATCH.tuning;
   expect(document.body.textContent).toContain('How much must change');
   expect(document.body.textContent).toContain('Any change');
   const share = document.querySelectorAll<HTMLInputElement>(
@@ -210,7 +285,7 @@ test("a watch area's tolerance runs from any change to the whole area (1.61)", a
   share.dispatchEvent(new Event('input', { bubbles: true }));
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { tuning: { ...base, share_permille: 1_000 } },
+    { id: 1, change: { share_permille: 1_000 } },
   ]);
   await settle();
   expect(document.body.textContent).toContain('100% of the area');
@@ -259,7 +334,7 @@ test('every slider moves 1% a step, and 10% with Ctrl held', async () => {
   share.dispatchEvent(new Event('input', { bubbles: true }));
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { tuning: { ...WATCH.tuning, share_permille: 370 } },
+    { id: 1, change: { share_permille: 370 } },
   ]);
   await settle();
   expect(document.body.textContent).toContain('37% of the area');
@@ -335,7 +410,7 @@ test('the bar mode shows its direction and its percentages', async () => {
   button('Right').click();
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { tuning: { ...WATCH.tuning, direction: 'right_to_left' } },
+    { id: 1, change: { direction: 'right_to_left' } },
   ]);
   const marks = () => [
     ...document.querySelectorAll<HTMLInputElement>('input[type="range"]'),
@@ -350,9 +425,8 @@ test('the bar mode shows its direction and its percentages', async () => {
   expect(lastSet()).toEqual([
     'panel_set_tuning',
     {
-      tuning: {
-        ...WATCH.tuning,
-        direction: 'right_to_left',
+      id: 1,
+      change: {
         marks: [20, 0, 0, 0],
       },
     },
@@ -391,8 +465,8 @@ test('the colour mode shows its colour, its closeness and its share', async () =
   expect(lastSet()).toEqual([
     'panel_set_tuning',
     {
-      tuning: {
-        ...WATCH.tuning,
+      id: 1,
+      change: {
         colour: [255, 128, 0],
         colour_from_area: false,
       },
@@ -416,10 +490,8 @@ test('the colour mode shows its colour, its closeness and its share', async () =
   expect(lastSet()).toEqual([
     'panel_set_tuning',
     {
-      tuning: {
-        ...WATCH.tuning,
-        colour: [255, 128, 0],
-        colour_from_area: false,
+      id: 1,
+      change: {
         closeness_permille: 250,
       },
     },
@@ -445,7 +517,7 @@ test('the snapshot mode shows its similarity and takes a new snapshot', async ()
   button('Take a new snapshot').click();
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { tuning: { ...WATCH.tuning, snapshot: 1 } },
+    { id: 1, change: { snapshot: 1 } },
   ]);
   const similarity = document.querySelector<HTMLInputElement>(
     'input[type="range"]',
@@ -455,7 +527,7 @@ test('the snapshot mode shows its similarity and takes a new snapshot', async ()
   similarity.dispatchEvent(new Event('input', { bubbles: true }));
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { tuning: { ...WATCH.tuning, snapshot: 1, similarity_permille: 800 } },
+    { id: 1, change: { similarity_permille: 800 } },
   ]);
 });
 
@@ -485,7 +557,7 @@ test('the bar mode offers Auto first and sends it', async () => {
   radios[0]?.click();
   expect(lastSet()).toEqual([
     'panel_set_tuning',
-    { tuning: { ...WATCH.tuning, direction: 'auto' } },
+    { id: 1, change: { direction: 'auto' } },
   ]);
 });
 

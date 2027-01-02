@@ -29,6 +29,9 @@ Until then it is written by hand.
   summoning the overlay. It goes through the same capture call the freeze uses when its fast path is
   off, so expect the same lateness.
 - System tray icon and menu, and a single-instance guard.
+- While *Show UP-TAKE in screen recordings* is on, the settings window and the frame around each
+  monitor are red instead of blue. The areas keep their colours.
+- *Reset* in the settings asks before it puts every setting back.
 - Areas: drag to create, then move, resize and dismiss them. Areas live until dismissed or until the
   app exits, and do not survive a restart.
 - Six area types, chosen in the area's own settings, which a right-click opens beside it
@@ -42,7 +45,8 @@ Until then it is written by hand.
   over a progress bar, when the bar is full, and at any percentages you set on the way; set to
   look for a colour, when that colour appears; or, set to a snapshot of what it shows, when that
   snapshot appears anywhere inside it. Taking a snapshot, with *Take a new snapshot* or by
-  choosing the snapshot setting, flashes the area and shows a card saying the snapshot was taken. A watch
+  choosing the snapshot setting, flashes the area and, with the area's notifications on, shows a card
+  saying the snapshot was taken. *Notifications* in its settings switches all of an area's cards off. A watch
   area starts watching the moment it is made, and `P` or *Pause* in its settings pauses and resumes it. The
   installer carries the OCR runtime and the models; they are not in this repository, and three
   checksummed scripts fetch them before a build can bundle them. (This said "two" scripts until
@@ -55,7 +59,8 @@ Until then it is written by hand.
   When a window of the same program with the same title appears, the area joins it. Content that
   scrolls inside the window is not followed.
 - Freeze the screen while placing an area, with `Ctrl+Space`.
-- The overlay is excluded from screen capture, so other recording tools do not see it.
+- The overlay is excluded from screen capture by default, so other recording tools do not see it
+  unless *Show UP-TAKE in screen recordings* is turned on.
 
 <!-- source: STATUS.md Phase 1 (1A merged, 1B partial, 1D partial); ROADMAP.md tasks 1.1 to 1.9f,
      plus 1.34 and ADR-0044 decisions 1 and 3 (the entry about starting the app),
