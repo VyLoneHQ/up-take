@@ -117,13 +117,17 @@ function setWatch(watch: PanelWatch): void {
   done();
 }
 
-// A watch area's tuning (roadmap 1.65): sent whole, with one value changed;
-// Rust keeps each in its range.
+// A watch area's tuning (roadmap 1.65): only what changed is sent, and Rust
+// changes that alone, so a view read before another change cannot undo it
+// (review of #224, round 9); with the area it is shown for, which need not be
+// the open one any more (round 10). Rust keeps each value in its range.
 function setTuning(change: Partial<PanelTuning>): void {
   if (!view?.tuning) return;
-  const tuning = { ...view.tuning, ...change };
-  view.tuning = tuning;
-  void invoke('panel_set_tuning', { tuning }).catch(() => {});
+  // A read under way is older than this change, and would put the control
+  // back (review of #224, round 11). Rust has it read again after the change.
+  loads += 1;
+  view.tuning = { ...view.tuning, ...change };
+  void invoke('panel_set_tuning', { id: view.id, change }).catch(() => {});
 }
 
 const number = (value: number): string =>
@@ -228,7 +232,6 @@ function withMark(
 }
 
 const notifyLabel: Record<PanelNotify, TextKey> = {
-  never: 'panel.watch.notify.never',
   once: 'panel.watch.notify.once',
   each: 'panel.watch.notify.each',
 };
@@ -492,7 +495,7 @@ onMount(() => {
       {#if view.watch === 'fills'}
         <div class="field">
           <span class="label">{text(language, 'panel.watch.direction')}</span>
-          <div class="choice" role="radiogroup">
+          <div class="choice row" role="radiogroup">
             {#each DIRECTIONS as direction}
               <button
                 type="button"
@@ -852,7 +855,7 @@ onMount(() => {
 
     <div class="field">
       <span class="label">{text(language, 'menu.depth')}</span>
-      <div class="choice" role="radiogroup">
+      <div class="choice depth" role="radiogroup">
         {#each DEPTHS as depth (depth)}
           <button
             type="button"
@@ -922,6 +925,28 @@ onMount(() => {
       <span>{text(language, 'menu.click_through')}</span>
       <span class="switch" aria-hidden="true"></span>
     </div>
+
+    {#if view.tuning}
+    <div
+      class="toggle"
+      class:on={view.tuning.notifications}
+      role="switch"
+      tabindex="0"
+      aria-checked={view.tuning.notifications}
+      onclick={() => {
+        setTuning({ notifications: !view?.tuning?.notifications });
+        done();
+      }}
+      onkeydown={(event) =>
+        onSwitchKey(event, () => {
+          setTuning({ notifications: !view?.tuning?.notifications });
+          done();
+        })}
+    >
+      <span>{text(language, 'panel.notifications')}</span>
+      <span class="switch" aria-hidden="true"></span>
+    </div>
+    {/if}
 
     {#if view.capture}
       <div class="rule" aria-hidden="true"></div>
@@ -1193,6 +1218,12 @@ input[type='range']:focus-visible::-webkit-slider-thumb {
   flex: 1 1 auto;
   padding: 5px 4px;
   white-space: nowrap;
+}
+
+/* Three long German words beside each other: at the usual padding they reach
+   past the edge of the panel (I-522). */
+.choice.depth button {
+  padding: 5px 4px;
 }
 
 .rule {
